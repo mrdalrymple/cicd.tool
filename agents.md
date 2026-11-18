@@ -1,0 +1,33 @@
+# Guidance for coding agents
+
+Read [requirements.md](requirements.md) before making changes. It is the authoritative record of product requirements, decisions, and open questions. Use [docs/architecture.md](docs/architecture.md) for the intended boundaries and delivery plan.
+
+## Working agreements
+
+- Keep the product simple and configuration-as-code-first. The control repo is authoritative; the database is a rebuildable cache, not a second source of truth.
+- Use Go unless a documented constraint in the requirements demonstrates that another language is a better fit. Prefer a modular monolith and explicit interfaces at external-system boundaries over premature services or frameworks.
+- Keep target-repository configuration high-level. Infrastructure, credentials, artifact destinations, and organization-specific business logic belong in control-repo configuration or external services, not target repos.
+- Any GUI change to persistent configuration must produce a corresponding, reviewable change in the control repo. Do not silently save product configuration only in the database.
+- Keep provider-specific behavior behind adapters. Preserve a Git-centered core without preventing future source-control adapters.
+- Keep stages isolated and ordered by declared dependencies. Respect explicit input/output file boundaries; do not make a shared workspace an implicit data channel.
+- Never put credentials or secret values in Git, logs, build metadata, or ordinary configuration. Resolve secret references at runtime through configured environment or secret-store integrations.
+- Keep Windows and Linux host support distinct from the OS of a build job. Build jobs must be scheduled onto compatible Kubernetes nodes; do not claim a target OS is supported until the execution path is verified.
+- Surface configuration and runtime errors. Avoid silent fallbacks, broad error swallowing, and success-shaped error handling.
+- Make focused changes that follow the existing package structure and conventions. Avoid adding dependencies or abstractions without a concrete need.
+
+## Requirements maintenance
+
+When the user provides new product information or changes a decision:
+
+1. Update the relevant requirement or decision in `requirements.md` in the same change.
+2. Record consequential architectural changes in `docs/architecture.md`.
+3. Keep this file and the concise user-facing `README.md` aligned where necessary.
+4. Distinguish confirmed requirements from recommendations and unresolved questions; do not turn assumptions into requirements.
+
+## Implementation and verification
+
+- Organize code so core behavior can be tested with unit tests and fakes, without Kubernetes, GitHub, a database server, or external credentials.
+- For ordinary feature changes, run the smallest relevant unit-test set. Add or run integration tests when a change crosses an external-system boundary; during development, prefer the targeted tests for that boundary.
+- Run broader tests only when the change affects shared behavior or targeted results indicate a need. Report what was run and any known gaps.
+- Add focused tests for new behavior and edge cases, not tests that merely restate constants or trivial accessors.
+- Keep documentation updated for changes that affect configuration, operation, or user-visible behavior.
