@@ -37,10 +37,12 @@ A target pipeline should express:
 - Stages and their dependencies. Stage declaration order does not determine execution order; dependencies determine when a stage is eligible to run.
 - A container build definition or a reference to a reusable image.
 - Commands/steps for each stage.
-- Optional input and output file sets.
+- Output files to preserve and named inputs from upstream stages.
 - Artifact/package file selection.
 
-The service owns stage scheduling, isolation, transfer of declared files, artifact packaging, and storage integration. Stages run only after their dependencies complete; independent stages have no implied ordering. Keep pipeline syntax small and high-level; avoid requiring target repos to encode orchestration or infrastructure details.
+Each stage declares its preserved files in `outbox`. A downstream stage's `inbox` names an upstream stage and receives all files declared in that stage's `outbox`; it does not repeat a file list. An inbox alias establishes a dependency, and the stage can refer to its mounted input through that alias (for example, `${{ inbox.binaries }}`) rather than a hard-coded workspace path. Stages run only after their dependencies complete; independent stages have no implied ordering.
+
+The service owns stage scheduling, isolation, transfer of declared files, artifact packaging, and storage integration. Keep pipeline syntax small and high-level; avoid requiring target repos to encode orchestration or infrastructure details.
 
 The initial workspace layout should keep generated and transferred files outside the checkout. Proposed layout:
 
