@@ -73,6 +73,7 @@ Treat this as a proposal to validate during implementation, not a settled extern
 - Use content-addressed image identity based on the Dockerfile and relevant build context, not only the Dockerfile bytes, to avoid stale image reuse.
 - Use Kubernetes Jobs for stage execution and an explicit artifact/input transfer mechanism rather than relying on shared node-local paths.
 - Make Git writes explicit: the UI should create a commit on a configured branch or propose a change for review, rather than silently editing a remote default branch.
+- Expose the full Git commit SHA as immutable build provenance. Derive a human-facing version from a Git release tag when available, with a configurable development-version policy for untagged commits; do not treat the SHA itself as semantic versioning.
 
 ## Open questions
 
@@ -88,6 +89,7 @@ Resolve these with the product owner before locking the corresponding implementa
 8. **Run deduplication:** What defines the “same” ordinary build (repo + commit, or repo + commit + pipeline/config revision), and when may a user explicitly request another run?
 9. **Business logic pipelines:** How are control-repo pipelines selected, versioned, and allowed to interact with target-repo source and outputs?
 10. **Persistence technology:** Which database should be the initial cache? Is SQLite sufficient for local mode, with a different supported database for hosted mode?
+11. **Versioning:** What should untagged builds use as their human-facing version, and how should release tags map to package versions?
 
 ## Acceptance direction
 
