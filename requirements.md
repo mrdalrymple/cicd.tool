@@ -18,6 +18,7 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Initial execution:** All pipeline jobs use Kubernetes. The service itself should run on Windows and Linux.
 - **Database:** Cache repository metadata and build/run information. It must be possible to reconstruct that information from Git hosts and build/artifact sources after a database wipe.
 - **Run model:** Aim for one ordinary build per commit, while the internal model supports multiple runs for a commit (for example, retries or rebuilds).
+- **Build inputs and identity:** Effective build identity includes the repository commit, pipeline/configuration revision, all resolved non-secret input parameters, and the content digests of resolved input packages. This includes any version string injected into build steps or binaries; changing it creates a distinct build identity. Secret values are never included in the manifest or fingerprint.
 - **Scheduling:** Build creation, dispatch, and progress/result collection must happen asynchronously so they do not hold up UI/API responses. Scheduling must apply backpressure and admit work only at a pace supported by available system resources.
 - **Cross-repository inputs:** A repository build may consume outputs from another repository's build. Build identity must account for all effective inputs, including the consuming repository's commit and the exact upstream artifact content. Track artifact digests back to the producing repository commit/run and the artifacts included in the consuming build's inbox.
 - **Artifact traceability:** Published artifacts must be addressed by immutable content digests and retain provenance to the producing repository, commit, run, and artifact contents. A consumer's effective build identity includes the resolved upstream artifact digests and their inbox mapping.
@@ -77,7 +78,7 @@ Treat this as a proposal to validate during implementation, not a settled extern
 - Webhook handling should authenticate and validate provider requests and deduplicate deliveries where the provider supplies an event identifier.
 - Build/run records must allow multiple runs for one repository commit, while the initial UI can default to avoiding redundant ordinary builds.
 - UI/API requests to start builds should enqueue work and return without waiting for execution or completion. A scheduler/worker system must limit dispatch based on available capacity rather than allowing unbounded work to overwhelm the service or execution cluster.
-- A build's effective input identity must include the complete set of source revisions and upstream artifact digests it consumes. Artifact metadata must preserve producer provenance (repository, commit, run, artifact digest and contents) and the mapping of those artifacts into the downstream build's inbox.
+- A build's effective input identity must include the complete set of source revisions, resolved non-secret input parameters, and upstream artifact digests it consumes. This includes version strings supplied to build steps. Artifact metadata must preserve producer provenance (repository, commit, run, artifact digest and contents) and the mapping of those artifacts into the downstream build's inbox. Secret values must not enter build identity.
 - Git-backed config changes initiated by the UI must be reviewable and recoverable from the control repo.
 - Credentials must not be written to config, logs, artifacts, or persisted build details.
 - Test external-system boundaries through interfaces and fakes in unit tests; use targeted integration tests for behavior that genuinely requires a provider, database, Kubernetes, or artifact backend.
@@ -88,7 +89,7 @@ Treat this as a proposal to validate during implementation, not a settled extern
 - Treat the UI as a client of the same application services used by the CLI.
 - Use content-addressed image identity based on the Dockerfile and relevant build context, not only the Dockerfile bytes, to avoid stale image reuse.
 - Use Kubernetes Jobs for stage execution and an explicit artifact/input transfer mechanism rather than relying on shared node-local paths.
-- Represent resolved build inputs as an immutable manifest and derive a stable input fingerprint from it. Keep scheduling admission separate from UI/API request handling; use bounded queues, worker concurrency, and resource-aware dispatch.
+- Represent resolved build inputs as an immutable manifest and derive a stable input fingerprint from it. Include all non-secret declared parameters and resolved package digests; never include secret values. Keep scheduling admission separate from UI/API request handling; use bounded queues, worker concurrency, and resource-aware dispatch.
 - Make Git writes explicit: the UI should create a commit on a configured branch or propose a change for review, rather than silently editing a remote default branch.
 - Expose the full Git commit SHA as immutable build provenance. Derive a human-facing version from a Git release tag when available, with a configurable development-version policy for untagged commits; do not treat the SHA itself as semantic versioning.
 

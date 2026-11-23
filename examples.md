@@ -22,7 +22,7 @@ stages:
       shared-library: dependency.shared-library
       pinned-library: dependency.pinned-library
     steps:
-      - ./build.sh --library "${{ inbox.shared-library }}" --pinned-library "${{ inbox.pinned-library }}"
+      - ./build.sh --version "${{ build.version }}" --library "${{ inbox.shared-library }}" --pinned-library "${{ inbox.pinned-library }}"
     outbox:
       - mytool
       - mytool.lib
@@ -60,6 +60,7 @@ artifacts:
 - `dependencies` uses a logical package coordinate (`namespace/name`) and an artifact label, not a Git URL. A human-readable release label such as `2.4.1` and a content-addressed package SHA such as `sha256:...` are both valid selectors. The digest acts as an implicit, immutable label and selects that exact package content.
 - A declared package dependency can be bound to a stage inbox alias. The runner materializes the resolved package and exposes its location through `${{ inbox.shared-library }}`; the consumer does not need to know the package registry URL or local workspace path.
 - When a human-readable label is selected, the system records and logs both that requested label and the actual resolved package digest. The digest is included in the build's effective input identity.
+- If `build.version` is injected into the build command or binary, its resolved value is a build input and contributes to effective build identity. More generally, identity includes all resolved non-secret parameters and input package digests; changing any of them creates a distinct build identity. A version used only as package metadata need not change the compiled build identity, though it remains recorded as package metadata.
 - The package name and version label are metadata on the artifact declaration. The control repo maps that package namespace to a configured package catalog/registry and storage backend. The system records the producing repository, commit, run, package contents, and immutable digests.
 - The package coordinate is a stable product identity that is independent of the source repository URL. The control repo/catalog owns the mapping from a package namespace to its authorized publisher(s) and storage location.
 - The stages run in dependency order. Independent stages have no implied ordering and may be scheduled according to available capacity.
