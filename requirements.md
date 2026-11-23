@@ -20,8 +20,11 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Run model:** Aim for one ordinary build per commit, while the internal model supports multiple runs for a commit (for example, retries or rebuilds).
 - **Scheduling:** Build creation, dispatch, and progress/result collection must happen asynchronously so they do not hold up UI/API responses. Scheduling must apply backpressure and admit work only at a pace supported by available system resources.
 - **Cross-repository inputs:** A repository build may consume outputs from another repository's build. Build identity must account for all effective inputs, including the consuming repository's commit and the exact upstream artifact content. Track artifact digests back to the producing repository commit/run and the artifacts included in the consuming build's inbox.
+- **Artifact traceability:** Published artifacts must be addressed by immutable content digests and retain provenance to the producing repository, commit, run, and artifact contents. A consumer's effective build identity includes the resolved upstream artifact digests and their inbox mapping.
+- **Artifact selectors:** A package dependency can be selected by a human-readable artifact label/version (for example, `2.4.1`) or directly by its package content SHA/digest. A digest is itself an implicit immutable artifact label.
+- **Artifact resolution records:** When a human-readable label is selected, record both the requested label and the exact resolved package digest in the build's internal input/provenance record and logs.
 - **User interface:** Primarily visualize, search, and inspect repositories and build details. Users can request a build for a commit without an associated build. If the build has no inputs, the initiating user need not be recorded.
-- **Pipeline responsibilities:** Target pipeline files describe build intent, stage dependencies, stage inputs/outputs, and artifact contents. Control-repo configuration defines infrastructure, artifact storage/destination rules, container-build services, and reusable business logic.
+- **Pipeline responsibilities:** Target pipeline files describe build intent, stage dependencies, stage inputs/outputs, and artifact packages (including logical package identity/version and contents). Declaring an artifact package makes it available to the configured artifact storage/catalog; there is no separate per-package publish step. Control-repo configuration defines infrastructure, artifact storage/destination rules, container-build services, and reusable business logic.
 - **Container images:** A stage can select a Dockerfile-based build environment. Reuse built images from a configured container store using a digest derived from the Dockerfile/build context; support rebuilding images.
 - **Stage execution:** Stages run in separate containers and in dependency order. Explicit stage inputs and outputs are transferred outside the checked-out source tree.
 - **Artifacts:** The target pipeline selects files that form a package, not the storage backend or destination. The control repo configures packaging/storage rules. A local-filesystem default is required.
@@ -35,19 +38,25 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 
 ## Pipeline model requirements
 
+The pipeline schema version is optional. If omitted, it means version 1. Specify a version only when using a later breaking schema whose version cannot be determined automatically; avoid requiring a version field for ordinary pipelines.
+
 A target pipeline should express:
 
 - Stages and their dependencies. Stage declaration order does not determine execution order; dependencies determine when a stage is eligible to run.
 - A container build definition or a reference to a reusable image.
 - Commands/steps for each stage.
 - Output files to preserve and named inputs from upstream stages.
-- Artifact/package file selection.
+- Artifact/package identity, version label, file selection, and, provisionally, logical package dependencies.
 
 Each stage declares its preserved files in `outbox`. A downstream stage's `inbox` names an upstream stage and receives all files declared in that stage's `outbox`; it does not repeat a file list. An inbox alias establishes a dependency, and the stage can refer to its mounted input through that alias (for example, `${{ inbox.binaries }}`) rather than a hard-coded workspace path. Stages run only after their dependencies complete; independent stages have no implied ordering.
 
 The service owns stage scheduling, isolation, transfer of declared files, artifact packaging, and storage integration. Keep pipeline syntax small and high-level; avoid requiring target repos to encode orchestration or infrastructure details.
 
-See [examples.md](examples.md) for an illustrative pipeline. Its file name, schema details, and expression syntax remain provisional unless explicitly confirmed here.
+Package dependencies should use a stable logical identity such as `namespace/name`, not a Git repository URL. The target pipeline should be able to select a package version and bind the resolved package contents to a named inbox alias. An artifact package declaration identifies the package and version label and selects its contents; that declaration implicitly makes it available through the configured catalog/storage policy, without a separate publish block. The control repo configures package catalog/registry mappings, storage, and publisher authorization. These syntax and catalog details remain provisional.
+
+Human-readable package labels must resolve to immutable artifact digests before execution. Direct digest selectors already identify immutable content. When resolving a human-readable label, record both the requested label and resolved digest in the build-input manifest, structured build records, and logs; use the resolved digest in effective build identity. Preserve provenance from the consumed digest to its producing repository, commit, run, and artifact manifest. A package name is an abstract product identity and must not silently change when a source repository URL changes. These records must never contain secret values.
+
+See [examples.md](examples.md) for an illustrative pipeline. Its file name, schema details, package syntax, and expression syntax remain provisional unless explicitly confirmed here.
 
 The initial workspace layout should keep generated and transferred files outside the checkout. Proposed layout:
 
@@ -93,12 +102,12 @@ Resolve these with the product owner before locking the corresponding implementa
 4. **Artifact backends:** Which remote artifact/object stores are required for the first release? What retention and naming rules apply?
 5. **Windows target builds:** Must the first release build Windows targets, or is host-side Windows support enough initially? If required, which Kubernetes Windows-node/container model is available?
 6. **Kubernetes baseline:** Which Kubernetes versions, namespaces, tenancy model, and cluster permissions are expected?
-7. **Pipeline schema:** What should the stable file name and schema be? Should steps be shell commands only, or include built-in actions such as archive/sign/publish?
+7. **Pipeline schema:** What should the stable file name and full schema be? Should steps be shell commands only, or include built-in actions such as archive/sign/publish? The optional version-field behavior is confirmed: omission means version 1, and explicit versions are reserved for later breaking schemas when they cannot be inferred automatically.
 8. **Run deduplication:** What defines the “same” ordinary build (repo + commit, or repo + commit + pipeline/config revision), and when may a user explicitly request another run?
 9. **Business logic pipelines:** How are control-repo pipelines selected, versioned, and allowed to interact with target-repo source and outputs?
 10. **Persistence technology:** Which database should be the initial cache? Is SQLite sufficient for local mode, with a different supported database for hosted mode?
 11. **Versioning:** What should untagged builds use as their human-facing version, and how should release tags map to package versions?
-12. **Cross-repository pipeline syntax:** How should a target declare an upstream repository/build and select its published artifacts? The schema should refer to immutable build/artifact identities rather than a mutable branch head.
+12. **Cross-repository package syntax/catalog:** What exact package coordinate and dependency syntax should target pipelines use? How are namespaces claimed, package publishers authorized, and package names mapped to storage/catalog backends? Support both human-readable labels and direct digest selectors, resolving labels to immutable artifacts.
 13. **Scheduling policy:** Which resource dimensions and fairness rules should govern admission and prioritization (for example, cluster capacity, per-repo limits, or organization quotas)?
 
 ## Acceptance direction

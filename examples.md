@@ -1,19 +1,28 @@
 # Pipeline example
 
-This is the working example for the proposed target-repository pipeline format. It demonstrates the intended behavior, but the exact file name, YAML schema, and expression syntax are not yet finalized. See [requirements.md](requirements.md) for authoritative requirements and open questions, and [docs/architecture.md](docs/architecture.md) for design boundaries.
+This is the working example for the proposed target-repository pipeline format. It demonstrates the intended behavior, but the exact file name, YAML schema, and expression syntax are not yet finalized. Package dependency and publication syntax below is especially provisional. See [requirements.md](requirements.md) for authoritative requirements and open questions, and [docs/architecture.md](docs/architecture.md) for design boundaries.
 
 The proposed file location is `.cicd/pipeline.yaml`.
 
 ```yaml
-version: 1
+dependencies:
+  shared-library:
+    package: acme/shared-library
+    version: "2.4.1"
+  pinned-library:
+    package: acme/shared-library
+    version: "sha256:<package-digest>"
 
 stages:
   build:
     container:
       dockerfile: build/Dockerfile
       context: .
+    inbox:
+      shared-library: dependency.shared-library
+      pinned-library: dependency.pinned-library
     steps:
-      - ./build.sh
+      - ./build.sh --library "${{ inbox.shared-library }}" --pinned-library "${{ inbox.pinned-library }}"
     outbox:
       - mytool
       - mytool.lib
@@ -31,21 +40,30 @@ stages:
 
 artifacts:
   release:
-    - from: build/mytool*
-      to: raw_binaries/
-    - from: installer/build/bin/mytool-installer
-      to: /
+    package: acme/mytool
+    version: "${{ build.version }}"
+    files:
+      - from: build/mytool*
+        to: raw_binaries/
+      - from: installer/build/bin/mytool-installer
+        to: /
 ```
 
 ## Intended behavior
 
+- Omitting the pipeline schema version means version 1. Add an explicit version only for a later breaking schema when the version cannot be determined automatically.
 - `stages` is a mapping; declaration order has no execution meaning.
 - The `installer` stage depends on `build` because its `inbox.binaries` refers to `build`. It receives all files declared in `build.outbox`; the consumer does not repeat the file list.
 - `${{ inbox.binaries }}` represents the mounted input location for that alias. The runner resolves it safely for the command environment; pipelines should not hard-code workspace paths.
 - `outbox` declares which files a stage preserves for downstream stages and artifacts. Paths are relative to the stage's source checkout.
-- `artifacts.release` selects files from stage outputs and maps them to paths inside the package. `/` means the package root. The control repo, not this pipeline, chooses package format, storage backend, and destination.
+- `artifacts.release` declares a package, selects files from stage outputs, and maps them to paths inside the package. `/` means the package root. Declaring the artifact implicitly makes it available for storage/consumption according to control-repo policy; no separate `publish` block is needed. The control repo, not this pipeline, chooses package format, storage backend, and destination.
+- `dependencies` uses a logical package coordinate (`namespace/name`) and an artifact label, not a Git URL. A human-readable release label such as `2.4.1` and a content-addressed package SHA such as `sha256:...` are both valid selectors. The digest acts as an implicit, immutable label and selects that exact package content.
+- A declared package dependency can be bound to a stage inbox alias. The runner materializes the resolved package and exposes its location through `${{ inbox.shared-library }}`; the consumer does not need to know the package registry URL or local workspace path.
+- When a human-readable label is selected, the system records and logs both that requested label and the actual resolved package digest. The digest is included in the build's effective input identity.
+- The package name and version label are metadata on the artifact declaration. The control repo maps that package namespace to a configured package catalog/registry and storage backend. The system records the producing repository, commit, run, package contents, and immutable digests.
+- The package coordinate is a stable product identity that is independent of the source repository URL. The control repo/catalog owns the mapping from a package namespace to its authorized publisher(s) and storage location.
 - The stages run in dependency order. Independent stages have no implied ordering and may be scheduled according to available capacity.
 
-The container build service, image cache, Kubernetes resources, artifact destination, credentials, and storage policies are configured outside this target pipeline.
+The container build service, image cache, Kubernetes resources, package-registry mapping, artifact destination, credentials, and storage policies are configured outside this target pipeline.
 
-This example covers same-repository stage inputs only. Cross-repository artifact declaration syntax remains open; when added, it should resolve to immutable artifacts and retain producer provenance as required by [requirements.md](requirements.md).
+The exact package coordinate rules, registry/catalog implementation, authorization model, and package declaration schema remain open. Human version labels may be mutable according to registry policy, so the system resolves them to an immutable package digest before execution and records that digest in the build-input manifest. A digest selector already identifies immutable content. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
