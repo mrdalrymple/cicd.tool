@@ -4,6 +4,27 @@ This is the working example for the proposed target-repository pipeline format. 
 
 The proposed file location is `.cicd/pipeline.yaml`.
 
+The target pipeline consumes a version resolved by the control-repo workflow orchestrator; it does not define the branch/tag versioning algorithm itself:
+
+```yaml
+# Schematic control-repo workflow configuration; exact syntax is undecided.
+workflows:
+  target-build:
+    version:
+      function: release-version
+
+functions:
+  release-version:
+    # Pseudocode illustrating policy, not proposed executable syntax.
+    when:
+      - ref.is_release_tag: return ref.tag
+      - ref.branch == "main": return "candidate-" + commit.short_sha
+      - ref.branch == "engineering": return "engineering-" + commit.short_sha
+      - otherwise: return "dev-" + commit.short_sha
+```
+
+The orchestrator resolves this function from the immutable trigger context before scheduling the target pipeline and passes its result as `build.version`. These branch rules and labels are illustrative only.
+
 ```yaml
 dependencies:
   shared-library:
@@ -61,10 +82,12 @@ artifacts:
 - A declared package dependency can be bound to a stage inbox alias. The runner materializes the resolved package and exposes its location through `${{ inbox.shared-library }}`; the consumer does not need to know the package registry URL or local workspace path.
 - When a human-readable label is selected, the system records and logs both that requested label and the actual resolved package digest. The digest is included in the build's effective input identity.
 - If `build.version` is injected into the build command or binary, its resolved value is a build input and contributes to effective build identity. More generally, identity includes all resolved non-secret parameters and input package digests; changing any of them creates a distinct build identity. A version used only as package metadata need not change the compiled build identity, though it remains recorded as package metadata.
+- The control-repo workflow orchestrator supplies `build.version` using a configurable versioning function/policy evaluated before execution. The target pipeline consumes that value; branch/tag-to-version rules belong to the control repo.
+- Version generation should be deterministic for the same immutable trigger context and policy revision. If a version function uses mutable data such as the current time, that resolved value must be captured as an explicit input.
 - The package name and version label are metadata on the artifact declaration. The control repo maps that package namespace to a configured package catalog/registry and storage backend. The system records the producing repository, commit, run, package contents, and immutable digests.
 - The package coordinate is a stable product identity that is independent of the source repository URL. The control repo/catalog owns the mapping from a package namespace to its authorized publisher(s) and storage location.
 - The stages run in dependency order. Independent stages have no implied ordering and may be scheduled according to available capacity.
 
 The container build service, image cache, Kubernetes resources, package-registry mapping, artifact destination, credentials, and storage policies are configured outside this target pipeline.
 
-The exact package coordinate rules, registry/catalog implementation, authorization model, and package declaration schema remain open. Human version labels may be mutable according to registry policy, so the system resolves them to an immutable package digest before execution and records that digest in the build-input manifest. A digest selector already identifies immutable content. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
+The exact package coordinate rules, registry/catalog implementation, authorization model, package declaration schema, and version-function configuration remain open. Human version labels may be mutable according to registry policy, so the system resolves them to an immutable package digest before execution and records that digest in the build-input manifest. A digest selector already identifies immutable content. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
