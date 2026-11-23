@@ -10,6 +10,7 @@ Planning; the application is not implemented yet.
 
 - [Architecture and delivery plan](docs/architecture.md)
 - [Requirements and open decisions](requirements.md)
+- [Pipeline example](examples.md)
 - [Guidance for coding agents](agents.md)
 
 ## Initial direction

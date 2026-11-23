@@ -18,6 +18,8 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Initial execution:** All pipeline jobs use Kubernetes. The service itself should run on Windows and Linux.
 - **Database:** Cache repository metadata and build/run information. It must be possible to reconstruct that information from Git hosts and build/artifact sources after a database wipe.
 - **Run model:** Aim for one ordinary build per commit, while the internal model supports multiple runs for a commit (for example, retries or rebuilds).
+- **Scheduling:** Build creation, dispatch, and progress/result collection must happen asynchronously so they do not hold up UI/API responses. Scheduling must apply backpressure and admit work only at a pace supported by available system resources.
+- **Cross-repository inputs:** A repository build may consume outputs from another repository's build. Build identity must account for all effective inputs, including the consuming repository's commit and the exact upstream artifact content. Track artifact digests back to the producing repository commit/run and the artifacts included in the consuming build's inbox.
 - **User interface:** Primarily visualize, search, and inspect repositories and build details. Users can request a build for a commit without an associated build. If the build has no inputs, the initiating user need not be recorded.
 - **Pipeline responsibilities:** Target pipeline files describe build intent, stage dependencies, stage inputs/outputs, and artifact contents. Control-repo configuration defines infrastructure, artifact storage/destination rules, container-build services, and reusable business logic.
 - **Container images:** A stage can select a Dockerfile-based build environment. Reuse built images from a configured container store using a digest derived from the Dockerfile/build context; support rebuilding images.
@@ -29,6 +31,7 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Self-hosting/business logic:** The CI/CD tool can define control-repo pipelines for work on target repos that does not belong in those repos.
 - **Testing:** Structure code so ordinary changes can be verified quickly with unit tests. Integration tests may exist, but run them when affected; prefer targeted integration tests during development.
 - **Documentation:** Keep `README.md` concise and focused on getting started. Put detailed design and feature information in `docs/architecture.md` or other focused documents.
+- **Example alignment:** Maintain `examples.md` as the illustrative pipeline reference. Keep its behavior consistent with this document and `docs/architecture.md`; update all three together when pipeline semantics change. The example must label unresolved syntax as provisional rather than making it a requirement.
 
 ## Pipeline model requirements
 
@@ -43,6 +46,8 @@ A target pipeline should express:
 Each stage declares its preserved files in `outbox`. A downstream stage's `inbox` names an upstream stage and receives all files declared in that stage's `outbox`; it does not repeat a file list. An inbox alias establishes a dependency, and the stage can refer to its mounted input through that alias (for example, `${{ inbox.binaries }}`) rather than a hard-coded workspace path. Stages run only after their dependencies complete; independent stages have no implied ordering.
 
 The service owns stage scheduling, isolation, transfer of declared files, artifact packaging, and storage integration. Keep pipeline syntax small and high-level; avoid requiring target repos to encode orchestration or infrastructure details.
+
+See [examples.md](examples.md) for an illustrative pipeline. Its file name, schema details, and expression syntax remain provisional unless explicitly confirmed here.
 
 The initial workspace layout should keep generated and transferred files outside the checkout. Proposed layout:
 
@@ -62,6 +67,8 @@ Treat this as a proposal to validate during implementation, not a settled extern
 - Configuration should be validated before it can schedule work; errors should identify the relevant file/field.
 - Webhook handling should authenticate and validate provider requests and deduplicate deliveries where the provider supplies an event identifier.
 - Build/run records must allow multiple runs for one repository commit, while the initial UI can default to avoiding redundant ordinary builds.
+- UI/API requests to start builds should enqueue work and return without waiting for execution or completion. A scheduler/worker system must limit dispatch based on available capacity rather than allowing unbounded work to overwhelm the service or execution cluster.
+- A build's effective input identity must include the complete set of source revisions and upstream artifact digests it consumes. Artifact metadata must preserve producer provenance (repository, commit, run, artifact digest and contents) and the mapping of those artifacts into the downstream build's inbox.
 - Git-backed config changes initiated by the UI must be reviewable and recoverable from the control repo.
 - Credentials must not be written to config, logs, artifacts, or persisted build details.
 - Test external-system boundaries through interfaces and fakes in unit tests; use targeted integration tests for behavior that genuinely requires a provider, database, Kubernetes, or artifact backend.
@@ -72,6 +79,7 @@ Treat this as a proposal to validate during implementation, not a settled extern
 - Treat the UI as a client of the same application services used by the CLI.
 - Use content-addressed image identity based on the Dockerfile and relevant build context, not only the Dockerfile bytes, to avoid stale image reuse.
 - Use Kubernetes Jobs for stage execution and an explicit artifact/input transfer mechanism rather than relying on shared node-local paths.
+- Represent resolved build inputs as an immutable manifest and derive a stable input fingerprint from it. Keep scheduling admission separate from UI/API request handling; use bounded queues, worker concurrency, and resource-aware dispatch.
 - Make Git writes explicit: the UI should create a commit on a configured branch or propose a change for review, rather than silently editing a remote default branch.
 - Expose the full Git commit SHA as immutable build provenance. Derive a human-facing version from a Git release tag when available, with a configurable development-version policy for untagged commits; do not treat the SHA itself as semantic versioning.
 
@@ -90,6 +98,8 @@ Resolve these with the product owner before locking the corresponding implementa
 9. **Business logic pipelines:** How are control-repo pipelines selected, versioned, and allowed to interact with target-repo source and outputs?
 10. **Persistence technology:** Which database should be the initial cache? Is SQLite sufficient for local mode, with a different supported database for hosted mode?
 11. **Versioning:** What should untagged builds use as their human-facing version, and how should release tags map to package versions?
+12. **Cross-repository pipeline syntax:** How should a target declare an upstream repository/build and select its published artifacts? The schema should refer to immutable build/artifact identities rather than a mutable branch head.
+13. **Scheduling policy:** Which resource dimensions and fairness rules should govern admission and prioritization (for example, cluster capacity, per-repo limits, or organization quotas)?
 
 ## Acceptance direction
 

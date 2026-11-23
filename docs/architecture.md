@@ -26,22 +26,34 @@ Keep the stage graph, pipeline validation, build/run state transitions, and conf
 2. Load and validate control-repo configuration. Report path-qualified errors before enabling builds.
 3. Register a target Git repo, fetch its branches and head commit, and refresh the rebuildable metadata cache.
 4. Receive a manual or provider webhook trigger. Authenticate provider webhooks, validate event shape, and deduplicate deliveries where possible.
-5. Resolve the target pipeline and any control-repo business-logic pipeline; construct a validated dependency graph.
-6. Create a distinct run record. Normal trigger policy avoids unnecessary duplicates, but the model permits more than one run per commit.
-7. Ensure required stage images exist or request a rebuild through the configured image-building service.
-8. Schedule each stage as an isolated Kubernetes workload after its dependencies complete. Transfer only declared inputs and outputs.
-9. Package declared artifacts and send them to the configured backend. Keep the local filesystem backend available for local use.
-10. Persist state and searchable metadata in the cache; present logs, stage outcomes, artifacts, and run details in CLI/UI.
+5. Resolve the target pipeline and any control-repo business-logic pipeline; construct a validated dependency graph, including cross-repository build/artifact dependencies.
+6. Resolve all immutable inputs into a build-input manifest, including source revisions and upstream artifact digests with producer provenance. Derive build uniqueness from this complete input set, while assigning each execution its own run identity.
+7. Record and enqueue the request, then return promptly to the UI/API caller; do not wait for image preparation or pipeline execution.
+8. A resource-aware scheduler dispatches eligible work at a pace supported by available capacity. Workers observe execution and report progress/results asynchronously.
+9. Ensure required stage images exist or request a rebuild through the configured image-building service.
+10. Schedule each stage as an isolated Kubernetes workload after its dependencies complete. Transfer only declared inputs and outputs.
+11. Package declared artifacts and send them to the configured backend. Keep the local filesystem backend available for local use.
+12. Persist state and searchable metadata in the cache; present logs, stage outcomes, artifacts, and run details in CLI/UI without tying request latency to job progress.
 
 ## Configuration and pipeline design
 
 Keep target-repo pipeline files small: stages, dependencies, execution environment, steps, declared files, and artifact selection. Put infrastructure, artifact destinations, container build mechanics, credential references, and organization-specific reusable logic in the control repo or external services.
 
+See the root [examples.md](../examples.md) for the working pipeline example. Keep the example's semantics aligned with this architecture and [requirements.md](../requirements.md); mark unresolved syntax as provisional and update these documents together when the model changes.
+
 Model the pipeline as a directed acyclic graph. Validate missing dependencies, cycles, invalid paths, and incompatible artifact declarations before scheduling. Execute one stage per isolated container. A stage receives a fresh checkout plus only its declared inputs; it exports only declared outputs. Use a workspace outside the repository checkout, with a proposed structure of `source/`, `inbox/`, `outbox/`, and `scratch/`.
 
 Use content-addressed image references derived from the image build inputs. The cache key should include the Dockerfile and relevant build context/configuration, not only the Dockerfile. Registry selection, builder implementation, and rebuild policy belong in control-repo configuration.
 
+Cross-repository build dependencies extend the DAG across repositories. Resolve upstream references to immutable completed runs/artifacts before downstream execution. Store a content digest and provenance for each artifact, including producer repository, source commit, run, and artifact manifest. Record which artifact digests populate each downstream inbox. Derive the downstream build's effective input fingerprint from a canonical manifest of source revisions, relevant configuration revisions, and upstream artifact digests, so changed upstream content produces a distinct build identity even when the downstream commit is unchanged.
+
 Artifact rules are split by responsibility: the target pipeline selects package contents; control-repo configuration determines package format, storage backend, destination, and naming rules. The default local backend writes outside the source checkout.
+
+## Scheduling and responsiveness
+
+The UI/API accepts, validates, and records build requests, then enqueues work; it does not synchronously execute builds or wait for progress/results. A scheduler and worker pool handle dispatch and observation asynchronously. Keep queueing/admission policy separate from HTTP handlers and pipeline execution adapters.
+
+Bound concurrency and apply backpressure using available execution/service capacity. Work may remain queued until resources are available; the scheduler should avoid flooding Kubernetes or allowing progress polling to consume resources needed for execution. Expose queued/running states and progress through the cache/API. The exact queue technology, resource dimensions, fairness, and prioritization remain design decisions.
 
 ## Windows and Linux
 
@@ -51,7 +63,7 @@ The application should be buildable and runnable on Windows and Linux. Kubernete
 
 Persist repositories, branches, head commits, run state, stage state, and searchable summaries as a cache. Define refresh/reconciliation paths so cached repository information can be rebuilt from source control and build/artifact records can be reconstructed as far as configured retention allows.
 
-Give each run its own identity rather than using commit SHA as the primary key. The initial trigger policy can avoid creating a normal duplicate run, while explicit retry/rebuild capabilities remain possible. Decide whether pipeline/config revision participates in ordinary-build uniqueness before finalizing that policy.
+Give each run its own identity rather than using commit SHA as the primary key. Separately compute a stable effective-input identity from the canonical build-input manifest. It includes the consumer source commit and immutable identities/digests of all consumed upstream artifacts (and relevant pipeline/config revisions); the same commit with changed upstream artifacts is a different effective build. Keep producer provenance and downstream inbox membership queryable. The initial trigger policy can avoid creating a normal duplicate for identical effective inputs, while explicit retry/rebuild capabilities remain possible.
 
 ## Delivery plan
 
@@ -102,6 +114,8 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 
 - **Windows image building:** Kubernetes does not remove Windows container host constraints. Prove compatible Windows nodes/build services or explicitly defer Windows target builds.
 - **Artifact transfer:** Kubernetes pods may not share local files. Choose a durable transfer mechanism that works across nodes and does not rely on controller-local paths.
+- **Scheduling overload:** Use bounded work queues and resource-aware admission so bursts of webhooks do not degrade UI/API responsiveness or overwhelm Kubernetes.
+- **Cross-repository reproducibility:** Resolve mutable references to immutable runs and artifact digests, and retain provenance manifests so downstream builds are identifiable by their full input set.
 - **Configuration drift:** Make Git the source of truth and route UI edits through explicit Git changes; treat the database strictly as a cache.
 - **Secret leakage:** Store references only, scope credentials to jobs, and test that logs, artifacts, and persisted metadata do not contain secret values.
 - **Unbounded pipeline syntax:** Keep the initial schema small and validate it strictly; add built-in actions only for clear recurring use cases.

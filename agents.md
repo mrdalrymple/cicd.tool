@@ -1,6 +1,6 @@
 # Guidance for coding agents
 
-Read [requirements.md](requirements.md) before making changes. It is the authoritative record of product requirements, decisions, and open questions. Use [docs/architecture.md](docs/architecture.md) for the intended boundaries and delivery plan.
+Read [requirements.md](requirements.md) before making changes. It is the authoritative record of product requirements, decisions, and open questions. Use [docs/architecture.md](docs/architecture.md) for the intended boundaries and delivery plan, and [examples.md](examples.md) for the illustrative pipeline format and semantics.
 
 ## Working agreements
 
@@ -9,7 +9,7 @@ Read [requirements.md](requirements.md) before making changes. It is the authori
 - Keep target-repository configuration high-level. Infrastructure, credentials, artifact destinations, and organization-specific business logic belong in control-repo configuration or external services, not target repos.
 - Any GUI change to persistent configuration must produce a corresponding, reviewable change in the control repo. Do not silently save product configuration only in the database.
 - Keep provider-specific behavior behind adapters. Preserve a Git-centered core without preventing future source-control adapters.
-- Keep stages isolated and ordered by declared dependencies. Respect explicit input/output file boundaries; do not make a shared workspace an implicit data channel.
+- Keep stages isolated and run them according to their declared dependencies; stage declaration order has no meaning. Respect explicit input/output file boundaries; do not make a shared workspace an implicit data channel.
 - Never put credentials or secret values in Git, logs, build metadata, or ordinary configuration. Resolve secret references at runtime through configured environment or secret-store integrations.
 - Keep Windows and Linux host support distinct from the OS of a build job. Build jobs must be scheduled onto compatible Kubernetes nodes; do not claim a target OS is supported until the execution path is verified.
 - Surface configuration and runtime errors. Avoid silent fallbacks, broad error swallowing, and success-shaped error handling.
@@ -21,8 +21,9 @@ When the user provides new product information or changes a decision:
 
 1. Update the relevant requirement or decision in `requirements.md` in the same change.
 2. Record consequential architectural changes in `docs/architecture.md`.
-3. Keep this file and the concise user-facing `README.md` aligned where necessary.
-4. Distinguish confirmed requirements from recommendations and unresolved questions; do not turn assumptions into requirements.
+3. If pipeline syntax or semantics change, update `examples.md` and keep it consistent with `requirements.md` and `docs/architecture.md` in the same change.
+4. Keep this file and the concise user-facing `README.md` aligned where necessary.
+5. Distinguish confirmed requirements from recommendations and unresolved questions; do not turn assumptions into requirements. Mark provisional example syntax clearly until confirmed.
 
 ## Implementation and verification
 
