@@ -30,7 +30,7 @@ Keep the stage graph, pipeline validation, build/run state transitions, and conf
 6. Resolve all immutable inputs into a build-input manifest, including source revisions, all non-secret declared input parameters, and upstream artifact digests with producer provenance. If a version string is injected into build steps or binaries, include its resolved value. Derive build uniqueness from this complete input set, while assigning each execution its own run identity. Never include secret values in manifests or fingerprints.
 7. Record and enqueue the request, then return promptly to the UI/API caller; do not wait for image preparation or pipeline execution.
 8. A resource-aware scheduler dispatches eligible work at a pace supported by available capacity. Workers observe execution and report progress/results asynchronously.
-9. Ensure required stage images exist or request a rebuild through the configured image-building service.
+9. Ensure required stage images exist or request a rebuild through the selected image-builder backend.
 10. Schedule each stage as an isolated Kubernetes workload after its dependencies complete. Transfer only declared inputs and outputs.
 11. Package declared artifacts and send them to the configured backend. Keep the local filesystem backend available for local use.
 12. Persist state and searchable metadata in the cache; present logs, stage outcomes, artifacts, and run details in CLI/UI without tying request latency to job progress.
@@ -52,6 +52,34 @@ The control-repo workflow orchestrator computes the build version before startin
 The control repo can define different rules for engineering branches, `main`, and release tags. For example, an illustrative policy could use a unique development label for engineering, a candidate label for `main`, and the Git tag for releases. Exact labels and policy are installation choices, not global defaults. The function must resolve before scheduling/execution and its result is recorded among the effective inputs whenever it affects produced bytes. If the version only labels an otherwise identical package, it remains package metadata and does not by itself require recompilation.
 
 Keep the version function deterministic and auditable: same immutable context and policy revision should yield the same result. Avoid implicit wall-clock or mutable external values; if such a value is intentionally used, capture it as an explicit input. Never pass secret values to the function or include them in its output record.
+
+## Container image building
+
+Keep image construction behind an `ImageBuilder` boundary. The first implementation should detect the Docker executable and use the Docker CLI to build into the local Docker image store. Finding the executable is not enough: verify that the Docker daemon is reachable and report a clear error if it is not. Do not silently switch to another builder. Future adapters can submit work to a worker pool, remote build service, or another compatible technique without changing pipeline planning or image identity.
+
+Use the Dockerfile and complete relevant build context/options to calculate an immutable image build-context digest. A proposed local naming convention is:
+
+```text
+cicd/<provider>-<owner>-<repo>-<repo-id8>-<dockerfile-slug>:ctx-<digest12>
+```
+
+For example:
+
+```text
+cicd/github-acme-mytool-a1b2c3d4-build:ctx-6f02c1e39a12
+```
+
+Use the context-digest tag as the reusable cache identity. For convenient lookup, also add a commit-scoped alias such as `git-<commit12>-ctx-<digest12>`; the context digest prevents distinct Dockerfile/context builds at the same commit from colliding. Docker tags are mutable references, so the full image digest and build-context digest remain authoritative.
+
+Apply native image labels so `docker inspect` can show the complete provenance, including the stable source-repository identifier, source commit, Dockerfile path, full build-context digest, and builder backend. Store the same mapping in the database. Keep names normalized and bounded to Docker naming limits; use a stable repository identifier suffix to avoid collisions after normalization. Never put credentials or secret values in image names, tags, or labels. Treat this naming scheme as a recommendation to validate, not a finalized external contract.
+
+The local Docker backend produces images only in the local daemon's store. A remote/worker-pool backend must define how images become available to stage execution (for example, publishing to a configured registry); do not assume one worker's local image store is visible to another.
+
+## Target operating system and architecture
+
+Represent a stage's target platform (at least OS and CPU architecture) separately from the controller's host OS. The resolved platform is an input to image building and is also a scheduling constraint for the Kubernetes stage job. For example, a Windows-target image must execute on a compatible Windows node; running the controller on Windows does not imply that the cluster has one.
+
+Recommend an optional explicit pipeline field such as `platform: linux/amd64`. If omitted, autodetect only when Dockerfile parsing and resolved base-image metadata establish exactly one compatible target. Do not infer solely from the controller OS or assume a base-image tag names a single platform: `ARG`-based `FROM`, mutable tags, multi-stage builds, and multi-platform manifests can make static text ambiguous. Fail validation with a clear request for an explicit platform when resolution is ambiguous. Verify the selected builder supports the platform and schedule only to compatible nodes; include the resolved platform in image cache identity and provenance.
 
 Use content-addressed image references derived from the image build inputs. The cache key should include the Dockerfile and relevant build context/configuration, not only the Dockerfile. Registry selection, builder implementation, and rebuild policy belong in control-repo configuration.
 
@@ -82,7 +110,7 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 ### Phase 0 — Resolve decisions and validate risks
 
 - Confirm control-repo Git write flow, authentication, secret-store baseline, artifact backend, and initial database.
-- Prototype Kubernetes stage execution and input/output transfer.
+- Prototype local Docker image building, image metadata/tag conventions, Kubernetes stage execution, and input/output transfer.
 - Verify target-OS scheduling and determine the first-release position on Windows builds.
 - Define and validate a minimal YAML pipeline schema and path-safety rules.
 
@@ -125,6 +153,8 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 ## Key risks and mitigations
 
 - **Windows image building:** Kubernetes does not remove Windows container host constraints. Prove compatible Windows nodes/build services or explicitly defer Windows target builds.
+- **Local Docker availability:** The Docker executable may be installed without a reachable daemon. Detect and report this distinction clearly; keep remote builders behind the same adapter boundary.
+- **Image discoverability and collisions:** Use stable repository identity and context-derived tags/digests, not short commit tags alone, to distinguish Dockerfiles and build contexts reliably.
 - **Artifact transfer:** Kubernetes pods may not share local files. Choose a durable transfer mechanism that works across nodes and does not rely on controller-local paths.
 - **Scheduling overload:** Use bounded work queues and resource-aware admission so bursts of webhooks do not degrade UI/API responsiveness or overwhelm Kubernetes.
 - **Cross-repository reproducibility:** Resolve mutable references to immutable runs and artifact digests, and retain provenance manifests so downstream builds are identifiable by their full input set.

@@ -39,6 +39,8 @@ stages:
     container:
       dockerfile: build/Dockerfile
       context: .
+      # Optional; infer only if the Dockerfile and resolved base image make it unambiguous.
+      # platform: linux/amd64
     inbox:
       shared-library: dependency.shared-library
       pinned-library: dependency.pinned-library
@@ -87,7 +89,9 @@ artifacts:
 - The package name and version label are metadata on the artifact declaration. The control repo maps that package namespace to a configured package catalog/registry and storage backend. The system records the producing repository, commit, run, package contents, and immutable digests.
 - The package coordinate is a stable product identity that is independent of the source repository URL. The control repo/catalog owns the mapping from a package namespace to its authorized publisher(s) and storage location.
 - The stages run in dependency order. Independent stages have no implied ordering and may be scheduled according to available capacity.
+- A `container.dockerfile` selects the stage image build input, not a particular build mechanism. The builder is an adapter; by default the service detects Docker and builds into the local Docker image store. Image names/tags/labels and database metadata should make the source repo, commit, Dockerfile, and context digest discoverable.
+- Container platform selection (OS and architecture) is independent of the controller's host OS. A stage may declare it explicitly; otherwise the system may infer it only when the Dockerfile and resolved base-image metadata identify one platform. Ambiguity should be an error, not a guess. The selected builder and Kubernetes node must support the resolved platform.
 
-The container build service, image cache, Kubernetes resources, package-registry mapping, artifact destination, credentials, and storage policies are configured outside this target pipeline.
+The image-builder backend and image cache policy, Kubernetes resources, package-registry mapping, artifact destination, credentials, and storage policies are configured outside this target pipeline. The default local Docker builder does not require target-repo configuration for image naming.
 
 The exact package coordinate rules, registry/catalog implementation, authorization model, package declaration schema, and version-function configuration remain open. Human version labels may be mutable according to registry policy, so the system resolves them to an immutable package digest before execution and records that digest in the build-input manifest. A digest selector already identifies immutable content. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
