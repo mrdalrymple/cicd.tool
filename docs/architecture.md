@@ -132,6 +132,14 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 
 ## Delivery plan
 
+### Phase 1 foundation delivered
+
+The initial implementation establishes a Go CLI with `init` and `validate` commands. Local settings use CLI > environment > YAML config-file precedence. The config file defaults to the user's config directory under `cicd/config.yaml`; SQLite and artifacts default under the user's cache directory under `cicd/`. `init` selects an existing Git checkout or creates a new local Git repository, initializes the SQLite cache schema, and creates the artifact directory. Configuration contains only non-secret local settings.
+
+The pipeline validator implements the stage dependency graph and alias-to-upstream-stage inbox semantics shown in [examples.md](../examples.md). It returns one deterministic valid topological order, and reports missing references and cycles. It recognizes the example's `dependency.<name>` inbox references only to avoid treating package inputs as stage dependencies; package syntax and all execution/artifact semantics remain provisional and are not validated as a stable contract.
+
+This slice does not implement build execution, artifact packaging, Git provider access, UI, webhook handling, or hosted operation.
+
 ### Phase 0 — Resolve decisions and validate risks
 
 - Confirm control-repo Git write flow, authentication, secure credential storage, webhook public URL configuration, and hosted database needs.

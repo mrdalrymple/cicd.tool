@@ -1,0 +1,117 @@
+package pipeline
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestValidateOrdersStagesByInboxDependencies(t *testing.T) {
+	input := `
+stages:
+  packaging:
+    inbox:
+      installer: installer
+      binaries: build
+  installer:
+    inbox:
+      binaries: build
+  build:
+    outbox:
+      - app
+`
+	order, err := Validate(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := make(map[string]int, len(order))
+	for i, name := range order {
+		positions[name] = i
+	}
+	if !(positions["build"] < positions["installer"] && positions["installer"] < positions["packaging"]) {
+		t.Fatalf("dependency order = %v, want build before installer before packaging", order)
+	}
+}
+
+func TestValidateReportsMissingInboxStage(t *testing.T) {
+	input := `
+stages:
+  package:
+    inbox:
+      binaries: compile
+`
+	_, err := Validate(strings.NewReader(input))
+	if err == nil || !strings.Contains(err.Error(), `stage "package" inbox "binaries" references unknown stage "compile"`) {
+		t.Fatalf("Validate error = %v, want missing-stage error", err)
+	}
+}
+
+func TestValidateReportsDependencyCycles(t *testing.T) {
+	input := `
+stages:
+  first:
+    inbox:
+      from-second: second
+  second:
+    inbox:
+      from-first: first
+`
+	_, err := Validate(strings.NewReader(input))
+	if err == nil || !strings.Contains(err.Error(), "stage dependency cycle") {
+		t.Fatalf("Validate error = %v, want cycle error", err)
+	}
+}
+
+func TestValidateDoesNotRelyOnStageDeclarationOrder(t *testing.T) {
+	input := `
+stages:
+  consumer:
+    inbox:
+      input: producer
+  independent:
+  producer:
+`
+	order, err := Validate(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := make(map[string]int, len(order))
+	for i, name := range order {
+		positions[name] = i
+	}
+	if positions["producer"] > positions["consumer"] {
+		t.Fatalf("dependency order = %v, producer must precede consumer", order)
+	}
+	if len(order) != 3 {
+		t.Fatalf("got %d stages, want all 3: %v", len(order), order)
+	}
+}
+
+func TestValidateRejectsListInboxSyntax(t *testing.T) {
+	input := `
+stages:
+  consumer:
+    inbox:
+      - producer
+  producer:
+`
+	_, err := Validate(strings.NewReader(input))
+	if err == nil || !strings.Contains(err.Error(), "inbox must map aliases") {
+		t.Fatalf("Validate error = %v, want inbox mapping error", err)
+	}
+}
+
+func TestValidateAcceptsDeclaredPackageInboxReference(t *testing.T) {
+	input := `
+dependencies:
+  shared:
+    package: example/shared
+    version: "1.0"
+stages:
+  build:
+    inbox:
+      library: dependency.shared
+`
+	if _, err := Validate(strings.NewReader(input)); err != nil {
+		t.Fatalf("Validate rejected declared package dependency: %v", err)
+	}
+}
