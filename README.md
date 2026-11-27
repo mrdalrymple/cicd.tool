@@ -1,6 +1,6 @@
 # CI/CD
 
-A configuration-as-code CI/CD service for building Git repositories on Kubernetes. It is intended to run locally (CLI and web UI) or as a hosted service.
+A configuration-as-code CI/CD service for building Git repositories. It runs locally (CLI and web UI) by default and can use pluggable Docker, Kubernetes, or worker-agent execution backends.
 
 ## Status
 
@@ -15,4 +15,4 @@ Planning; the application is not implemented yet.
 
 ## Initial direction
 
-Go, YAML configuration, GitHub as the first Git host, and a Git-backed **control repo** as the source of truth. The first usable mode is local CLI plus a local web UI. Kubernetes is the initial build execution backend.
+Go, YAML configuration, GitHub as the first Git host, and a Git-backed **control repo** as the source of truth. Local setup defaults to Docker, SQLite, and filesystem artifact storage; Kubernetes and registered worker agents are optional advanced backends.

@@ -13,12 +13,29 @@ Prefer interfaces at boundaries with independent lifecycles or external dependen
 - Source control and webhook providers.
 - Configuration loading, validation, and Git write-back.
 - Persistence/cache.
-- Kubernetes execution.
+- Build execution/scheduling backends (local Docker, Kubernetes, and registered worker agents).
+- Container image builders (local Docker, remote service, and worker-pool implementations).
 - Container image building and registry access.
 - Artifact packaging and storage.
 - Secret resolution.
 
-Keep the stage graph, pipeline validation, build/run state transitions, and configuration rules independent of Kubernetes and provider SDKs. CLI and web endpoints should call the same application services.
+Keep the stage graph, pipeline validation, build/run state transitions, and configuration rules independent of Docker, Kubernetes, and provider SDKs. CLI and web endpoints should call the same application services.
+
+## Initial setup and runtime configuration
+
+The only essential first-run choice is the location of the Git-backed control repo (local path or remote URL). Public repos need no Git credentials; private repos use the configured Git credential helper or a secure credential reference. Avoid requiring users to configure infrastructure before they use local mode.
+
+Support settings from CLI flags, environment variables, and a local config file. Recommended precedence is CLI > environment > config file. Prompt only when a required value is still missing at the point it is needed. Save non-secret choices locally so subsequent launches can proceed without repeating setup. Keep machine-specific connection settings outside the control repo; only product/workflow configuration belongs in that versioned repo. Never save raw tokens, passwords, or other secret values in ordinary configuration. Use environment/secret references or a secure credential store; the initial secure interactive credential-store integration remains an open choice.
+
+Local defaults:
+
+- Artifact storage: a folder under the user's application data directory, with a config/environment override.
+- Metadata/cache database: create a SQLite database under the user's application data directory on first launch. PostgreSQL may be selected for shared or hosted installations.
+- Build execution and image building: detect Docker and use its local daemon/image store by default. Check both executable and daemon availability and report actionable errors only when a requested operation needs Docker.
+- Webhook endpoint: print the callback URL at startup. Allow a configured public base URL for reverse-proxy/hosted deployments. A loopback URL is not reachable by a remote Git host; explain that port forwarding, a tunnel, or hosted endpoint is needed.
+- Kubernetes and remote worker pools: optional advanced configuration, requested only when the user selects those backends.
+
+The setup flow should be resumable: gather settings incrementally, persist safe selections, and validate a configured backend when it is first selected or used. Do not silently substitute a backend when configuration is invalid.
 
 ## Main runtime flow
 
@@ -31,7 +48,7 @@ Keep the stage graph, pipeline validation, build/run state transitions, and conf
 7. Record and enqueue the request, then return promptly to the UI/API caller; do not wait for image preparation or pipeline execution.
 8. A resource-aware scheduler dispatches eligible work at a pace supported by available capacity. Workers observe execution and report progress/results asynchronously.
 9. Ensure required stage images exist or request a rebuild through the selected image-builder backend.
-10. Schedule each stage as an isolated Kubernetes workload after its dependencies complete. Transfer only declared inputs and outputs.
+10. Run each stage in an isolated container through the selected execution backend (local Docker by default, Kubernetes or registered workers when configured) after its dependencies complete. Transfer only declared inputs and outputs.
 11. Package declared artifacts and send them to the configured backend. Keep the local filesystem backend available for local use.
 12. Persist state and searchable metadata in the cache; present logs, stage outcomes, artifacts, and run details in CLI/UI without tying request latency to job progress.
 
@@ -55,7 +72,7 @@ Keep the version function deterministic and auditable: same immutable context an
 
 ## Container image building
 
-Keep image construction behind an `ImageBuilder` boundary. The first implementation should detect the Docker executable and use the Docker CLI to build into the local Docker image store. Finding the executable is not enough: verify that the Docker daemon is reachable and report a clear error if it is not. Do not silently switch to another builder. Future adapters can submit work to a worker pool, remote build service, or another compatible technique without changing pipeline planning or image identity.
+Keep image construction behind an `ImageBuilder` boundary, distinct from the stage execution scheduler. The first implementation should detect the Docker executable and use the Docker CLI to build into the local Docker image store. Finding the executable is not enough: verify that the Docker daemon is reachable and report a clear error if it is not. Do not silently switch to another builder. Future adapters can submit work to a worker pool, remote build service, or another compatible technique without changing pipeline planning or image identity.
 
 Use the Dockerfile and complete relevant build context/options to calculate an immutable image build-context digest. A proposed local naming convention is:
 
@@ -77,9 +94,11 @@ The local Docker backend produces images only in the local daemon's store. A rem
 
 ## Target operating system and architecture
 
-Represent a stage's target platform (at least OS and CPU architecture) separately from the controller's host OS. The resolved platform is an input to image building and is also a scheduling constraint for the Kubernetes stage job. For example, a Windows-target image must execute on a compatible Windows node; running the controller on Windows does not imply that the cluster has one.
+Represent a stage's target platform (at least OS and CPU architecture) separately from the controller's host OS. The resolved platform is an input to image building and a scheduling constraint for the selected execution backend. Local Docker is the default and should build/run Linux containers on supported Windows or Linux hosts. Windows container builds require a Windows-capable Docker host; a Linux-hosted controller or Linux Kubernetes worker cannot build Windows container images.
 
-Recommend an optional explicit pipeline field such as `platform: linux/amd64`. If omitted, autodetect only when Dockerfile parsing and resolved base-image metadata establish exactly one compatible target. Do not infer solely from the controller OS or assume a base-image tag names a single platform: `ARG`-based `FROM`, mutable tags, multi-stage builds, and multi-platform manifests can make static text ambiguous. Fail validation with a clear request for an explicit platform when resolution is ambiguous. Verify the selected builder supports the platform and schedule only to compatible nodes; include the resolved platform in image cache identity and provenance.
+Recommend an optional explicit pipeline field such as `platform: linux/amd64`. If omitted, autodetect only when Dockerfile parsing and resolved base-image metadata establish exactly one compatible target. Do not infer solely from the controller OS or assume a base-image tag names a single platform: `ARG`-based `FROM`, mutable tags, multi-stage builds, and multi-platform manifests can make static text ambiguous. Fail validation with a clear request for an explicit platform when resolution is ambiguous. Verify the selected builder and execution backend support the platform; include the resolved platform in image cache identity and provenance.
+
+For advanced mixed-platform installations, schedule Linux jobs to a configured Kubernetes/Linux pool and Windows container builds to registered physical Windows agents. Agent capabilities must be registered and checked before dispatch. The execution backend abstracts transfer of source and declared inputs/outputs; never assume the controller and agent share a local filesystem or Docker image store.
 
 Use content-addressed image references derived from the image build inputs. The cache key should include the Dockerfile and relevant build context/configuration, not only the Dockerfile. Registry selection, builder implementation, and rebuild policy belong in control-repo configuration.
 
@@ -97,7 +116,7 @@ Bound concurrency and apply backpressure using available execution/service capac
 
 ## Windows and Linux
 
-The application should be buildable and runnable on Windows and Linux. Kubernetes execution is the initial build backend. Schedule jobs based on their required OS/runtime and available compatible cluster nodes. Do not equate running the controller on Windows with being able to build Windows containers. Windows container construction and Kubernetes Windows worker requirements need an explicit proof-of-concept and a documented support decision before promising that capability.
+The application should be buildable and runnable on Windows and Linux. Local Docker is the initial build execution backend; Kubernetes is an optional scalable backend. Schedule jobs according to requested OS/runtime and available compatible Docker host, Kubernetes node, or registered worker. Do not equate running the controller on Windows with having a Windows-capable Docker daemon.
 
 ## Persistence and run identity
 
@@ -109,9 +128,9 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 
 ### Phase 0 — Resolve decisions and validate risks
 
-- Confirm control-repo Git write flow, authentication, secret-store baseline, artifact backend, and initial database.
-- Prototype local Docker image building, image metadata/tag conventions, Kubernetes stage execution, and input/output transfer.
-- Verify target-OS scheduling and determine the first-release position on Windows builds.
+- Confirm control-repo Git write flow, authentication, secure credential storage, webhook public URL configuration, and hosted database needs.
+- Prototype first-run setup, local config precedence, SQLite/local artifact defaults, and local Docker image/stage execution.
+- Verify target-OS capability detection and the advanced Linux Kubernetes plus Windows-agent path.
 - Define and validate a minimal YAML pipeline schema and path-safety rules.
 
 ### Phase 1 — Core domain and local foundation
@@ -121,16 +140,17 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 - Implement CLI startup, control-repo selection/creation, and config validation.
 - Implement local persistence/cache and a rebuild/refresh path.
 
-### Phase 2 — GitHub and Kubernetes vertical slice
+### Phase 2 — GitHub and local Docker vertical slice
 
 - Add GitHub repository discovery, branch/head refresh, and authenticated webhook handling.
 - Add manual trigger and webhook trigger paths using a shared build application service.
-- Execute a minimal dependency-ordered pipeline as separate Kubernetes jobs.
+- Execute a minimal dependency-ordered pipeline as separate local Docker containers.
 - Transfer declared stage outputs/inputs outside the checkout and publish one local artifact backend.
 - Record run/stage outcomes and expose them through the CLI.
 
-### Phase 3 — Local web UI and configuration write-back
+### Phase 3 — Kubernetes/worker execution and local web UI
 
+- Add Kubernetes execution for scalable Linux workloads and a registered Windows worker-agent path for Windows container workloads.
 - Add a web UI focused on repository/build search and run detail visualization.
 - Add the ability to trigger a build for a commit that has no matching build.
 - Ensure configuration edits are validated and represented as explicit Git changes.
@@ -147,15 +167,16 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 
 - Keep domain and application behavior covered by focused Go unit tests with fakes for external dependencies.
 - For ordinary code changes, run relevant unit tests only.
-- Add targeted integration tests for provider webhook contracts, Kubernetes job execution, database behavior, and artifact storage. Run them when those boundaries or their contracts change.
+- Add targeted integration tests for provider webhook contracts, Docker execution, Kubernetes/worker execution, database behavior, and artifact storage. Run them when those boundaries or their contracts change.
 - Maintain a small end-to-end smoke path for release readiness; do not make it the default feedback loop for unrelated changes.
 
 ## Key risks and mitigations
 
-- **Windows image building:** Kubernetes does not remove Windows container host constraints. Prove compatible Windows nodes/build services or explicitly defer Windows target builds.
+- **Windows image building:** Windows container images require a reachable Windows-capable Docker host. The advanced Windows-agent path must verify its Docker daemon and platform capability before accepting work; a Linux Kubernetes pool is not a substitute.
+- **Initial setup and credentials:** Keep setup progressive and local settings restart-safe, but persist secrets only through a supported credential store or external references.
 - **Local Docker availability:** The Docker executable may be installed without a reachable daemon. Detect and report this distinction clearly; keep remote builders behind the same adapter boundary.
 - **Image discoverability and collisions:** Use stable repository identity and context-derived tags/digests, not short commit tags alone, to distinguish Dockerfiles and build contexts reliably.
-- **Artifact transfer:** Kubernetes pods may not share local files. Choose a durable transfer mechanism that works across nodes and does not rely on controller-local paths.
+- **Artifact transfer:** Remote workers and Kubernetes pods may not share local files. Choose a durable transfer mechanism that works across nodes and does not rely on controller-local paths.
 - **Scheduling overload:** Use bounded work queues and resource-aware admission so bursts of webhooks do not degrade UI/API responsiveness or overwhelm Kubernetes.
 - **Cross-repository reproducibility:** Resolve mutable references to immutable runs and artifact digests, and retain provenance manifests so downstream builds are identifiable by their full input set.
 - **Configuration drift:** Make Git the source of truth and route UI edits through explicit Git changes; treat the database strictly as a cache.

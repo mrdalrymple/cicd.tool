@@ -11,7 +11,8 @@ Read [requirements.md](requirements.md) before making changes. It is the authori
 - Keep provider-specific behavior behind adapters. Preserve a Git-centered core without preventing future source-control adapters.
 - Keep stages isolated and run them according to their declared dependencies; stage declaration order has no meaning. Respect explicit input/output file boundaries; do not make a shared workspace an implicit data channel.
 - Never put credentials or secret values in Git, logs, build metadata, or ordinary configuration. Resolve secret references at runtime through configured environment or secret-store integrations.
-- Keep Windows and Linux host support distinct from the OS of a build job. Build jobs must be scheduled onto compatible Kubernetes nodes; do not claim a target OS is supported until the execution path is verified.
+- Keep Windows and Linux host support distinct from the OS of a build job. Schedule builds only onto a compatible local Docker host, Kubernetes node, or registered worker agent; do not claim a target OS is supported until the execution path is verified.
+- Keep local machine/runtime settings separate from versioned control-repo pipeline configuration. Save non-secret setup selections locally; never persist raw credentials in ordinary config.
 - Surface configuration and runtime errors. Avoid silent fallbacks, broad error swallowing, and success-shaped error handling.
 - Make focused changes that follow the existing package structure and conventions. Avoid adding dependencies or abstractions without a concrete need.
 
