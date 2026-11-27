@@ -25,14 +25,20 @@ Keep the stage graph, pipeline validation, build/run state transitions, and conf
 
 The only essential first-run choice is the location of the Git-backed control repo (local path or remote URL). Public repos need no Git credentials; private repos use the configured Git credential helper or a secure credential reference. Avoid requiring users to configure infrastructure before they use local mode.
 
-Support settings from CLI flags, environment variables, and a local config file. Recommended precedence is CLI > environment > config file. Prompt only when a required value is still missing at the point it is needed. Save non-secret choices locally so subsequent launches can proceed without repeating setup. Keep machine-specific connection settings outside the control repo; only product/workflow configuration belongs in that versioned repo. Never save raw tokens, passwords, or other secret values in ordinary configuration. Use environment/secret references or a secure credential store; the initial secure interactive credential-store integration remains an open choice.
+Support settings from CLI flags, environment variables, and a local config file. Recommended precedence is CLI > environment > config file. Prompt only when a required value is still missing at the point it is needed. Save non-secret choices locally so subsequent launches can proceed without repeating setup. Keep machine-specific connection settings outside the control repo; only product/workflow configuration belongs in that versioned repo. GUI edits update the local control-repo checkout as reviewable Git changes; this does not require remote Git write access. Never save raw tokens, passwords, or other secret values in ordinary configuration. Use environment/secret references or a secure credential store; the initial secure interactive credential-store integration remains an open choice.
+
+For target repos, request read access only as needed for private source. Request remote write permission only if the high-level workflow controller is configured to create Git tags; ordinary build execution does not need it. Keep tag creation behind an explicit workflow capability and use the narrowest available permission.
 
 Local defaults:
 
 - Artifact storage: a folder under the user's application data directory, with a config/environment override.
 - Metadata/cache database: create a SQLite database under the user's application data directory on first launch. PostgreSQL may be selected for shared or hosted installations.
 - Build execution and image building: detect Docker and use its local daemon/image store by default. Check both executable and daemon availability and report actionable errors only when a requested operation needs Docker.
-- Webhook endpoint: print the callback URL at startup. Allow a configured public base URL for reverse-proxy/hosted deployments. A loopback URL is not reachable by a remote Git host; explain that port forwarding, a tunnel, or hosted endpoint is needed.
+- Webhook endpoint: construct and print `<base-url>:<port>/WEBHOOK_PATH` at startup, where the base URL and port come from infrastructure configuration. Do not ask the user to invent or enter the URL during application setup. A loopback URL is not reachable by a remote Git host; explain that infrastructure must expose it through routing, a reverse proxy, or a tunnel.
+- Webhook authentication: support an optional provider webhook secret where required. Generate or accept it through a secure input path, retain only a secure reference, and resolve it at runtime; never write it to ordinary config or logs.
+- Local UI/API: bind to loopback by default. Require explicit configuration and appropriate authentication/TLS protections before exposing it beyond the local machine.
+- Local capacity: use conservative default build concurrency and make disk usage/retention visible. Do not silently delete artifacts.
+- Conditional integrations: prompt for registry credentials, proxy/custom CA settings, PostgreSQL, Kubernetes, or worker registration only when the chosen workflow requires them.
 - Kubernetes and remote worker pools: optional advanced configuration, requested only when the user selects those backends.
 
 The setup flow should be resumable: gather settings incrementally, persist safe selections, and validate a configured backend when it is first selected or used. Do not silently substitute a backend when configuration is invalid.
