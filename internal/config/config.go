@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -84,4 +85,37 @@ func environment(lookup LookupEnv, key string) string {
 		return ""
 	}
 	return value
+}
+
+// StageControlRepoChange writes a configuration file in a control-repo checkout
+// and stages it as an explicit, reviewable Git change.
+func StageControlRepoChange(controlRepo, relativePath, content string) error {
+	if strings.TrimSpace(controlRepo) == "" {
+		return fmt.Errorf("control repo path is empty")
+	}
+	if relativePath == "" || strings.Contains(relativePath, `\`) ||
+		filepath.IsAbs(relativePath) || strings.Contains(relativePath, ":") {
+		return fmt.Errorf("control-repo change path must be a relative slash-separated path")
+	}
+	clean := filepath.Clean(filepath.FromSlash(relativePath))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("control-repo change path must stay inside the checkout")
+	}
+	if err := exec.Command("git", "-C", controlRepo, "rev-parse", "--is-inside-work-tree").Run(); err != nil {
+		return fmt.Errorf("control repo path %q is not a Git checkout: %w", controlRepo, err)
+	}
+	destination := filepath.Join(controlRepo, clean)
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		return fmt.Errorf("create control-repo change directory: %w", err)
+	}
+	if err := os.WriteFile(destination, []byte(content), 0o600); err != nil {
+		return fmt.Errorf("write control-repo change %q: %w", relativePath, err)
+	}
+	if output, err := exec.Command("git", "-C", controlRepo, "diff", "--check").CombinedOutput(); err != nil {
+		return fmt.Errorf("validate control-repo change: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if output, err := exec.Command("git", "-C", controlRepo, "add", "--", filepath.ToSlash(relativePath)).CombinedOutput(); err != nil {
+		return fmt.Errorf("stage control-repo change: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
 }

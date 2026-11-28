@@ -119,6 +119,12 @@ Repository add and refresh operate through a provider-neutral Git adapter. It ma
 
 Deleted-ref webhook behavior remains open. The current GitHub adapter rejects deleted push events, and normal Git refresh prunes stale refs; neither behavior establishes the unresolved product policy for deleted-ref deliveries.
 
+## Phase 3 implementation boundary
+
+The local implementation now includes a loopback web UI/API for repository and run inspection and commit build requests, an asynchronous bounded build queue, stage platform fields, worker-platform capability matching, and explicit staging of control-repo configuration changes in Git. `cicd serve <workspace> [listen-address]` starts the local UI/API and `CICD_WEBHOOK_SECRET` webhooks enter the same bounded queue.
+
+Kubernetes and Windows physical-worker execution remain capability-aware advanced integrations rather than silently claimed backends. Platform declarations are validated as `OS/architecture` values, and registered workers must explicitly advertise support. The web UI/API is local and loopback-bound by default; hosted authentication and authorization remain out of scope.
+
 ## Recommendations (not yet confirmed)
 
 - Use a modular monolith with clear packages for configuration, pipeline planning, scheduling, source control, webhook providers, Kubernetes execution, image building, artifacts, persistence, CLI, and web UI.

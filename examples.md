@@ -39,6 +39,7 @@ stages:
     container:
       dockerfile: build/Dockerfile
       context: .
+      platform: linux/amd64
       # Optional; infer only if the Dockerfile and resolved base image make it unambiguous.
       # platform: linux/amd64
     inbox:

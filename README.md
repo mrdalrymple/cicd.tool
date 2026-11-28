@@ -24,7 +24,7 @@ On Linux or macOS, replace `.\cicd.exe` with `./cicd` and use a workspace path s
 
 Run `.\dev.bat` to execute the current source with `go run`. It uses `.\.dev\platform` as the local control-repo checkout and `.\.dev\workspace` as a persistent workspace. First launch creates the control repo if needed and saves its path in `.dev\workspace\config.yaml`; the workspace also holds `cicd.db` and `artifacts\`. Subsequent launches reuse those settings. These folders and the built `cicd.exe` are local and Git-ignored.
 
-This command currently initializes the local workspace and prints its locations; it does not start a web UI or server. To exercise the build flow, use the built `cicd.exe` with the workspace commands shown above.
+This command initializes the local workspace and prints its locations. Start the loopback web UI and JSON API with `.\cicd.exe serve C:\cicd-data` (use a listen address as the optional second argument). To exercise the build flow from the CLI, use the commands shown above.
 
 The first build expects `.cicd/pipeline.yaml` in the target repository. Its format is still provisional; see the [pipeline example](examples.md). Repository branches and commits are read through Git and cached as local mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private repositories, configure Git's credential helper or another supported Git credential mechanism.
 
@@ -34,7 +34,7 @@ The local CLI discovers repository branches and their head commits through Git, 
 
 To receive webhooks, run `cicd.exe webhook C:\cicd-data`, set `CICD_WEBHOOK_SECRET`, and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The default listener is loopback-only.
 
-This phase runs Linux-oriented Docker stages locally. Kubernetes, Windows-container workers, the web UI, hosted operation, and asynchronous scheduling are not implemented yet.
+The local UI/API and build queue run on the loopback address by default. Docker stages remain Linux-oriented unless a compatible platform/backend is configured. Kubernetes, Windows physical-worker dispatch, hosted operation, and remote authentication are not yet implemented execution backends.
 
 ## More detail
 

@@ -34,6 +34,7 @@ type Pipeline struct {
 type Stage struct {
 	Dockerfile string
 	Context    string
+	Platform   string
 	Inbox      map[string]string
 	Steps      []string
 	Outbox     []string
@@ -88,6 +89,7 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 		var container struct {
 			Dockerfile string `yaml:"dockerfile"`
 			Context    string `yaml:"context"`
+			Platform   string `yaml:"platform"`
 		}
 		if raw.Container.Kind != 0 {
 			if err := raw.Container.Decode(&container); err != nil {
@@ -106,6 +108,11 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 		if err := validatePipelinePath(container.Context); err != nil {
 			return nil, nil, fmt.Errorf("stage %q container.context: %w", name, err)
 		}
+		if container.Platform != "" {
+			if err := validatePlatform(container.Platform); err != nil {
+				return nil, nil, fmt.Errorf("stage %q container.platform: %w", name, err)
+			}
+		}
 		for _, output := range raw.Outbox {
 			if err := validatePipelinePath(output); err != nil {
 				return nil, nil, fmt.Errorf("stage %q outbox path %q: %w", name, output, err)
@@ -114,6 +121,7 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 		result.Stages[name] = Stage{
 			Dockerfile: container.Dockerfile,
 			Context:    container.Context,
+			Platform:   container.Platform,
 			Inbox:      stageInbox,
 			Steps:      append([]string(nil), raw.Steps...),
 			Outbox:     append([]string(nil), raw.Outbox...),
@@ -170,6 +178,20 @@ func validatePipelinePath(value string) error {
 	clean := path.Clean(value)
 	if clean == ".." || strings.HasPrefix(clean, "../") {
 		return fmt.Errorf("must not escape the source tree")
+	}
+	return nil
+}
+
+func validatePlatform(value string) error {
+	parts := strings.Split(value, "/")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return fmt.Errorf("must use OS/architecture format such as linux/amd64")
+	}
+	if parts[0] != "linux" && parts[0] != "windows" {
+		return fmt.Errorf("unsupported operating system %q", parts[0])
+	}
+	if parts[1] != "amd64" && parts[1] != "arm64" {
+		return fmt.Errorf("unsupported architecture %q", parts[1])
 	}
 	return nil
 }

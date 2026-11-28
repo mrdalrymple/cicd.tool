@@ -191,6 +191,8 @@ Deleted-ref webhook behavior remains open. The current GitHub adapter rejects de
 - Ensure configuration edits are validated and represented as explicit Git changes.
 - Keep UI and CLI on the same application-service APIs.
 
+The implemented local slice provides the loopback web UI/API, bounded in-process build admission, and provider-neutral queueing for manual and webhook triggers. Repository and run records remain a SQLite cache; UI/API actions call the shared build service or scheduler. Kubernetes and registered-worker backends remain behind capability-aware execution boundaries, and no platform is accepted without an explicit supported worker/backend match. Control-repo GUI edits stage files in the local checkout; remote push and hosted authorization are not implied.
+
 ### Phase 4 — Hosted operation and integrations
 
 - Add hosted authentication/authorization, deployment configuration, and production database as chosen.

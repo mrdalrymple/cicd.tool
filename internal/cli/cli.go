@@ -21,6 +21,7 @@ import (
 	"cicd/internal/localdata"
 	"cicd/internal/pipeline"
 	"cicd/internal/source"
+	"cicd/internal/web"
 )
 
 func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -38,6 +39,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runRuns(args[1:], out)
 	case "webhook":
 		return runWebhook(args[1:], out, lookup)
+	case "serve", "ui":
+		return runServe(args[1:], out)
 	case "help", "-h", "--help":
 		printUsage(out)
 		return nil
@@ -263,19 +266,52 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 		Docker:    execution.DockerCLI{},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 	}
+	scheduler := build.NewScheduler(func(ctx context.Context, request build.TriggerRequest) (build.Run, error) {
+		return service.TriggerRequest(ctx, request)
+	}, 2, 20)
+	defer scheduler.Close()
 	secret := env(lookup, "CICD_WEBHOOK_SECRET")
 	if secret == "" {
 		return fmt.Errorf("CICD_WEBHOOK_SECRET must be set to start the GitHub webhook listener")
 	}
 	handler := github.WebhookHandler{
 		Secret:  secret,
-		Trigger: service,
+		Trigger: scheduler,
 		Store:   store,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/github/webhook", handler)
 	fmt.Fprintf(out, "GitHub webhook listener: http://%s/github/webhook\n", addr)
 	return http.ListenAndServe(addr, mux)
+}
+
+func runServe(args []string, out io.Writer) error {
+	if len(args) < 1 || len(args) > 2 {
+		return fmt.Errorf("usage: cicd serve <workspace> [listen-address]")
+	}
+	store, workspace, err := openStore(args[0])
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	addr := "127.0.0.1:8080"
+	if len(args) == 2 {
+		addr = args[1]
+	}
+	service := &build.Service{
+		Workspace: workspace,
+		Store:     store,
+		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
+		Docker:    execution.DockerCLI{},
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+	}
+	scheduler := build.NewScheduler(func(ctx context.Context, request build.TriggerRequest) (build.Run, error) {
+		return service.TriggerRequest(ctx, request)
+	}, 2, 20)
+	defer scheduler.Close()
+	handler := web.Handler{Store: store, Trigger: service, Queue: scheduler}
+	fmt.Fprintf(out, "CI/CD local web UI: http://%s/\n", addr)
+	return http.ListenAndServe(addr, handler)
 }
 
 func openStore(workspacePath string) (*localdata.Store, string, error) {
@@ -357,6 +393,7 @@ func printUsage(out io.Writer) {
   cicd run <workspace> <github-url> <commit>
   cicd runs <workspace> [run-id]
   cicd webhook <workspace> [listen-address]
+  cicd serve <workspace> [listen-address]
 
 Commands:
   <workspace>  Start using the workspace, running first-time setup when needed
@@ -364,5 +401,6 @@ Commands:
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Trigger a local Docker build for a registered repository and commit
   runs         List run and stage outcomes
-  webhook      Listen for signed GitHub push events at /github/webhook`)
+  webhook      Listen for signed GitHub push events at /github/webhook
+  serve        Start the local loopback web UI and JSON API`)
 }

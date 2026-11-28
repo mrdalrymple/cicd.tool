@@ -161,3 +161,24 @@ stages:
 		t.Fatalf("Validate rejected declared package dependency: %v", err)
 	}
 }
+
+func TestLoadParsesAndValidatesStagePlatform(t *testing.T) {
+	input := `
+stages:
+  build:
+    container:
+      dockerfile: build/Dockerfile
+      platform: windows/amd64
+`
+	spec, _, err := Load(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Stages["build"].Platform != "windows/amd64" {
+		t.Fatalf("platform = %q, want windows/amd64", spec.Stages["build"].Platform)
+	}
+	input = strings.Replace(input, "windows/amd64", "solar/amd64", 1)
+	if _, _, err := Load(strings.NewReader(input)); err == nil {
+		t.Fatal("Load accepted an unsupported platform operating system")
+	}
+}
