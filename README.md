@@ -4,13 +4,13 @@ A small, Git-focused CI/CD tool: describe build stages in your repository, then 
 
 ## Get started
 
-You need Go to build from this source checkout, Git, and Docker with a reachable daemon. Build the executable:
+You need Go to build from this source checkout, Git, and Docker with a reachable daemon. On Windows, build the executable with:
 
 ```text
-go build -o cicd.exe ./cmd/cicd
+.\build.bat
 ```
 
-On Linux or macOS, use `-o cicd` instead. Add a Git repository and build a full commit SHA:
+PowerShell users can run `.\build.ps1`; on Linux or macOS, use `go build -o cicd ./cmd/cicd`. Add a Git repository and build a full commit SHA:
 
 ```text
 .\cicd.exe repo add C:\cicd-data https://github.com/owner/repository
@@ -19,6 +19,12 @@ On Linux or macOS, use `-o cicd` instead. Add a Git repository and build a full 
 ```
 
 On Linux or macOS, replace `.\cicd.exe` with `./cicd` and use a workspace path such as `$HOME/cicd-data`.
+
+## Develop locally on Windows
+
+Run `.\dev.bat` to execute the current source with `go run`. It uses `.\.dev\platform` as the local control-repo checkout and `.\.dev\workspace` as a persistent workspace. First launch creates the control repo if needed and saves its path in `.dev\workspace\config.yaml`; the workspace also holds `cicd.db` and `artifacts\`. Subsequent launches reuse those settings. These folders and the built `cicd.exe` are local and Git-ignored.
+
+This command currently initializes the local workspace and prints its locations; it does not start a web UI or server. To exercise the build flow, use the built `cicd.exe` with the workspace commands shown above.
 
 The first build expects `.cicd/pipeline.yaml` in the target repository. Its format is still provisional; see the [pipeline example](examples.md). Repository branches and commits are read through Git and cached as local mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private repositories, configure Git's credential helper or another supported Git credential mechanism.
 
