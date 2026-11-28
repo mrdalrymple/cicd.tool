@@ -23,16 +23,19 @@ Keep the stage graph, pipeline validation, build/run state transitions, and conf
 
 ## Initial setup and runtime configuration
 
-The only essential first-run choice is the location of the Git-backed control repo (local path or remote URL). Public repos need no Git credentials; private repos use the configured Git credential helper or a secure credential reference. Avoid requiring users to configure infrastructure before they use local mode.
+Launch the compiled executable with a required positional workspace path (`cicd <workspace>`). This workspace is the single root for local runtime persistence and can be a mounted volume in a container deployment. The first launch prompts for the Git-backed control repo (existing checkout or new local repo) only when the workspace config does not already select one. There is no separate `init` command. Public repos need no Git credentials; private repos use the configured Git credential helper or a secure credential reference. Avoid requiring users to configure infrastructure before they use local mode.
 
-Support settings from CLI flags, environment variables, and a local config file. Recommended precedence is CLI > environment > config file. Prompt only when a required value is still missing at the point it is needed. Save non-secret choices locally so subsequent launches can proceed without repeating setup. Keep machine-specific connection settings outside the control repo; only product/workflow configuration belongs in that versioned repo. GUI edits update the local control-repo checkout as reviewable Git changes; this does not require remote Git write access. Never save raw tokens, passwords, or other secret values in ordinary configuration. Use environment/secret references or a secure credential store; the initial secure interactive credential-store integration remains an open choice.
+Support settings from CLI flags, environment variables, and `config.yaml` under the workspace. Recommended precedence is CLI > environment > workspace config file. Prompt only when a required value is still missing at the point it is needed. Save non-secret choices in the workspace config so subsequent launches can proceed without repeating setup. Keep machine-specific connection settings outside the control repo; only product/workflow configuration belongs in that versioned repo. GUI edits update the local control-repo checkout as reviewable Git changes; this does not require remote Git write access. Never save raw tokens, passwords, or other secret values in ordinary configuration. Use environment/secret references or a secure credential store; the initial secure interactive credential-store integration remains an open choice.
+
+Distribute Go release builds as platform-specific compiled executables; running the application must not require Go to be installed. Building from source requires the Go toolchain.
 
 For target repos, request read access only as needed for private source. Request remote write permission only if the high-level workflow controller is configured to create Git tags; ordinary build execution does not need it. Keep tag creation behind an explicit workflow capability and use the narrowest available permission.
 
-Local defaults:
+Workspace-local defaults:
 
-- Artifact storage: a folder under the user's application data directory, with a config/environment override.
-- Metadata/cache database: create a SQLite database under the user's application data directory on first launch. PostgreSQL may be selected for shared or hosted installations.
+- Config: `<workspace>/config.yaml`.
+- Artifact storage: `<workspace>/artifacts`.
+- Metadata/cache database: `<workspace>/cicd.db`, created on first launch. PostgreSQL may be selected for shared or hosted installations.
 - Build execution and image building: detect Docker and use its local daemon/image store by default. Check both executable and daemon availability and report actionable errors only when a requested operation needs Docker.
 - Webhook endpoint: construct and print `<base-url>:<port>/WEBHOOK_PATH` at startup, where the base URL and port come from infrastructure configuration. Do not ask the user to invent or enter the URL during application setup. A loopback URL is not reachable by a remote Git host; explain that infrastructure must expose it through routing, a reverse proxy, or a tunnel.
 - Webhook authentication: support an optional provider webhook secret where required. Generate or accept it through a secure input path, retain only a secure reference, and resolve it at runtime; never write it to ordinary config or logs.
@@ -41,11 +44,11 @@ Local defaults:
 - Conditional integrations: prompt for registry credentials, proxy/custom CA settings, PostgreSQL, Kubernetes, or worker registration only when the chosen workflow requires them.
 - Kubernetes and remote worker pools: optional advanced configuration, requested only when the user selects those backends.
 
-The setup flow should be resumable: gather settings incrementally, persist safe selections, and validate a configured backend when it is first selected or used. Do not silently substitute a backend when configuration is invalid.
+The workspace path is a required positional CLI argument. The setup flow should be resumable: gather settings incrementally, persist safe selections in the workspace, and validate a configured backend when it is first selected or used. Do not silently substitute a backend when configuration is invalid.
 
 ## Main runtime flow
 
-1. On startup, load local settings and let the user select an existing control repo or create one.
+1. On startup, open the required workspace, load its local settings, and prompt for an existing control repo or creation of a new one only when not configured.
 2. Load and validate control-repo configuration. Report path-qualified errors before enabling builds.
 3. Register a target Git repo, fetch its branches and head commit, and refresh the rebuildable metadata cache.
 4. Receive a manual or provider webhook trigger. Authenticate provider webhooks, validate event shape, and deduplicate deliveries where possible.
@@ -134,7 +137,7 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 
 ### Phase 1 foundation delivered
 
-The initial implementation establishes a Go CLI with `init` and `validate` commands. Local settings use CLI > environment > YAML config-file precedence. The config file defaults to the user's config directory under `cicd/config.yaml`; SQLite and artifacts default under the user's cache directory under `cicd/`. `init` selects an existing Git checkout or creates a new local Git repository, initializes the SQLite cache schema, and creates the artifact directory. Configuration contains only non-secret local settings.
+The initial implementation establishes a Go CLI with positional-workspace startup and a `validate` command. Startup prompts for the control repo only when it is not configured in the workspace; there is no separate `init` command. The workspace contains `config.yaml`, `cicd.db`, and `artifacts/`. Runtime control-repo selection uses CLI > environment > workspace config precedence. Release distribution is expected to use compiled executables, so Go is needed to build from source but not to run a compiled binary; this repository does not yet publish release binaries.
 
 The pipeline validator implements the stage dependency graph and alias-to-upstream-stage inbox semantics shown in [examples.md](../examples.md). It returns one deterministic valid topological order, and reports missing references and cycles. It recognizes the example's `dependency.<name>` inbox references only to avoid treating package inputs as stage dependencies; package syntax and all execution/artifact semantics remain provisional and are not validated as a stable contract.
 

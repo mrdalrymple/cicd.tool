@@ -11,91 +11,46 @@ import (
 )
 
 type Config struct {
+	Workspace   string `yaml:"-"`
 	ControlRepo string `yaml:"control_repo,omitempty"`
-	DataDir     string `yaml:"data_dir,omitempty"`
-	ArtifactDir string `yaml:"artifact_dir,omitempty"`
-	Database    string `yaml:"database_path,omitempty"`
-	ConfigFile  string `yaml:"-"`
-}
-
-type Overrides struct {
-	ConfigFile  string
-	ControlRepo string
-	DataDir     string
-	ArtifactDir string
-	Database    string
-}
-
-type Defaults struct {
-	ConfigFile string
-	DataDir    string
 }
 
 type LookupEnv func(string) (string, bool)
 
-func UserDefaults() (Defaults, error) {
-	configDir, err := os.UserConfigDir()
-	if err != nil {
-		return Defaults{}, fmt.Errorf("resolve user config directory: %w", err)
-	}
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return Defaults{}, fmt.Errorf("resolve user data directory: %w", err)
-	}
-	return Defaults{
-		ConfigFile: filepath.Join(configDir, "cicd", "config.yaml"),
-		DataDir:    filepath.Join(cacheDir, "cicd"),
-	}, nil
-}
-
-func Load(overrides Overrides, lookup LookupEnv, defaults Defaults) (Config, error) {
-	configFile := firstNonEmpty(
-		overrides.ConfigFile,
-		environment(lookup, "CICD_CONFIG"),
-		defaults.ConfigFile,
-	)
-	fileConfig, err := readConfig(configFile)
+func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, error) {
+	configPath := filepath.Join(workspace, "config.yaml")
+	fileConfig, err := readConfig(configPath)
 	if err != nil {
 		return Config{}, err
 	}
-
-	cfg := Config{
-		ConfigFile:  configFile,
-		ControlRepo: firstNonEmpty(overrides.ControlRepo, environment(lookup, "CICD_CONTROL_REPO"), fileConfig.ControlRepo),
-		DataDir:     firstNonEmpty(overrides.DataDir, environment(lookup, "CICD_DATA_DIR"), fileConfig.DataDir, defaults.DataDir),
+	controlRepo := controlRepoOverride
+	if controlRepo == "" {
+		controlRepo = environment(lookup, "CICD_CONTROL_REPO")
 	}
-	cfg.ArtifactDir = firstNonEmpty(overrides.ArtifactDir, environment(lookup, "CICD_ARTIFACT_DIR"), fileConfig.ArtifactDir)
-	if cfg.ArtifactDir == "" {
-		cfg.ArtifactDir = filepath.Join(cfg.DataDir, "artifacts")
+	if controlRepo == "" {
+		controlRepo = fileConfig.ControlRepo
 	}
-	cfg.Database = firstNonEmpty(overrides.Database, environment(lookup, "CICD_DATABASE_PATH"), fileConfig.Database)
-	if cfg.Database == "" {
-		cfg.Database = filepath.Join(cfg.DataDir, "cicd.db")
-	}
-	return cfg, nil
+	return Config{Workspace: workspace, ControlRepo: controlRepo}, nil
 }
 
 func Save(cfg Config) error {
-	if cfg.ConfigFile == "" {
-		return fmt.Errorf("config file path is empty")
+	if cfg.Workspace == "" {
+		return fmt.Errorf("workspace path is empty")
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.ConfigFile), 0o700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
-	data, err := yaml.Marshal(cfg)
+	configPath := filepath.Join(cfg.Workspace, "config.yaml")
+	data, err := yaml.Marshal(struct {
+		ControlRepo string `yaml:"control_repo,omitempty"`
+	}{ControlRepo: cfg.ControlRepo})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
-	if err := os.WriteFile(cfg.ConfigFile, data, 0o600); err != nil {
-		return fmt.Errorf("write config file %q: %w", cfg.ConfigFile, err)
+	if err := os.WriteFile(configPath, data, 0o600); err != nil {
+		return fmt.Errorf("write config file %q: %w", configPath, err)
 	}
 	return nil
 }
 
 func readConfig(path string) (Config, error) {
-	if path == "" {
-		return Config{}, nil
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -129,13 +84,4 @@ func environment(lookup LookupEnv, key string) string {
 		return ""
 	}
 	return value
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
 }

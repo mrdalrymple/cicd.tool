@@ -4,25 +4,27 @@ A configuration-as-code CI/CD service for building Git repositories. It runs loc
 
 ## Status
 
-Phase 1 foundation: local setup and provisional pipeline dependency validation are available. Build execution, web UI, Git provider integration, and hosted operation are not implemented yet.
+Phase 1 foundation: workspace setup and provisional pipeline dependency validation are available. Build execution, web UI, Git provider integration, and hosted operation are not implemented yet.
 
 ## Try it
 
-Initialize local settings, a control-repo checkout, a SQLite cache, and an artifact directory:
+Run the compiled application with a workspace directory. The first launch prompts for a control-repo checkout if the workspace has not been configured; config, SQLite, and artifacts are stored under that workspace.
 
-```powershell
-go run ./cmd/cicd init
+```text
+cicd <workspace>
 ```
 
-Provide `--control-repo PATH` to avoid the first-run prompt. Runtime settings can also be supplied through `CICD_CONTROL_REPO`, `CICD_CONFIG`, `CICD_DATA_DIR`, `CICD_ARTIFACT_DIR`, and `CICD_DATABASE_PATH`, or in the local config file. Precedence is CLI flags, environment, then config file.
+For example, mount a persistent volume at `/data` in a container and run `cicd /data`. On Windows, use a mounted or local directory such as `cicd C:\cicd-data`. A control repo can be provided with `--control-repo PATH` or `CICD_CONTROL_REPO`; precedence is CLI flag, environment, then the workspace config file.
 
 Validate a pipeline's stage inbox references and dependency graph:
 
-```powershell
-go run ./cmd/cicd validate .cicd/pipeline.yaml
+```text
+cicd validate .cicd/pipeline.yaml
 ```
 
 The pipeline file and package-dependency syntax remain provisional; validation currently focuses on stage ordering and inbox references.
+
+The Go application compiles to a standalone executable; Go is needed to build from source, not to run that executable. This repository does not yet publish release binaries. To build locally, install Go and run `go build -o cicd.exe ./cmd/cicd` on Windows (use an appropriate output name on other platforms).
 
 ## Project guide
 

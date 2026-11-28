@@ -19,58 +19,51 @@ import (
 
 func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 {
-		printUsage(out)
-		return nil
+		return fmt.Errorf("workspace is required; run 'cicd <workspace>'")
 	}
 	switch args[0] {
-	case "init":
-		return runInit(args[1:], in, out, lookup)
 	case "validate":
 		return runValidate(args[1:], out)
 	case "help", "-h", "--help":
 		printUsage(out)
 		return nil
+	case "init":
+		return fmt.Errorf("setup runs automatically at startup; use 'cicd <workspace>'")
 	default:
-		return fmt.Errorf("unknown command %q; run 'cicd help' for usage", args[0])
+		return runStartup(args, in, out, lookup)
 	}
 }
 
-func runInit(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
-	flags := flag.NewFlagSet("init", flag.ContinueOnError)
+func runStartup(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	flags := flag.NewFlagSet("cicd", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {
-		fmt.Fprintln(out, "Usage: cicd init [options]")
+		fmt.Fprintln(out, "Usage: cicd [--control-repo PATH] <workspace>")
 		flags.VisitAll(func(option *flag.Flag) {
 			fmt.Fprintf(out, "  --%s: %s\n", option.Name, option.Usage)
 		})
 	}
-	var overrides config.Overrides
-	flags.StringVar(&overrides.ConfigFile, "config", "", "local config file path")
-	flags.StringVar(&overrides.ControlRepo, "control-repo", "", "local control-repo checkout path")
-	flags.StringVar(&overrides.DataDir, "data-dir", "", "local application data directory")
-	flags.StringVar(&overrides.ArtifactDir, "artifact-dir", "", "local artifact directory")
-	flags.StringVar(&overrides.Database, "database", "", "SQLite database path")
+	var controlRepo string
+	flags.StringVar(&controlRepo, "control-repo", "", "local control-repo checkout path")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if flags.NArg() != 0 {
-		return fmt.Errorf("init does not accept positional arguments")
+	if flags.NArg() != 1 {
+		return fmt.Errorf("workspace is required; usage: cicd [--control-repo PATH] <workspace>")
 	}
-
-	defaults, err := config.UserDefaults()
+	workspace, err := filepath.Abs(flags.Arg(0))
+	if err != nil {
+		return fmt.Errorf("resolve workspace path: %w", err)
+	}
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		return fmt.Errorf("create workspace %q: %w", workspace, err)
+	}
+	cfg, err := config.Load(workspace, controlRepo, lookup)
 	if err != nil {
 		return err
-	}
-	cfg, err := config.Load(overrides, lookup, defaults)
-	if err != nil {
-		return err
-	}
-	cfg.ConfigFile, err = absolutePath(cfg.ConfigFile)
-	if err != nil {
-		return fmt.Errorf("resolve config file path: %w", err)
 	}
 	if cfg.ControlRepo == "" {
 		cfg.ControlRepo, err = promptControlRepo(in, out)
@@ -78,32 +71,24 @@ func runInit(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv
 			return err
 		}
 	}
-	for _, path := range []struct {
-		label string
-		value *string
-	}{
-		{label: "control repo", value: &cfg.ControlRepo},
-		{label: "data directory", value: &cfg.DataDir},
-		{label: "artifact directory", value: &cfg.ArtifactDir},
-		{label: "database path", value: &cfg.Database},
-	} {
-		*path.value, err = absolutePath(*path.value)
-		if err != nil {
-			return fmt.Errorf("resolve %s path: %w", path.label, err)
-		}
+	cfg.ControlRepo, err = filepath.Abs(cfg.ControlRepo)
+	if err != nil {
+		return fmt.Errorf("resolve control repo path: %w", err)
 	}
 	if err := ensureControlRepo(cfg.ControlRepo); err != nil {
 		return err
 	}
-	if err := localdata.Initialize(context.Background(), cfg.Database, cfg.ArtifactDir); err != nil {
+	databasePath := filepath.Join(workspace, "cicd.db")
+	artifactDir := filepath.Join(workspace, "artifacts")
+	if err := localdata.Initialize(context.Background(), databasePath, artifactDir); err != nil {
 		return err
 	}
 	if err := config.Save(cfg); err != nil {
 		return err
 	}
 
-	fmt.Fprintf(out, "Initialized local runtime.\nControl repo: %s\nArtifacts: %s\nSQLite cache: %s\nConfig: %s\n",
-		cfg.ControlRepo, cfg.ArtifactDir, cfg.Database, cfg.ConfigFile)
+	fmt.Fprintf(out, "Local workspace ready.\nWorkspace: %s\nControl repo: %s\nArtifacts: %s\nSQLite cache: %s\nConfig: %s\n",
+		workspace, cfg.ControlRepo, artifactDir, databasePath, filepath.Join(workspace, "config.yaml"))
 	return nil
 }
 
@@ -128,17 +113,6 @@ func runValidate(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Valid pipeline. One possible dependency order: %s\n", strings.Join(order, " -> "))
 	return nil
-}
-
-func absolutePath(path string) (string, error) {
-	if path == "" {
-		return "", fmt.Errorf("path is empty")
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return absolute, nil
 }
 
 func promptControlRepo(in io.Reader, out io.Writer) (string, error) {
@@ -186,10 +160,10 @@ func ensureControlRepo(path string) error {
 
 func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  cicd init [--control-repo PATH] [--config PATH] [--data-dir PATH] [--artifact-dir PATH] [--database PATH]
+  cicd [--control-repo PATH] <workspace>
   cicd validate <pipeline.yaml>
 
 Commands:
-  init      Select a control repo and initialize local SQLite/artifact storage
-  validate  Validate pipeline stage dependencies and print one possible order`)
+  <workspace>  Start using the workspace, running first-time setup when needed
+  validate     Validate pipeline stage dependencies and print one possible order`)
 }

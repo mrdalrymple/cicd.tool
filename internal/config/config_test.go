@@ -3,73 +3,74 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestLoadUsesCLIThenEnvironmentThenFileThenDefaults(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(configPath, []byte(
-		"control_repo: file-repo\n"+
-			"data_dir: file-data\n"+
-			"artifact_dir: file-artifacts\n"+
-			"database_path: file.db\n",
-	), 0o600); err != nil {
+func TestLoadUsesCLIThenEnvironmentThenWorkspaceConfig(t *testing.T) {
+	workspace := t.TempDir()
+	configPath := filepath.Join(workspace, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("control_repo: file-repo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	env := map[string]string{
-		"CICD_CONTROL_REPO": "environment-repo",
-		"CICD_ARTIFACT_DIR": "environment-artifacts",
-	}
 	lookup := func(key string) (string, bool) {
-		value, ok := env[key]
-		return value, ok
+		if key == "CICD_CONTROL_REPO" {
+			return "environment-repo", true
+		}
+		return "", false
 	}
-	cfg, err := Load(Overrides{
-		ConfigFile:  configPath,
-		ControlRepo: "cli-repo",
-		Database:    "cli.db",
-	}, lookup, Defaults{ConfigFile: "unused.yaml", DataDir: "default-data"})
+
+	cfg, err := Load(workspace, "cli-repo", lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.ControlRepo != "cli-repo" {
 		t.Errorf("ControlRepo = %q, want CLI value", cfg.ControlRepo)
 	}
-	if cfg.DataDir != "file-data" {
-		t.Errorf("DataDir = %q, want config-file value", cfg.DataDir)
-	}
-	if cfg.ArtifactDir != "environment-artifacts" {
-		t.Errorf("ArtifactDir = %q, want environment value", cfg.ArtifactDir)
-	}
-	if cfg.Database != "cli.db" {
-		t.Errorf("Database = %q, want CLI value", cfg.Database)
-	}
-}
-
-func TestLoadUsesDefaultsForLocalStorage(t *testing.T) {
-	cfg, err := Load(Overrides{}, nil, Defaults{
-		ConfigFile: "config.yaml",
-		DataDir:    filepath.Join("local", "data"),
-	})
+	cfg, err = Load(workspace, "", lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join("local", "data", "artifacts"); cfg.ArtifactDir != want {
-		t.Errorf("ArtifactDir = %q, want %q", cfg.ArtifactDir, want)
+	if cfg.ControlRepo != "environment-repo" {
+		t.Errorf("ControlRepo = %q, want environment value", cfg.ControlRepo)
 	}
-	if want := filepath.Join("local", "data", "cicd.db"); cfg.Database != want {
-		t.Errorf("Database = %q, want %q", cfg.Database, want)
+	cfg, err = Load(workspace, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ControlRepo != "file-repo" {
+		t.Errorf("ControlRepo = %q, want workspace config value", cfg.ControlRepo)
+	}
+}
+
+func TestSaveKeepsConfigurationInsideWorkspaceAndPersistsNoOtherFields(t *testing.T) {
+	workspace := t.TempDir()
+	if err := Save(Config{Workspace: workspace, ControlRepo: "C:\\repos\\control"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(data), "control_repo:") || strings.Contains(string(data), "workspace:") {
+		t.Fatalf("config contains unexpected fields: %q", data)
+	}
+	cfg, err := Load(workspace, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ControlRepo != "C:\\repos\\control" {
+		t.Fatalf("ControlRepo = %q, want original path", cfg.ControlRepo)
 	}
 }
 
 func TestLoadRejectsUnknownConfigFields(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(configPath, []byte("token: never-save-secrets\n"), 0o600); err != nil {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("token: secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Load(Overrides{ConfigFile: configPath}, nil, Defaults{})
-	if err == nil {
-		t.Fatal("Load accepted an unknown config field")
+	_, err := Load(workspace, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "field token not found") {
+		t.Fatalf("Load error = %v, want unknown-field error", err)
 	}
 }
