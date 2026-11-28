@@ -14,7 +14,8 @@ import (
 )
 
 func TestWebhookValidatesSignatureDeduplicatesAndUsesSharedTrigger(t *testing.T) {
-	body := `{"after":"abc123","repository":{"clone_url":"https://github.com/acme/tool.git"}}`
+	commit := strings.Repeat("a", 40)
+	body := `{"ref":"refs/heads/main","after":"` + commit + `","repository":{"clone_url":"https://github.com/acme/tool.git"}}`
 	trigger := &recordingTrigger{}
 	store := &deliveryStore{seen: make(map[string]bool)}
 	handler := WebhookHandler{Secret: "secret", Trigger: trigger, Store: store}
@@ -30,8 +31,10 @@ func TestWebhookValidatesSignatureDeduplicatesAndUsesSharedTrigger(t *testing.T)
 			t.Fatalf("webhook status = %d, want 202: %s", response.Code, response.Body.String())
 		}
 	}
-	if trigger.calls != 1 || trigger.repoURL != "https://github.com/acme/tool.git" ||
-		trigger.commit != "abc123" || trigger.source != "webhook" {
+	if trigger.calls != 1 || trigger.request.RepositoryURL != "https://github.com/acme/tool.git" ||
+		trigger.request.Ref != "refs/heads/main" || trigger.request.Commit != commit ||
+		trigger.request.EventID != "delivery-1" || trigger.request.EventType != "push" ||
+		trigger.request.Trigger != "webhook" {
 		t.Fatalf("trigger calls = %#v, want one webhook trigger", trigger)
 	}
 }
@@ -51,6 +54,23 @@ func TestWebhookRejectsInvalidSignature(t *testing.T) {
 	}
 }
 
+func TestWebhookRejectsPushWithoutFullCommitAndRef(t *testing.T) {
+	body := `{"after":"abc","repository":{"clone_url":"https://github.com/acme/tool.git"}}`
+	trigger := &recordingTrigger{}
+	store := &deliveryStore{seen: map[string]bool{}}
+	handler := WebhookHandler{Secret: "secret", Trigger: trigger, Store: store}
+	request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body))
+	request.Header.Set("X-GitHub-Event", "push")
+	request.Header.Set("X-GitHub-Delivery", "delivery-invalid")
+	request.Header.Set("X-Hub-Signature-256", sign("secret", []byte(body)))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || trigger.calls != 0 || store.seen["delivery-invalid"] {
+		t.Fatalf("response=%d trigger calls=%d delivery claimed=%v, want invalid request rejected before dispatch",
+			response.Code, trigger.calls, store.seen["delivery-invalid"])
+	}
+}
+
 func sign(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write(body)
@@ -59,14 +79,12 @@ func sign(secret string, body []byte) string {
 
 type recordingTrigger struct {
 	calls   int
-	repoURL string
-	commit  string
-	source  string
+	request build.TriggerRequest
 }
 
-func (t *recordingTrigger) Trigger(_ context.Context, repoURL, commit, source string) (build.Run, error) {
+func (t *recordingTrigger) TriggerRequest(_ context.Context, request build.TriggerRequest) (build.Run, error) {
 	t.calls++
-	t.repoURL, t.commit, t.source = repoURL, commit, source
+	t.request = request
 	return build.Run{Status: "succeeded"}, nil
 }
 

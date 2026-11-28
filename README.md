@@ -10,7 +10,7 @@ You need Go to build from this source checkout, Git, and Docker with a reachable
 go build -o cicd.exe ./cmd/cicd
 ```
 
-On Linux or macOS, use `-o cicd` instead. Add a GitHub repository and build a full commit SHA:
+On Linux or macOS, use `-o cicd` instead. Add a Git repository and build a full commit SHA:
 
 ```text
 .\cicd.exe repo add C:\cicd-data https://github.com/owner/repository
@@ -20,11 +20,11 @@ On Linux or macOS, use `-o cicd` instead. Add a GitHub repository and build a fu
 
 On Linux or macOS, replace `.\cicd.exe` with `./cicd` and use a workspace path such as `$HOME/cicd-data`.
 
-The first build expects `.cicd/pipeline.yaml` in the target repository. Its format is still provisional; see the [pipeline example](examples.md). GitHub public repositories need no token. For private repositories, set `GITHUB_TOKEN` and make sure Git can access the checkout using your credential helper.
+The first build expects `.cicd/pipeline.yaml` in the target repository. Its format is still provisional; see the [pipeline example](examples.md). Repository branches and commits are read through Git and cached as local mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private repositories, configure Git's credential helper or another supported Git credential mechanism.
 
 ## What it does
 
-The local CLI discovers GitHub branches and their head commits, starts manual builds, accepts signed GitHub push webhooks, and shows run/stage results. Each stage gets its own source copy and container; only declared outputs are transferred to dependent stages. Stage outputs and selected artifacts are kept under the workspace's `artifacts` directory.
+The local CLI discovers repository branches and their head commits through Git, starts manual builds, accepts signed GitHub push webhooks, and shows run/stage results. Each stage gets its own source copy and container; only declared outputs are transferred to dependent stages. Stage outputs and selected artifacts are kept under the workspace's `artifacts` directory.
 
 To receive webhooks, run `cicd.exe webhook C:\cicd-data`, set `CICD_WEBHOOK_SECRET`, and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The default listener is loopback-only.
 

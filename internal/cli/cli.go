@@ -31,7 +31,7 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 	case "validate":
 		return runValidate(args[1:], out)
 	case "repo":
-		return runRepo(args[1:], out, lookup)
+		return runRepo(args[1:], out)
 	case "run":
 		return runBuild(args[1:], out)
 	case "runs":
@@ -129,9 +129,9 @@ func runValidate(args []string, out io.Writer) error {
 	return nil
 }
 
-func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
+func runRepo(args []string, out io.Writer) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: cicd repo <add|refresh|list> <workspace> [github-url]")
+		return fmt.Errorf("usage: cicd repo <add|refresh|list> <workspace> [repository-url]")
 	}
 	store, workspace, err := openStore(args[1])
 	if err != nil {
@@ -148,7 +148,7 @@ func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
 			return err
 		}
 		if len(repositories) == 0 {
-			fmt.Fprintln(out, "No GitHub repositories registered.")
+			fmt.Fprintln(out, "No Git repositories registered.")
 			return nil
 		}
 		for _, repo := range repositories {
@@ -160,15 +160,14 @@ func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
 		return nil
 	case "add", "refresh":
 		if len(args) != 3 {
-			return fmt.Errorf("usage: cicd repo %s <workspace> <github-url>", args[0])
+			return fmt.Errorf("usage: cicd repo %s <workspace> <repository-url>", args[0])
 		}
-		client := github.Client{Token: env(lookup, "GITHUB_TOKEN")}
-		repo, err := client.Discover(context.Background(), args[2])
+		service := build.Service{
+			Store: store,
+			Git:   &source.Git{Root: filepath.Join(workspace, "repositories")},
+		}
+		repo, err := service.RefreshRepository(context.Background(), args[2])
 		if err != nil {
-			return err
-		}
-		service := build.Service{Workspace: workspace, Store: store}
-		if err := service.Discover(context.Background(), repo); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Repository %s refreshed (%d branches).\n", repo.FullName, len(repo.Branches))
@@ -190,7 +189,7 @@ func runBuild(args []string, out io.Writer) error {
 	service := build.Service{
 		Workspace: workspace,
 		Store:     store,
-		Source:    source.Git{},
+		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
 		Docker:    execution.DockerCLI{},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 	}
@@ -260,7 +259,7 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 	service := &build.Service{
 		Workspace: workspace,
 		Store:     store,
-		Source:    source.Git{},
+		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
 		Docker:    execution.DockerCLI{},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 	}
@@ -362,7 +361,7 @@ func printUsage(out io.Writer) {
 Commands:
   <workspace>  Start using the workspace, running first-time setup when needed
   validate     Validate pipeline stage dependencies and print one possible order
-  repo         Discover GitHub repositories and refresh branches and head commits
+  repo         Add Git repositories and refresh branches and head commits using Git
   run          Trigger a local Docker build for a registered repository and commit
   runs         List run and stage outcomes
   webhook      Listen for signed GitHub push events at /github/webhook`)

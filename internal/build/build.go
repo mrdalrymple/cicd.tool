@@ -28,6 +28,15 @@ type Branch struct {
 	Head string
 }
 
+type TriggerRequest struct {
+	RepositoryURL string
+	Ref           string
+	Commit        string
+	EventID       string
+	EventType     string
+	Trigger       string
+}
+
 type Run struct {
 	ID         string
 	Repository string
@@ -60,7 +69,9 @@ type Store interface {
 	ClaimDelivery(context.Context, string) (bool, error)
 }
 
-type Source interface {
+type RepositoryGit interface {
+	Refresh(context.Context, string) (Repository, error)
+	EnsureCommit(context.Context, string, string) error
 	Checkout(context.Context, string, string, string) error
 }
 
@@ -76,41 +87,52 @@ type ArtifactStore interface {
 type Service struct {
 	Workspace string
 	Store     Store
-	Source    Source
+	Git       RepositoryGit
 	Docker    Docker
 	Artifacts ArtifactStore
 	Now       func() time.Time
 }
 
-func (s *Service) Discover(ctx context.Context, repo Repository) error {
-	if s.Store == nil {
-		return fmt.Errorf("repository store is not configured")
+func (s *Service) RefreshRepository(ctx context.Context, repositoryURL string) (Repository, error) {
+	if s.Store == nil || s.Git == nil {
+		return Repository{}, fmt.Errorf("repository refresh dependencies are not configured")
+	}
+	repo, err := s.Git.Refresh(ctx, repositoryURL)
+	if err != nil {
+		return Repository{}, fmt.Errorf("refresh Git repository: %w", err)
 	}
 	if repo.ID == "" || repo.URL == "" || repo.FullName == "" {
-		return fmt.Errorf("repository ID, URL, and full name are required")
+		return Repository{}, fmt.Errorf("Git repository adapter returned incomplete repository metadata")
 	}
 	if repo.UpdatedAt.IsZero() {
 		repo.UpdatedAt = s.now()
 	}
-	return s.Store.SaveRepository(ctx, repo)
-}
-
-func (s *Service) Refresh(ctx context.Context, repo Repository) error {
-	return s.Discover(ctx, repo)
+	if err := s.Store.SaveRepository(ctx, repo); err != nil {
+		return Repository{}, fmt.Errorf("cache refreshed repository: %w", err)
+	}
+	return repo, nil
 }
 
 func (s *Service) Trigger(ctx context.Context, repoURL, commit, trigger string) (Run, error) {
-	if s.Store == nil || s.Source == nil || s.Docker == nil || s.Artifacts == nil {
+	return s.TriggerRequest(ctx, TriggerRequest{
+		RepositoryURL: repoURL,
+		Commit:        commit,
+		Trigger:       trigger,
+	})
+}
+
+func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (Run, error) {
+	if s.Store == nil || s.Git == nil || s.Docker == nil || s.Artifacts == nil {
 		return Run{}, fmt.Errorf("build service dependencies are not configured")
 	}
-	repo, err := s.Store.RepositoryByURL(ctx, repoURL)
+	repo, err := s.Store.RepositoryByURL(ctx, request.RepositoryURL)
 	if err != nil {
 		repositories, listErr := s.Store.Repositories(ctx)
 		if listErr != nil {
 			return Run{}, fmt.Errorf("find repository: %v; list repositories: %w", err, listErr)
 		}
 		for _, candidate := range repositories {
-			if normalizeRepositoryURL(candidate.URL) == normalizeRepositoryURL(repoURL) {
+			if normalizeRepositoryURL(candidate.URL) == normalizeRepositoryURL(request.RepositoryURL) {
 				repo = candidate
 				err = nil
 				break
@@ -120,8 +142,19 @@ func (s *Service) Trigger(ctx context.Context, repoURL, commit, trigger string) 
 			return Run{}, fmt.Errorf("find repository: %w", err)
 		}
 	}
-	if !validCommit(commit) {
+	if !validCommit(request.Commit) {
 		return Run{}, fmt.Errorf("commit must be a full 40- or 64-character hexadecimal SHA")
+	}
+	repo, err = s.RefreshRepository(ctx, repo.URL)
+	if err != nil {
+		return Run{}, err
+	}
+	if err := s.Git.EnsureCommit(ctx, repo.URL, request.Commit); err != nil {
+		return Run{}, fmt.Errorf("ensure requested commit is available: %w", err)
+	}
+	trigger := request.Trigger
+	if trigger == "" {
+		trigger = "manual"
 	}
 	started := s.now()
 	idBytes := make([]byte, 16)
@@ -131,7 +164,7 @@ func (s *Service) Trigger(ctx context.Context, repoURL, commit, trigger string) 
 	run := Run{
 		ID:         hex.EncodeToString(idBytes),
 		Repository: repo.ID,
-		Commit:     commit,
+		Commit:     request.Commit,
 		Status:     "running",
 		Trigger:    trigger,
 		StartedAt:  started,
@@ -170,7 +203,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, run *Run) (retur
 		}
 	}()
 	checkout := filepath.Join(root, "checkout")
-	if err := s.Source.Checkout(ctx, repo.URL, run.Commit, checkout); err != nil {
+	if err := s.Git.Checkout(ctx, repo.URL, run.Commit, checkout); err != nil {
 		return fmt.Errorf("checkout source: %w", err)
 	}
 	pipelineFile, err := os.Open(filepath.Join(checkout, ".cicd", "pipeline.yaml"))

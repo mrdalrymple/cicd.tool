@@ -161,17 +161,17 @@ This slice does not implement build execution, artifact packaging, Git provider 
 
 ### Phase 2 — GitHub and local Docker vertical slice (initial implementation)
 
-- Add GitHub repository discovery, branch/head refresh, and authenticated webhook handling.
+- Add provider-neutral Git repository registration/refresh and authenticated GitHub webhook handling.
 - Add manual trigger and webhook trigger paths using a shared build application service.
 - Execute a minimal dependency-ordered pipeline as separate local Docker containers.
 - Transfer declared stage outputs/inputs outside the checkout and publish one local artifact backend.
 - Record run/stage outcomes and expose them through the CLI.
 
-The initial implementation provides `repo add|refresh|list`, `run`, `runs`, and `webhook` CLI commands. GitHub REST discovery and refresh store branch heads in SQLite; this initial provider-specific discovery is scheduled to be refactored in Phase 2.1. Manual and signed GitHub push deliveries enter the same build service; delivery IDs are deduplicated. The service checks out the requested full commit SHA, parses `.cicd/pipeline.yaml`, builds each stage image with the local Docker CLI, runs stages in deterministic dependency order, transfers only declared inbox/outbox files, and stores stage outputs and selected artifacts under `<workspace>/artifacts`. Run and stage results are visible with `runs`.
+The implementation provides `repo add|refresh|list`, `run`, `runs`, and `webhook` CLI commands. Repository add/refresh uses a provider-neutral Git adapter to maintain workspace-local mirrors, fetch remote refs, inspect branch heads, and update the SQLite cache. Manual and signed GitHub push deliveries enter the same build service; delivery IDs are deduplicated. Before a build, the service refreshes the registered repository, ensures the requested full commit SHA is present in its mirror, then checks out that exact commit, parses `.cicd/pipeline.yaml`, builds each stage image with the local Docker CLI, runs stages in deterministic dependency order, transfers only declared inbox/outbox files, and stores stage outputs and selected artifacts under `<workspace>/artifacts`. Run and stage results are visible with `runs`.
 
 The stage syntax and `/github/webhook` endpoint remain provisional. The webhook listener defaults to loopback and uses `CICD_WEBHOOK_SECRET`; the listener URL must be made reachable by GitHub separately. This initial path executes builds inline (including webhook-triggered builds), so a durable asynchronous queue, bounded admission/scheduling, and responsive webhook acknowledgement remain the next step. The Docker executor uses `sh` for steps and targets Linux-oriented containers; Kubernetes and Windows-container execution are not started. Package dependency resolution, artifact destination policies, UI/hosted operation, and stable pipeline syntax are also outside this phase.
 
-### Phase 2.1 — Git-backed repository refresh and provider-neutral triggers (planned)
+### Phase 2.1 — Git-backed repository refresh and provider-neutral triggers (implemented)
 
 - Add a provider-neutral Git adapter that maintains local target-repository clones or mirrors and uses Git commands to fetch remote refs and inspect branch heads.
 - Route repository add/refresh and webhook-trigger refresh through that Git adapter; do not use GitHub REST endpoints for core repository discovery or branch/head state.
@@ -179,7 +179,9 @@ The stage syntax and `/github/webhook` endpoint remain provisional. The webhook 
 - On a webhook, refresh the local repository and cached refs from the remote, ensure the exact event commit is available, then call the same build application service used by manual triggers.
 - Allow future hosting integrations to add webhook translators without changing repository discovery or build orchestration.
 
-The local Git repository is rebuildable cache data, not a second source of truth. The exact local mirror layout and fetch strategy are implementation details to validate. Deleted-ref webhook behavior should refresh/prune cached refs without building; the precise event policy remains to be confirmed.
+The implementation stores bare mirrors under `<workspace>/repositories`, keyed by a hash of the remote URL. Refresh fetches and prunes remote refs, then reads branch heads from the mirror; SQLite and the mirrors are rebuildable caches, not sources of truth. GitHub remains the only webhook adapter: it validates the HMAC signature and push payload, deduplicates delivery IDs, and sends a neutral request containing repository URL, ref, commit, event ID, event type, and trigger kind to the shared build service. Manual triggers use that same service, which refreshes refs and checks that the exact commit is available before checkout. Repository URLs with embedded credentials are rejected; private access uses Git's configured credential mechanisms.
+
+Deleted-ref webhook behavior remains open. The current GitHub adapter rejects deleted push events, while ordinary repository refreshes prune stale remote refs. This documents the current behavior without deciding whether deleted events should later trigger a refresh, a build, or another action.
 
 ### Phase 3 — Kubernetes/worker execution and local web UI
 

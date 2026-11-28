@@ -14,12 +14,14 @@ import (
 
 func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) {
 	workspace := t.TempDir()
-	store := &memoryStore{repo: Repository{ID: "github:123", URL: "https://github.com/acme/tool.git"}}
+	store := &memoryStore{repo: Repository{ID: "git:123", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}}
 	docker := &fakeDocker{}
+	git := &fakeGit{repo: store.repo}
+	git.repo.Branches = []Branch{{Name: "main", Head: strings.Repeat("b", 40)}}
 	service := Service{
 		Workspace: workspace,
 		Store:     store,
-		Source:    fakeSource{},
+		Git:       git,
 		Docker:    docker,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Now:       func() time.Time { return time.Unix(1, 0).UTC() },
@@ -42,6 +44,12 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 	if got := store.stages["installer"].Status; got != "succeeded" {
 		t.Fatalf("installer status = %q, want succeeded", got)
 	}
+	if !reflect.DeepEqual(git.operations, []string{"refresh", "ensure", "checkout"}) {
+		t.Fatalf("Git operations = %v, want refresh, ensure commit, checkout", git.operations)
+	}
+	if len(store.repo.Branches) != 1 || store.repo.Branches[0].Head != strings.Repeat("b", 40) {
+		t.Fatalf("cached branches = %#v, want refreshed Git heads", store.repo.Branches)
+	}
 	artifactRoot := filepath.Join(workspace, "artifacts", run.ID, "artifacts", "release")
 	for _, file := range []string{"app.bin", "installer.bin"} {
 		if _, err := os.Stat(filepath.Join(artifactRoot, file)); err != nil {
@@ -52,12 +60,12 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 
 func TestTriggerRecordsFailedRunAndStage(t *testing.T) {
 	workspace := t.TempDir()
-	store := &memoryStore{repo: Repository{ID: "github:123", URL: "https://github.com/acme/tool.git"}}
+	store := &memoryStore{repo: Repository{ID: "git:123", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}}
 	docker := &fakeDocker{failStage: "build"}
 	service := Service{
 		Workspace: workspace,
 		Store:     store,
-		Source:    fakeSource{},
+		Git:       &fakeGit{repo: store.repo},
 		Docker:    docker,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Now:       func() time.Time { return time.Unix(1, 0).UTC() },
@@ -75,7 +83,13 @@ func TestTriggerRecordsFailedRunAndStage(t *testing.T) {
 }
 
 func TestTriggerRejectsNonImmutableCommitReference(t *testing.T) {
-	service := Service{Store: &memoryStore{repo: Repository{ID: "id", URL: "url"}}}
+	store := &memoryStore{repo: Repository{ID: "id", URL: "url", FullName: "repo"}}
+	service := Service{
+		Store:     store,
+		Git:       &fakeGit{repo: store.repo},
+		Docker:    &fakeDocker{},
+		Artifacts: artifact.Local{Root: t.TempDir()},
+	}
 	if _, err := service.Trigger(context.Background(), "url", "main", "manual"); err == nil {
 		t.Fatal("Trigger accepted a branch name instead of a full commit SHA")
 	}
@@ -114,9 +128,25 @@ func TestImageInputIdentityIncludesDockerfileSelectionAndContent(t *testing.T) {
 	}
 }
 
-type fakeSource struct{}
+type fakeGit struct {
+	repo       Repository
+	operations []string
+}
 
-func (fakeSource) Checkout(_ context.Context, _, _, destination string) error {
+func (g *fakeGit) Refresh(_ context.Context, repositoryURL string) (Repository, error) {
+	g.operations = append(g.operations, "refresh")
+	repo := g.repo
+	repo.URL = repositoryURL
+	return repo, nil
+}
+
+func (g *fakeGit) EnsureCommit(_ context.Context, _, _ string) error {
+	g.operations = append(g.operations, "ensure")
+	return nil
+}
+
+func (g *fakeGit) Checkout(_ context.Context, _, _, destination string) error {
+	g.operations = append(g.operations, "checkout")
 	for _, directory := range []string{".cicd", ".git", "build"} {
 		if err := os.MkdirAll(filepath.Join(destination, directory), 0o700); err != nil {
 			return err
@@ -195,7 +225,10 @@ type memoryStore struct {
 	stages map[string]StageRun
 }
 
-func (s *memoryStore) SaveRepository(context.Context, Repository) error { return nil }
+func (s *memoryStore) SaveRepository(_ context.Context, repo Repository) error {
+	s.repo = repo
+	return nil
+}
 func (s *memoryStore) Repositories(context.Context) ([]Repository, error) {
 	return []Repository{s.repo}, nil
 }

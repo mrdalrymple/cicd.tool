@@ -2,42 +2,191 @@ package source
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"cicd/internal/build"
 )
 
 type Git struct {
+	Root       string
 	Executable string
+
+	mu sync.Mutex
 }
 
-var _ build.Source = Git{}
+var _ build.RepositoryGit = (*Git)(nil)
 
-func (g Git) Checkout(ctx context.Context, repositoryURL, commit, destination string) error {
+func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Repository, error) {
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return build.Repository{}, err
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if err := os.MkdirAll(g.Root, 0o700); err != nil {
+		return build.Repository{}, fmt.Errorf("create Git cache directory: %w", err)
+	}
+	if _, err := os.Stat(mirror); os.IsNotExist(err) {
+		if output, cloneErr := g.command(ctx, "clone", "--mirror", "--quiet", repositoryURL, mirror); cloneErr != nil {
+			return build.Repository{}, fmt.Errorf("clone repository: %w: %s", cloneErr, strings.TrimSpace(string(output)))
+		}
+	} else if err != nil {
+		return build.Repository{}, fmt.Errorf("inspect Git mirror: %w", err)
+	} else {
+		remote, remoteErr := g.command(ctx, "--git-dir", mirror, "remote", "get-url", "origin")
+		if remoteErr != nil {
+			return build.Repository{}, fmt.Errorf("inspect Git mirror origin: %w: %s", remoteErr, strings.TrimSpace(string(remote)))
+		}
+		if strings.TrimSpace(string(remote)) != strings.TrimSpace(repositoryURL) {
+			return build.Repository{}, fmt.Errorf("Git mirror origin does not match repository URL")
+		}
+		if output, fetchErr := g.command(ctx, "--git-dir", mirror, "fetch", "--prune", "origin"); fetchErr != nil {
+			return build.Repository{}, fmt.Errorf("fetch repository refs: %w: %s", fetchErr, strings.TrimSpace(string(output)))
+		}
+	}
+
+	refs, err := g.command(ctx, "--git-dir", mirror, "for-each-ref",
+		"--format=%(refname:strip=2)%00%(objectname)", "refs/heads")
+	if err != nil {
+		return build.Repository{}, fmt.Errorf("inspect repository branches: %w: %s", err, strings.TrimSpace(string(refs)))
+	}
+	repositoryID, fullName, err := repositoryIdentity(repositoryURL)
+	if err != nil {
+		return build.Repository{}, err
+	}
+	repository := build.Repository{
+		ID:        repositoryID,
+		URL:       strings.TrimSpace(repositoryURL),
+		FullName:  fullName,
+		UpdatedAt: time.Now().UTC(),
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(refs)), "\n") {
+		if line == "" {
+			continue
+		}
+		name, head, ok := strings.Cut(line, "\x00")
+		if !ok || name == "" || head == "" {
+			return build.Repository{}, fmt.Errorf("Git returned an invalid branch reference")
+		}
+		repository.Branches = append(repository.Branches, build.Branch{Name: name, Head: head})
+	}
+	return repository, nil
+}
+
+func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) error {
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if _, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err == nil {
+		return nil
+	}
+	if output, err := g.command(ctx, "--git-dir", mirror, "fetch", "--no-tags", "origin", commit); err != nil {
+		return fmt.Errorf("fetch event commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
+	}
+	if output, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		return fmt.Errorf("event commit %q is unavailable after fetch: %w: %s", commit, err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func (g *Git) Checkout(ctx context.Context, repositoryURL, commit, destination string) error {
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return err
+	}
+	if output, err := g.command(ctx, "clone", "--no-checkout", "--quiet", mirror, destination); err != nil {
+		return fmt.Errorf("clone local repository: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if output, err := g.command(ctx, "-C", destination, "checkout", "--quiet", "--detach", commit); err != nil {
+		return fmt.Errorf("checkout commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func (g *Git) mirrorPath(repositoryURL string) (string, error) {
+	if strings.TrimSpace(g.Root) == "" {
+		return "", fmt.Errorf("Git cache directory is not configured")
+	}
+	if err := validateRepositoryURL(repositoryURL); err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256([]byte(strings.TrimSpace(repositoryURL)))
+	return filepath.Join(g.Root, hex.EncodeToString(hash[:])), nil
+}
+
+func repositoryIdentity(repositoryURL string) (string, string, error) {
+	raw := strings.TrimSpace(repositoryURL)
+	if err := validateRepositoryURL(raw); err != nil {
+		return "", "", err
+	}
+	parsed, err := url.Parse(raw)
+	repositoryPath := ""
+	if err == nil && strings.Contains(raw, "://") {
+		repositoryPath = parsed.Path
+	} else if at := strings.LastIndex(raw, "@"); at >= 0 {
+		if colon := strings.Index(raw[at:], ":"); colon >= 0 {
+			repositoryPath = raw[at+colon+1:]
+		}
+	}
+	if repositoryPath == "" {
+		repositoryPath = filepath.ToSlash(filepath.Base(raw))
+	}
+	repositoryPath = strings.TrimSuffix(strings.TrimRight(repositoryPath, "/"), ".git")
+	fullName := strings.TrimPrefix(repositoryPath, "/")
+	if fullName == "" {
+		fullName = path.Base(repositoryPath)
+	}
+	hash := sha256.Sum256([]byte(strings.TrimSpace(repositoryURL)))
+	return "git:" + hex.EncodeToString(hash[:8]), fullName, nil
+}
+
+func validateRepositoryURL(repositoryURL string) error {
+	raw := strings.TrimSpace(repositoryURL)
+	if raw == "" {
+		return fmt.Errorf("repository URL is required")
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return fmt.Errorf("repository URL must not contain a query or fragment")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil && !isSCPRemote(raw) {
+		return fmt.Errorf("invalid repository URL")
+	}
+	if err == nil && parsed.User != nil {
+		if _, hasPassword := parsed.User.Password(); hasPassword || parsed.Scheme != "ssh" {
+			return fmt.Errorf("repository URL must not contain embedded credentials")
+		}
+	}
+	return nil
+}
+
+func isSCPRemote(raw string) bool {
+	at := strings.Index(raw, "@")
+	colon := strings.Index(raw, ":")
+	slash := strings.IndexAny(raw, `/\`)
+	return at > 0 && colon > at && (slash < 0 || colon < slash) && !strings.Contains(raw, "://")
+}
+
+func (g *Git) command(ctx context.Context, args ...string) ([]byte, error) {
 	executable := g.Executable
 	if executable == "" {
 		executable = "git"
 	}
-	if err := os.MkdirAll(destination, 0o700); err != nil {
-		return fmt.Errorf("create checkout directory: %w", err)
-	}
-	if output, err := exec.CommandContext(ctx, executable, "-C", destination, "init", "--quiet").CombinedOutput(); err != nil {
-		return fmt.Errorf("%s init: %w: %s", executable, err, strings.TrimSpace(string(output)))
-	}
-	output, err := exec.CommandContext(ctx, executable, "-C", destination, "remote", "add", "origin", repositoryURL).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s add origin: %w: %s", executable, err, strings.TrimSpace(string(output)))
-	}
-	output, err = exec.CommandContext(ctx, executable, "-C", destination, "fetch", "--depth", "1", "origin", commit).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s fetch commit %q: %w: %s", executable, commit, err, strings.TrimSpace(string(output)))
-	}
-	output, err = exec.CommandContext(ctx, executable, "-C", destination, "checkout", "--detach", "FETCH_HEAD").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s checkout commit %q: %w: %s", executable, commit, err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return exec.CommandContext(ctx, executable, args...).CombinedOutput()
 }

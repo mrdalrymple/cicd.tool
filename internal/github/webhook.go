@@ -15,7 +15,7 @@ import (
 )
 
 type Trigger interface {
-	Trigger(ctx context.Context, repoURL, commit, trigger string) (build.Run, error)
+	TriggerRequest(ctx context.Context, request build.TriggerRequest) (build.Run, error)
 }
 
 type DeliveryStore interface {
@@ -60,6 +60,7 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 	var payload struct {
 		After   string `json:"after"`
+		Ref     string `json:"ref"`
 		Deleted bool   `json:"deleted"`
 		Repo    struct {
 			CloneURL string `json:"clone_url"`
@@ -70,7 +71,8 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	deliveryID := strings.TrimSpace(request.Header.Get("X-GitHub-Delivery"))
-	if deliveryID == "" || payload.Repo.CloneURL == "" || payload.After == "" || payload.Deleted {
+	if deliveryID == "" || payload.Repo.CloneURL == "" || payload.Ref == "" ||
+		!validCommit(payload.After) || payload.Deleted {
 		http.Error(writer, "incomplete or unsupported push payload", http.StatusBadRequest)
 		return
 	}
@@ -83,7 +85,14 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		writer.WriteHeader(http.StatusAccepted)
 		return
 	}
-	run, err := h.Trigger.Trigger(request.Context(), payload.Repo.CloneURL, payload.After, "webhook")
+	run, err := h.Trigger.TriggerRequest(request.Context(), build.TriggerRequest{
+		RepositoryURL: payload.Repo.CloneURL,
+		Ref:           payload.Ref,
+		Commit:        payload.After,
+		EventID:       deliveryID,
+		EventType:     "push",
+		Trigger:       "webhook",
+	})
 	if err != nil {
 		message := "trigger build failed"
 		if run.ID != "" {
@@ -93,6 +102,18 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	writer.WriteHeader(http.StatusAccepted)
+}
+
+func validCommit(commit string) bool {
+	if len(commit) != 40 && len(commit) != 64 {
+		return false
+	}
+	for _, char := range commit {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func validSignature(secret, header string, body []byte) bool {

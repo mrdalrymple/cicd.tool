@@ -1,0 +1,103 @@
+package source
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	working := filepath.Join(root, "working")
+	runGit(t, "", "init", "--bare", remote)
+	runGit(t, "", "init", "-b", "main", working)
+	runGit(t, working, "config", "user.email", "test@example.com")
+	runGit(t, working, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(working, "version.txt"), []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, working, "add", "version.txt")
+	runGit(t, working, "commit", "-m", "first")
+	firstCommit := strings.TrimSpace(runGit(t, working, "rev-parse", "HEAD"))
+	runGit(t, working, "remote", "add", "origin", remote)
+	runGit(t, working, "push", "-u", "origin", "main")
+
+	git := &Git{Root: filepath.Join(root, "cache")}
+	repository, err := git.Refresh(context.Background(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repository.FullName != "remote" || len(repository.Branches) != 1 ||
+		repository.Branches[0].Name != "main" || repository.Branches[0].Head != firstCommit {
+		t.Fatalf("refreshed repository = %#v", repository)
+	}
+	if err := git.EnsureCommit(context.Background(), remote, firstCommit); err != nil {
+		t.Fatalf("ensure first commit: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(working, "version.txt"), []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, working, "commit", "-am", "second")
+	secondCommit := strings.TrimSpace(runGit(t, working, "rev-parse", "HEAD"))
+	runGit(t, working, "push", "origin", "main")
+
+	repository, err = git.Refresh(context.Background(), remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repository.Branches) != 1 || repository.Branches[0].Head != secondCommit {
+		t.Fatalf("refreshed branch = %#v, want head %s", repository.Branches, secondCommit)
+	}
+	if err := git.EnsureCommit(context.Background(), remote, firstCommit); err != nil {
+		t.Fatalf("ensure event commit after branch advanced: %v", err)
+	}
+
+	checkout := filepath.Join(root, "checkout")
+	if err := git.Checkout(context.Background(), remote, firstCommit, checkout); err != nil {
+		t.Fatal(err)
+	}
+	if checkedOut := strings.TrimSpace(runGit(t, checkout, "rev-parse", "HEAD")); checkedOut != firstCommit {
+		t.Fatalf("checkout HEAD = %s, want exact event commit %s", checkedOut, firstCommit)
+	}
+	content, err := os.ReadFile(filepath.Join(checkout, "version.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "first" {
+		t.Fatalf("checked-out content = %q, want event commit content", content)
+	}
+}
+
+func TestGitRejectsEmbeddedRepositoryCredentials(t *testing.T) {
+	git := &Git{Root: t.TempDir()}
+	for _, repositoryURL := range []string{
+		"https://user:secret@example.com/repo.git",
+		"https://example.com/repo.git?token=secret",
+		"ssh://git:secret@example.com/repo.git",
+	} {
+		if _, err := git.Refresh(context.Background(), repositoryURL); err == nil {
+			t.Errorf("Refresh accepted credentials embedded in repository URL %q", repositoryURL)
+		}
+	}
+	if _, err := git.mirrorPath("ssh://git@example.com/owner/repo.git"); err != nil {
+		t.Fatalf("standard SSH Git URL rejected: %v", err)
+	}
+}
+
+func runGit(t *testing.T, directory string, args ...string) string {
+	t.Helper()
+	commandArgs := args
+	if directory != "" {
+		commandArgs = append([]string{"-C", directory}, args...)
+	}
+	output, err := exec.Command("git", commandArgs...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", commandArgs, err, output)
+	}
+	return string(output)
+}
