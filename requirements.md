@@ -12,6 +12,7 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Control repository:** The repository containing service configuration and reusable platform pipelines is currently called the **control repo** (recommended replacement for “platform repo”). Confirm the final product terminology before broad user-facing use.
 - **Configuration format:** YAML.
 - **First Git provider:** GitHub. Keep provider-specific functionality behind adapters so additional Git hosts can be added without changing the core model.
+- **Git and hosting boundaries:** Repository discovery, local repository management, and branch/head refresh use provider-neutral Git operations against the remote and local filesystem repositories; the core must not depend on a hosting provider API for these behaviors. Hosting-specific webhook adapters authenticate/validate their payloads and translate them into a provider-neutral trigger request.
 - **First usable mode:** Local CLI and local web UI. Hosted web operation is also a product requirement.
 - **Secrets:** Store references, not secret values, in configuration. Resolve secrets from environment or an external secret store at runtime.
 - **Infrastructure configuration:** Support either a separate infrastructure repo or a distinct location in the control repo; allow the installation to choose. Infrastructure configuration must never be placed in target repos.
@@ -50,6 +51,7 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Artifacts:** The target pipeline selects files that form a package, not the storage backend or destination. The control repo configures packaging/storage rules. A local-filesystem default is required.
 - **Container builds:** Image construction is handled by a configurable builder backend. The default local backend uses the Docker executable and local image store when available; other backends may use remote services or worker pools. Local Docker is the initial execution mode; Kubernetes is an optional scalable backend. Windows container building requires a Windows-capable Docker host/agent.
 - **Webhook triggers:** Accept Git-host webhooks through pluggable provider adapters.
+- **Webhook-triggered refresh:** After authenticating and translating a webhook, refresh the registered local Git repository and its cached refs through the provider-neutral Git adapter before building the exact commit from the event. Do not treat webhook payload data as the source of truth for branch/head metadata.
 - **Target repo metadata:** On addition, cache the repository’s branches and head commit.
 - **Self-hosting/business logic:** The CI/CD tool can define control-repo pipelines for work on target repos that does not belong in those repos.
 - **Testing:** Structure code so ordinary changes can be verified quickly with unit tests. Integration tests may exist, but run them when affected; prefer targeted integration tests during development.
@@ -110,6 +112,10 @@ Treat this as a proposal to validate during implementation, not a settled extern
 The initial Phase 2 slice provides a GitHub repository adapter for discovery and branch/head refresh, manual and signed push-webhook trigger entry points, local Docker image/stage execution, SQLite run/stage records, and workspace-local filesystem storage for stage outputs and selected artifacts. The initial local webhook route is `/github/webhook`; `CICD_WEBHOOK_SECRET` supplies the runtime GitHub HMAC secret. These command names and the route describe the current implementation, not a finalized external API.
 
 The current CLI executes manual builds inline, and the webhook handler waits for the same build service to finish. A durable asynchronous queue and bounded scheduler remain required before this is suitable for long-running/public service use. The initial Docker executor runs shell steps using `sh` and is intended for Linux container images; Windows container execution, Kubernetes, hosted deployment, and the web UI are out of scope for this slice. Persisted provenance currently omits canonical effective-input manifests and final artifact digests/metadata. Package dependency resolution, configurable artifact destinations, and stable pipeline syntax remain unimplemented or provisional.
+
+## Phase 2.1 planned boundary refinement
+
+The initial Phase 2 implementation uses the GitHub API for repository discovery and branch refresh and fetches build commits into temporary checkouts. Phase 2.1 will move repository discovery/ref refresh behind a provider-neutral Git adapter that operates on local Git repositories and fetches current remote refs. The GitHub adapter will remain as the initial webhook integration: it authenticates and translates GitHub events into a neutral trigger request, while the core refreshes the local repository and ref cache through Git before triggering the exact event commit. Future hosting integrations should add similarly thin webhook translators without changing repository discovery or build orchestration.
 
 ## Recommendations (not yet confirmed)
 
