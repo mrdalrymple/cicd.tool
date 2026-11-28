@@ -1,5 +1,4 @@
 @echo off
 setlocal
-cd /d "%~dp0"
-go run ./cmd/cicd --control-repo "%~dp0.dev\platform" "%~dp0.dev\workspace"
+"%~dp0.dev\bin\cicd.exe" %*
 exit /b %errorlevel%
