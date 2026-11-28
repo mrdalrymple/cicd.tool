@@ -157,13 +157,17 @@ This slice does not implement build execution, artifact packaging, Git provider 
 - Implement CLI startup, control-repo selection/creation, and config validation.
 - Implement local persistence/cache and a rebuild/refresh path.
 
-### Phase 2 — GitHub and local Docker vertical slice
+### Phase 2 — GitHub and local Docker vertical slice (initial implementation)
 
 - Add GitHub repository discovery, branch/head refresh, and authenticated webhook handling.
 - Add manual trigger and webhook trigger paths using a shared build application service.
 - Execute a minimal dependency-ordered pipeline as separate local Docker containers.
 - Transfer declared stage outputs/inputs outside the checkout and publish one local artifact backend.
 - Record run/stage outcomes and expose them through the CLI.
+
+The initial implementation provides `repo add|refresh|list`, `run`, `runs`, and `webhook` CLI commands. GitHub discovery and refresh store branch heads in SQLite. Manual and signed GitHub push deliveries enter the same build service; delivery IDs are deduplicated. The service checks out the requested full commit SHA, parses `.cicd/pipeline.yaml`, builds each stage image with the local Docker CLI, runs stages in deterministic dependency order, transfers only declared inbox/outbox files, and stores stage outputs and selected artifacts under `<workspace>/artifacts`. Run and stage results are visible with `runs`.
+
+The stage syntax and `/github/webhook` endpoint remain provisional. The webhook listener defaults to loopback and uses `CICD_WEBHOOK_SECRET`; the listener URL must be made reachable by GitHub separately. This initial path executes builds inline (including webhook-triggered builds), so a durable asynchronous queue, bounded admission/scheduling, and responsive webhook acknowledgement remain the next step. The Docker executor uses `sh` for steps and targets Linux-oriented containers; Kubernetes and Windows-container execution are not started. Package dependency resolution, artifact destination policies, UI/hosted operation, and stable pipeline syntax are also outside this phase.
 
 ### Phase 3 — Kubernetes/worker execution and local web UI
 

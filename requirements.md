@@ -105,6 +105,12 @@ Treat this as a proposal to validate during implementation, not a settled extern
 - Credentials must not be written to config, logs, artifacts, or persisted build details.
 - Test external-system boundaries through interfaces and fakes in unit tests; use targeted integration tests for behavior that genuinely requires a provider, database, Kubernetes, or artifact backend.
 
+## Phase 2 implementation status
+
+The initial Phase 2 slice provides a GitHub repository adapter for discovery and branch/head refresh, manual and signed push-webhook trigger entry points, local Docker image/stage execution, SQLite run/stage records, and workspace-local filesystem storage for stage outputs and selected artifacts. The initial local webhook route is `/github/webhook`; `CICD_WEBHOOK_SECRET` supplies the runtime GitHub HMAC secret. These command names and the route describe the current implementation, not a finalized external API.
+
+The current CLI executes manual builds inline, and the webhook handler waits for the same build service to finish. A durable asynchronous queue and bounded scheduler remain required before this is suitable for long-running/public service use. The initial Docker executor runs shell steps using `sh` and is intended for Linux container images; Windows container execution, Kubernetes, hosted deployment, and the web UI are out of scope for this slice. Persisted provenance currently omits canonical effective-input manifests and final artifact digests/metadata. Package dependency resolution, configurable artifact destinations, and stable pipeline syntax remain unimplemented or provisional.
+
 ## Recommendations (not yet confirmed)
 
 - Use a modular monolith with clear packages for configuration, pipeline planning, scheduling, source control, webhook providers, Kubernetes execution, image building, artifacts, persistence, CLI, and web UI.

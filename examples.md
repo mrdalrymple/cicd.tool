@@ -94,6 +94,19 @@ artifacts:
 
 The image-builder backend and image cache policy, execution backend (including Kubernetes/agent resources), package-registry mapping, artifact destination, credentials, and storage policies are configured outside this target pipeline. The default local Docker builder does not require target-repo configuration for image naming.
 
+## Phase 2 executable subset
+
+The initial local runner consumes this provisional schema from `.cicd/pipeline.yaml`:
+
+- Each stage requires `container.dockerfile`; `container.context` defaults to `.`. The local Docker CLI builds the image from that context and tags it with a context-derived identifier.
+- The runner executes `steps` in a Linux-oriented container using `sh -ec`. It makes a fresh source copy for each stage, mounts each upstream outbox under `/cicd/inbox/<alias>` as read-only, and substitutes `${{ inbox.<alias> }}` with that mount path in step text.
+- `outbox` patterns are relative to the stage's source copy. Only matched files are retained and transferred to dependent stages. Unmatched patterns and paths escaping the checkout fail the run.
+- Each stage's outputs are stored at `<workspace>/artifacts/<run-id>/stages/<stage-name>`. Declared artifact mappings select files from those outputs; the resulting package contents are stored at `<workspace>/artifacts/<run-id>/artifacts/<artifact-name>`. The package/version fields are recorded in pipeline syntax but do not yet configure storage destinations or a package catalog.
+- GitHub repositories can be added/refreshed and their cached branches inspected with `cicd repo add`, `cicd repo refresh`, and `cicd repo list`. `cicd run` accepts a registered repository URL and a full commit SHA; `cicd runs` shows run and stage results. These commands execute locally and require a reachable Docker daemon.
+- `cicd webhook <workspace>` listens on loopback at `/github/webhook` by default. Configure `CICD_WEBHOOK_SECRET` in the process environment and expose the listener through suitable network routing before configuring GitHub. Push events are signature-checked and delivery IDs are deduplicated.
+
+This is not a finalized pipeline contract. In particular, package `dependencies` are validated as references but are not resolved by the runner. Runs currently execute inline rather than through an asynchronous queue, and Windows-container, Kubernetes, hosted, and UI execution are not part of this slice.
+
 The exact package coordinate rules, registry/catalog implementation, authorization model, package declaration schema, and version-function configuration remain open. Human version labels may be mutable according to registry policy, so the system resolves them to an immutable package digest before execution and records that digest in the build-input manifest. A digest selector already identifies immutable content. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
 
-The Phase 1 CLI validator checks stage inbox references and dependency ordering (including cycle and missing-reference errors). It does not validate or implement package resolution, expressions, execution, or artifact publication. The parser's acceptance of this example is not confirmation of the provisional YAML syntax as a permanent interface.
+The CLI validator checks stage inbox references and dependency ordering (including cycle and missing-reference errors). The Phase 2 local runner supports the execution subset described above, but does not implement package resolution, expressions, or configurable artifact publication. The parser's acceptance of this example is not confirmation of the provisional YAML syntax as a permanent interface.

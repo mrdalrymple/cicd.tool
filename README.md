@@ -1,38 +1,38 @@
 # CI/CD
 
-A configuration-as-code CI/CD service for building Git repositories. It runs locally (CLI and web UI) by default and can use pluggable Docker, Kubernetes, or worker-agent execution backends.
+A small, Git-focused CI/CD tool: describe build stages in your repository, then run them locally in isolated Docker containers. Use it to keep build definitions reviewable in Git while making stage dependencies, file transfers, and outputs explicit instead of relying on one shared workspace. The tool records each run and stores outputs outside the checkout.
 
-## Status
+## Get started
 
-Phase 1 foundation: workspace setup and provisional pipeline dependency validation are available. Build execution, web UI, Git provider integration, and hosted operation are not implemented yet.
-
-## Try it
-
-Run the compiled application with a workspace directory. The first launch prompts for a control-repo checkout if the workspace has not been configured; config, SQLite, and artifacts are stored under that workspace.
+You need Go to build from this source checkout, Git, and Docker with a reachable daemon. Build the executable:
 
 ```text
-cicd <workspace>
+go build -o cicd.exe ./cmd/cicd
 ```
 
-For example, mount a persistent volume at `/data` in a container and run `cicd /data`. On Windows, use a mounted or local directory such as `cicd C:\cicd-data`. A control repo can be provided with `--control-repo PATH` or `CICD_CONTROL_REPO`; precedence is CLI flag, environment, then the workspace config file.
-
-Validate a pipeline's stage inbox references and dependency graph:
+On Linux or macOS, use `-o cicd` instead. Add a GitHub repository and build a full commit SHA:
 
 ```text
-cicd validate .cicd/pipeline.yaml
+.\cicd.exe repo add C:\cicd-data https://github.com/owner/repository
+.\cicd.exe run C:\cicd-data https://github.com/owner/repository <full-commit-sha>
+.\cicd.exe runs C:\cicd-data
 ```
 
-The pipeline file and package-dependency syntax remain provisional; validation currently focuses on stage ordering and inbox references.
+On Linux or macOS, replace `.\cicd.exe` with `./cicd` and use a workspace path such as `$HOME/cicd-data`.
 
-The Go application compiles to a standalone executable; Go is needed to build from source, not to run that executable. This repository does not yet publish release binaries. To build locally, install Go and run `go build -o cicd.exe ./cmd/cicd` on Windows (use an appropriate output name on other platforms).
+The first build expects `.cicd/pipeline.yaml` in the target repository. Its format is still provisional; see the [pipeline example](examples.md). GitHub public repositories need no token. For private repositories, set `GITHUB_TOKEN` and make sure Git can access the checkout using your credential helper.
 
-## Project guide
+## What it does
+
+The local CLI discovers GitHub branches and their head commits, starts manual builds, accepts signed GitHub push webhooks, and shows run/stage results. Each stage gets its own source copy and container; only declared outputs are transferred to dependent stages. Stage outputs and selected artifacts are kept under the workspace's `artifacts` directory.
+
+To receive webhooks, run `cicd.exe webhook C:\cicd-data`, set `CICD_WEBHOOK_SECRET`, and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The default listener is loopback-only.
+
+This phase runs Linux-oriented Docker stages locally. Kubernetes, Windows-container workers, the web UI, hosted operation, and asynchronous scheduling are not implemented yet.
+
+## More detail
 
 - [Architecture and delivery plan](docs/architecture.md)
 - [Requirements and open decisions](requirements.md)
-- [Pipeline example](examples.md)
+- [Provisional pipeline example](examples.md)
 - [Guidance for coding agents](agents.md)
-
-## Initial direction
-
-Go, YAML configuration, GitHub as the first Git host, and a Git-backed **control repo** as the source of truth. Local setup defaults to Docker, SQLite, and filesystem artifact storage; Kubernetes and registered worker agents are optional advanced backends.

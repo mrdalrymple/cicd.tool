@@ -5,6 +5,52 @@ import (
 	"testing"
 )
 
+func TestLoadParsesExecutableStagesAndArtifactMappings(t *testing.T) {
+	input := `
+stages:
+  package:
+    container:
+      dockerfile: build/Dockerfile
+      context: .
+    inbox:
+      binaries: build
+    steps:
+      - ./package.sh
+    outbox:
+      - dist/*
+  build:
+    container:
+      dockerfile: build/Dockerfile
+      context: .
+    steps:
+      - ./build.sh
+    outbox:
+      - app
+artifacts:
+  release:
+    package: acme/app
+    version: "1.0"
+    files:
+      - from: build/app
+        to: /
+`
+	spec, order, err := Load(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(order) != 2 || order[0] != "build" || order[1] != "package" {
+		t.Fatalf("stage order = %v", order)
+	}
+	if got := spec.Stages["package"].Inbox["binaries"]; got != "build" {
+		t.Fatalf("package inbox = %q", got)
+	}
+	if spec.Stages["build"].Dockerfile != "build/Dockerfile" ||
+		spec.Artifacts["release"].Files[0].From != "build/app" ||
+		spec.Artifacts["release"].Files[0].To != "/" {
+		t.Fatalf("parsed pipeline = %#v", spec)
+	}
+}
+
 func TestValidateOrdersStagesByInboxDependencies(t *testing.T) {
 	input := `
 stages:

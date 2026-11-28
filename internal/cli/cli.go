@@ -7,14 +7,20 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"cicd/internal/artifact"
+	"cicd/internal/build"
 	"cicd/internal/config"
+	"cicd/internal/execution"
+	"cicd/internal/github"
 	"cicd/internal/localdata"
 	"cicd/internal/pipeline"
+	"cicd/internal/source"
 )
 
 func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -24,6 +30,14 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 	switch args[0] {
 	case "validate":
 		return runValidate(args[1:], out)
+	case "repo":
+		return runRepo(args[1:], out, lookup)
+	case "run":
+		return runBuild(args[1:], out)
+	case "runs":
+		return runRuns(args[1:], out)
+	case "webhook":
+		return runWebhook(args[1:], out, lookup)
 	case "help", "-h", "--help":
 		printUsage(out)
 		return nil
@@ -115,6 +129,184 @@ func runValidate(args []string, out io.Writer) error {
 	return nil
 }
 
+func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) < 2 {
+		return fmt.Errorf("usage: cicd repo <add|refresh|list> <workspace> [github-url]")
+	}
+	store, workspace, err := openStore(args[1])
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	switch args[0] {
+	case "list":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: cicd repo list <workspace>")
+		}
+		repositories, err := store.Repositories(context.Background())
+		if err != nil {
+			return err
+		}
+		if len(repositories) == 0 {
+			fmt.Fprintln(out, "No GitHub repositories registered.")
+			return nil
+		}
+		for _, repo := range repositories {
+			fmt.Fprintf(out, "%s\t%s\t%d branches\n", repo.FullName, repo.URL, len(repo.Branches))
+			for _, branch := range repo.Branches {
+				fmt.Fprintf(out, "  %s\t%s\n", branch.Name, branch.Head)
+			}
+		}
+		return nil
+	case "add", "refresh":
+		if len(args) != 3 {
+			return fmt.Errorf("usage: cicd repo %s <workspace> <github-url>", args[0])
+		}
+		client := github.Client{Token: env(lookup, "GITHUB_TOKEN")}
+		repo, err := client.Discover(context.Background(), args[2])
+		if err != nil {
+			return err
+		}
+		service := build.Service{Workspace: workspace, Store: store}
+		if err := service.Discover(context.Background(), repo); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Repository %s refreshed (%d branches).\n", repo.FullName, len(repo.Branches))
+		return nil
+	default:
+		return fmt.Errorf("unknown repo command %q", args[0])
+	}
+}
+
+func runBuild(args []string, out io.Writer) error {
+	if len(args) != 3 {
+		return fmt.Errorf("usage: cicd run <workspace> <github-url> <commit>")
+	}
+	store, workspace, err := openStore(args[0])
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	service := build.Service{
+		Workspace: workspace,
+		Store:     store,
+		Source:    source.Git{},
+		Docker:    execution.DockerCLI{},
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+	}
+	run, err := service.Trigger(context.Background(), args[1], args[2], "manual")
+	if run.ID != "" {
+		fmt.Fprintf(out, "Run %s: %s (%s)\n", run.ID, run.Status, run.Commit)
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func runRuns(args []string, out io.Writer) error {
+	if len(args) < 1 || len(args) > 2 {
+		return fmt.Errorf("usage: cicd runs <workspace> [run-id]")
+	}
+	store, _, err := openStore(args[0])
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	id := ""
+	if len(args) == 2 {
+		id = args[1]
+	}
+	runs, err := store.Runs(context.Background(), id)
+	if err != nil {
+		return err
+	}
+	if len(runs) == 0 {
+		fmt.Fprintln(out, "No runs found.")
+		return nil
+	}
+	for _, run := range runs {
+		fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", run.ID, run.Repository, run.Commit, run.Status, run.Trigger)
+		stages, err := store.Stages(context.Background(), run.ID)
+		if err != nil {
+			return err
+		}
+		for _, stage := range stages {
+			fmt.Fprintf(out, "  %s\t%s\t%s\n", stage.Name, stage.Status, stage.OutputHash)
+			if stage.Error != "" {
+				fmt.Fprintf(out, "    error: %s\n", stage.Error)
+			}
+		}
+		if run.Error != "" {
+			fmt.Fprintf(out, "  error: %s\n", run.Error)
+		}
+	}
+	return nil
+}
+
+func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) < 1 || len(args) > 2 {
+		return fmt.Errorf("usage: cicd webhook <workspace> [listen-address]")
+	}
+	store, workspace, err := openStore(args[0])
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	addr := "127.0.0.1:8080"
+	if len(args) == 2 {
+		addr = args[1]
+	}
+	service := &build.Service{
+		Workspace: workspace,
+		Store:     store,
+		Source:    source.Git{},
+		Docker:    execution.DockerCLI{},
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+	}
+	secret := env(lookup, "CICD_WEBHOOK_SECRET")
+	if secret == "" {
+		return fmt.Errorf("CICD_WEBHOOK_SECRET must be set to start the GitHub webhook listener")
+	}
+	handler := github.WebhookHandler{
+		Secret:  secret,
+		Trigger: service,
+		Store:   store,
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/github/webhook", handler)
+	fmt.Fprintf(out, "GitHub webhook listener: http://%s/github/webhook\n", addr)
+	return http.ListenAndServe(addr, mux)
+}
+
+func openStore(workspacePath string) (*localdata.Store, string, error) {
+	workspace, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve workspace path: %w", err)
+	}
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		return nil, "", fmt.Errorf("create workspace: %w", err)
+	}
+	databasePath := filepath.Join(workspace, "cicd.db")
+	artifactDir := filepath.Join(workspace, "artifacts")
+	if err := localdata.Initialize(context.Background(), databasePath, artifactDir); err != nil {
+		return nil, "", err
+	}
+	store, err := localdata.OpenStore(context.Background(), databasePath)
+	if err != nil {
+		return nil, "", err
+	}
+	return store, workspace, nil
+}
+
+func env(lookup config.LookupEnv, key string) string {
+	if lookup == nil {
+		return ""
+	}
+	value, _ := lookup(key)
+	return value
+}
+
 func promptControlRepo(in io.Reader, out io.Writer) (string, error) {
 	fmt.Fprint(out, "Control repo path (existing Git checkout or new directory): ")
 	line, err := bufio.NewReader(in).ReadString('\n')
@@ -162,8 +354,16 @@ func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
   cicd [--control-repo PATH] <workspace>
   cicd validate <pipeline.yaml>
+  cicd repo <add|refresh|list> <workspace> [github-url]
+  cicd run <workspace> <github-url> <commit>
+  cicd runs <workspace> [run-id]
+  cicd webhook <workspace> [listen-address]
 
 Commands:
   <workspace>  Start using the workspace, running first-time setup when needed
-  validate     Validate pipeline stage dependencies and print one possible order`)
+  validate     Validate pipeline stage dependencies and print one possible order
+  repo         Discover GitHub repositories and refresh branches and head commits
+  run          Trigger a local Docker build for a registered repository and commit
+  runs         List run and stage outcomes
+  webhook      Listen for signed GitHub push events at /github/webhook`)
 }

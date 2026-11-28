@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"sort"
 	"strings"
 
@@ -23,6 +24,167 @@ type stage struct {
 	Inbox     yaml.Node `yaml:"inbox"`
 	Steps     []string  `yaml:"steps"`
 	Outbox    []string  `yaml:"outbox"`
+}
+
+type Pipeline struct {
+	Stages    map[string]Stage
+	Artifacts map[string]Artifact
+}
+
+type Stage struct {
+	Dockerfile string
+	Context    string
+	Inbox      map[string]string
+	Steps      []string
+	Outbox     []string
+}
+
+type Artifact struct {
+	Package string
+	Version string
+	Files   []ArtifactFile
+}
+
+type ArtifactFile struct {
+	From string `yaml:"from"`
+	To   string `yaml:"to"`
+}
+
+func Load(reader io.Reader) (*Pipeline, []string, error) {
+	decoder := yaml.NewDecoder(reader)
+	decoder.KnownFields(true)
+	var doc document
+	if err := decoder.Decode(&doc); err != nil {
+		return nil, nil, fmt.Errorf("parse YAML: %w", err)
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, nil, fmt.Errorf("pipeline must contain exactly one YAML document")
+		}
+		return nil, nil, fmt.Errorf("parse trailing YAML: %w", err)
+	}
+	order, err := validateDocument(doc)
+	if err != nil {
+		return nil, nil, err
+	}
+	result := &Pipeline{
+		Stages:    make(map[string]Stage, len(doc.Stages)),
+		Artifacts: make(map[string]Artifact),
+	}
+	for name, raw := range doc.Stages {
+		if !validIdentifier(name) {
+			return nil, nil, fmt.Errorf("stage name %q must contain only letters, numbers, underscores, and hyphens", name)
+		}
+		stageInbox, err := parseInbox(name, raw.Inbox)
+		if err != nil {
+			return nil, nil, err
+		}
+		for alias := range stageInbox {
+			if !validIdentifier(alias) {
+				return nil, nil, fmt.Errorf("stage %q inbox alias %q must contain only letters, numbers, underscores, and hyphens", name, alias)
+			}
+		}
+		var container struct {
+			Dockerfile string `yaml:"dockerfile"`
+			Context    string `yaml:"context"`
+		}
+		if raw.Container.Kind != 0 {
+			if err := raw.Container.Decode(&container); err != nil {
+				return nil, nil, fmt.Errorf("stage %q container must declare dockerfile and context: %w", name, err)
+			}
+		}
+		if container.Dockerfile == "" {
+			return nil, nil, fmt.Errorf("stage %q container.dockerfile is required", name)
+		}
+		if container.Context == "" {
+			container.Context = "."
+		}
+		if err := validatePipelinePath(container.Dockerfile); err != nil {
+			return nil, nil, fmt.Errorf("stage %q container.dockerfile: %w", name, err)
+		}
+		if err := validatePipelinePath(container.Context); err != nil {
+			return nil, nil, fmt.Errorf("stage %q container.context: %w", name, err)
+		}
+		for _, output := range raw.Outbox {
+			if err := validatePipelinePath(output); err != nil {
+				return nil, nil, fmt.Errorf("stage %q outbox path %q: %w", name, output, err)
+			}
+		}
+		result.Stages[name] = Stage{
+			Dockerfile: container.Dockerfile,
+			Context:    container.Context,
+			Inbox:      stageInbox,
+			Steps:      append([]string(nil), raw.Steps...),
+			Outbox:     append([]string(nil), raw.Outbox...),
+		}
+	}
+	var artifacts map[string]struct {
+		Package string         `yaml:"package"`
+		Version string         `yaml:"version"`
+		Files   []ArtifactFile `yaml:"files"`
+	}
+	if doc.Artifacts.Kind != 0 && doc.Artifacts.Tag != "!!null" {
+		if err := doc.Artifacts.Decode(&artifacts); err != nil {
+			return nil, nil, fmt.Errorf("parse artifacts: %w", err)
+		}
+		for name, artifact := range artifacts {
+			if !validIdentifier(name) || strings.TrimSpace(artifact.Package) == "" || len(artifact.Files) == 0 {
+				return nil, nil, fmt.Errorf("artifact %q must have a name, package, and at least one file mapping", name)
+			}
+			for _, file := range artifact.Files {
+				if strings.TrimSpace(file.From) == "" {
+					return nil, nil, fmt.Errorf("artifact %q has an empty source mapping", name)
+				}
+				source := file.From
+				if stageName, sourcePattern, found := strings.Cut(file.From, "/"); found {
+					source = sourcePattern
+					if _, exists := result.Stages[stageName]; !exists {
+						return nil, nil, fmt.Errorf("artifact %q references unknown stage %q", name, stageName)
+					}
+				} else if _, exists := result.Stages[source]; !exists {
+					return nil, nil, fmt.Errorf("artifact %q references unknown stage %q", name, source)
+				} else {
+					source = "."
+				}
+				if err := validatePipelinePath(source); err != nil {
+					return nil, nil, fmt.Errorf("artifact %q source path: %w", name, err)
+				}
+				destination := strings.TrimPrefix(file.To, "/")
+				if destination != "" {
+					if err := validatePipelinePath(destination); err != nil {
+						return nil, nil, fmt.Errorf("artifact %q destination path: %w", name, err)
+					}
+				}
+			}
+			result.Artifacts[name] = Artifact{Package: artifact.Package, Version: artifact.Version, Files: artifact.Files}
+		}
+	}
+	return result, order, nil
+}
+
+func validatePipelinePath(value string) error {
+	if strings.TrimSpace(value) == "" || path.IsAbs(value) || strings.ContainsAny(value, `\:`) {
+		return fmt.Errorf("must be a non-empty relative path")
+	}
+	clean := path.Clean(value)
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return fmt.Errorf("must not escape the source tree")
+	}
+	return nil
+}
+
+func validIdentifier(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, char := range value {
+		if !((char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || char == '_' || char == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func LoadFile(path string) ([]string, error) {
@@ -53,6 +215,10 @@ func Validate(reader io.Reader) ([]string, error) {
 		}
 		return nil, fmt.Errorf("parse trailing YAML: %w", err)
 	}
+	return validateDocument(doc)
+}
+
+func validateDocument(doc document) ([]string, error) {
 	if len(doc.Stages) == 0 {
 		return nil, fmt.Errorf("pipeline must declare at least one stage")
 	}

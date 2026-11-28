@@ -2,10 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"cicd/internal/build"
 )
 
 func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
@@ -60,5 +64,39 @@ func TestInitSubcommandIsNotAvailable(t *testing.T) {
 	err := Run([]string{"init"}, strings.NewReader(""), &bytes.Buffer{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "setup runs automatically") {
 		t.Fatalf("Run error = %v, want automatic-setup guidance", err)
+	}
+}
+
+func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
+	workspace := t.TempDir()
+	store, _, err := openStore(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := store.SaveRun(context.Background(), build.Run{
+		ID: "run-1", Repository: "github:42", Commit: strings.Repeat("a", 40),
+		Status: "succeeded", Trigger: "manual", StartedAt: now, FinishedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveStage(context.Background(), build.StageRun{
+		RunID: "run-1", Name: "build", Status: "succeeded", StartedAt: now,
+		FinishedAt: now, OutputHash: "digest",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	if err := Run([]string{"runs", workspace}, strings.NewReader(""), &output, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"run-1", "succeeded", "build", "digest"} {
+		if !strings.Contains(output.String(), expected) {
+			t.Errorf("runs output %q does not include %q", output.String(), expected)
+		}
 	}
 }
