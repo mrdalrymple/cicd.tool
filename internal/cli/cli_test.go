@@ -17,9 +17,29 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	if err := Run([]string{"--help"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "cicd [--control-repo PATH] <workspace>") ||
+	if !strings.Contains(output.String(), "cicd [--control-repo PATH] [workspace]") ||
 		!strings.Contains(output.String(), "--control-repo") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())
+	}
+}
+
+func TestStartupUsesWorkspaceEnvironmentWhenArgumentIsOmitted(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	controlRepo := filepath.Join(root, "control")
+	lookup := testEnv(map[string]string{
+		"CICD_WORKSPACE":    workspace,
+		"CICD_CONTROL_REPO": controlRepo,
+	})
+	var output bytes.Buffer
+	if err := Run(nil, strings.NewReader(""), &output, lookup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "cicd.db")); err != nil {
+		t.Fatalf("workspace from environment was not initialized: %v", err)
+	}
+	if !strings.Contains(output.String(), workspace) {
+		t.Fatalf("startup output %q does not report environment workspace %q", output.String(), workspace)
 	}
 }
 
@@ -98,5 +118,46 @@ func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
 		if !strings.Contains(output.String(), expected) {
 			t.Errorf("runs output %q does not include %q", output.String(), expected)
 		}
+	}
+}
+
+func TestRepoListUsesWorkspaceEnvironment(t *testing.T) {
+	workspace := t.TempDir()
+	var output bytes.Buffer
+	if err := Run([]string{"repo", "list"}, strings.NewReader(""), &output, testEnv(map[string]string{
+		"CICD_WORKSPACE": workspace,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "No Git repositories registered.") {
+		t.Fatalf("repo list output = %q", output.String())
+	}
+}
+
+func TestRunCommandUsesWorkspaceEnvironment(t *testing.T) {
+	workspace := t.TempDir()
+	err := Run([]string{"run", "https://github.com/acme/tool.git", strings.Repeat("a", 40)},
+		strings.NewReader(""), &bytes.Buffer{}, testEnv(map[string]string{"CICD_WORKSPACE": workspace}))
+	if err == nil || !strings.Contains(err.Error(), "find repository") {
+		t.Fatalf("Run error = %v, want repository lookup error after opening environment workspace", err)
+	}
+}
+
+func TestExplicitWorkspaceTakesPrecedenceOverEnvironment(t *testing.T) {
+	workspace, err := resolveWorkspace("explicit-workspace", testEnv(map[string]string{
+		"CICD_WORKSPACE": "environment-workspace",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workspace != "explicit-workspace" {
+		t.Fatalf("workspace = %q, want explicit argument", workspace)
+	}
+}
+
+func testEnv(values map[string]string) func(string) (string, bool) {
+	return func(key string) (string, bool) {
+		value, ok := values[key]
+		return value, ok
 	}
 }

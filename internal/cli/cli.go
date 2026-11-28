@@ -26,26 +26,26 @@ import (
 
 func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 {
-		return fmt.Errorf("workspace is required; run 'cicd <workspace>'")
+		return runStartup(args, in, out, lookup)
 	}
 	switch args[0] {
 	case "validate":
 		return runValidate(args[1:], out)
 	case "repo":
-		return runRepo(args[1:], out)
+		return runRepo(args[1:], out, lookup)
 	case "run":
-		return runBuild(args[1:], out)
+		return runBuild(args[1:], out, lookup)
 	case "runs":
-		return runRuns(args[1:], out)
+		return runRuns(args[1:], out, lookup)
 	case "webhook":
 		return runWebhook(args[1:], out, lookup)
 	case "serve", "ui":
-		return runServe(args[1:], out)
+		return runServe(args[1:], out, lookup)
 	case "help", "-h", "--help":
 		printUsage(out)
 		return nil
 	case "init":
-		return fmt.Errorf("setup runs automatically at startup; use 'cicd <workspace>'")
+		return fmt.Errorf("setup runs automatically at startup; use 'cicd [workspace]' or set CICD_WORKSPACE")
 	default:
 		return runStartup(args, in, out, lookup)
 	}
@@ -55,7 +55,7 @@ func runStartup(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 	flags := flag.NewFlagSet("cicd", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {
-		fmt.Fprintln(out, "Usage: cicd [--control-repo PATH] <workspace>")
+		fmt.Fprintln(out, "Usage: cicd [--control-repo PATH] [workspace]")
 		flags.VisitAll(func(option *flag.Flag) {
 			fmt.Fprintf(out, "  --%s: %s\n", option.Name, option.Usage)
 		})
@@ -68,10 +68,18 @@ func runStartup(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 		}
 		return err
 	}
-	if flags.NArg() != 1 {
-		return fmt.Errorf("workspace is required; usage: cicd [--control-repo PATH] <workspace>")
+	if flags.NArg() > 1 {
+		return fmt.Errorf("usage: cicd [--control-repo PATH] [workspace]")
 	}
-	workspace, err := filepath.Abs(flags.Arg(0))
+	explicitWorkspace := ""
+	if flags.NArg() == 1 {
+		explicitWorkspace = flags.Arg(0)
+	}
+	workspacePath, err := resolveWorkspace(explicitWorkspace, lookup)
+	if err != nil {
+		return err
+	}
+	workspace, err := filepath.Abs(workspacePath)
 	if err != nil {
 		return fmt.Errorf("resolve workspace path: %w", err)
 	}
@@ -132,20 +140,45 @@ func runValidate(args []string, out io.Writer) error {
 	return nil
 }
 
-func runRepo(args []string, out io.Writer) error {
-	if len(args) < 2 {
-		return fmt.Errorf("usage: cicd repo <add|refresh|list> <workspace> [repository-url]")
+func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) == 0 {
+		return fmt.Errorf("usage: cicd repo <add|refresh|list> [workspace] [repository-url]")
 	}
-	store, workspace, err := openStore(args[1])
+	action := args[0]
+	workspaceArg := ""
+	var repositoryURL string
+	switch action {
+	case "list":
+		if len(args) > 2 {
+			return fmt.Errorf("usage: cicd repo list [workspace]")
+		}
+		if len(args) == 2 {
+			workspaceArg = args[1]
+		}
+	case "add", "refresh":
+		switch len(args) {
+		case 2:
+			repositoryURL = args[1]
+		case 3:
+			workspaceArg = args[1]
+			repositoryURL = args[2]
+		default:
+			return fmt.Errorf("usage: cicd repo %s [workspace] <repository-url>", action)
+		}
+	default:
+		return fmt.Errorf("unknown repo command %q", action)
+	}
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	switch args[0] {
+	switch action {
 	case "list":
-		if len(args) != 2 {
-			return fmt.Errorf("usage: cicd repo list <workspace>")
-		}
 		repositories, err := store.Repositories(context.Background())
 		if err != nil {
 			return err
@@ -162,29 +195,35 @@ func runRepo(args []string, out io.Writer) error {
 		}
 		return nil
 	case "add", "refresh":
-		if len(args) != 3 {
-			return fmt.Errorf("usage: cicd repo %s <workspace> <repository-url>", args[0])
-		}
 		service := build.Service{
 			Store: store,
 			Git:   &source.Git{Root: filepath.Join(workspace, "repositories")},
 		}
-		repo, err := service.RefreshRepository(context.Background(), args[2])
+		repo, err := service.RefreshRepository(context.Background(), repositoryURL)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Repository %s refreshed (%d branches).\n", repo.FullName, len(repo.Branches))
 		return nil
-	default:
-		return fmt.Errorf("unknown repo command %q", args[0])
 	}
+	return nil
 }
 
-func runBuild(args []string, out io.Writer) error {
-	if len(args) != 3 {
-		return fmt.Errorf("usage: cicd run <workspace> <github-url> <commit>")
+func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
+	var workspaceArg, repositoryURL, commit string
+	switch len(args) {
+	case 2:
+		repositoryURL, commit = args[0], args[1]
+	case 3:
+		workspaceArg, repositoryURL, commit = args[0], args[1], args[2]
+	default:
+		return fmt.Errorf("usage: cicd run [workspace] <github-url> <commit>")
 	}
-	store, workspace, err := openStore(args[0])
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
 	}
@@ -196,7 +235,7 @@ func runBuild(args []string, out io.Writer) error {
 		Docker:    execution.DockerCLI{},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 	}
-	run, err := service.Trigger(context.Background(), args[1], args[2], "manual")
+	run, err := service.Trigger(context.Background(), repositoryURL, commit, "manual")
 	if run.ID != "" {
 		fmt.Fprintf(out, "Run %s: %s (%s)\n", run.ID, run.Status, run.Commit)
 	}
@@ -206,19 +245,30 @@ func runBuild(args []string, out io.Writer) error {
 	return nil
 }
 
-func runRuns(args []string, out io.Writer) error {
-	if len(args) < 1 || len(args) > 2 {
-		return fmt.Errorf("usage: cicd runs <workspace> [run-id]")
+func runRuns(args []string, out io.Writer, lookup config.LookupEnv) error {
+	var workspaceArg, id string
+	switch len(args) {
+	case 0:
+	case 1:
+		if env(lookup, "CICD_WORKSPACE") != "" && isRunID(args[0]) {
+			id = args[0]
+		} else {
+			workspaceArg = args[0]
+		}
+	case 2:
+		workspaceArg, id = args[0], args[1]
+	default:
+		return fmt.Errorf("usage: cicd runs [workspace] [run-id]")
 	}
-	store, _, err := openStore(args[0])
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	store, _, err := openStore(workspacePath)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	id := ""
-	if len(args) == 2 {
-		id = args[1]
-	}
 	runs, err := store.Runs(context.Background(), id)
 	if err != nil {
 		return err
@@ -247,10 +297,18 @@ func runRuns(args []string, out io.Writer) error {
 }
 
 func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
-	if len(args) < 1 || len(args) > 2 {
-		return fmt.Errorf("usage: cicd webhook <workspace> [listen-address]")
+	if len(args) > 2 {
+		return fmt.Errorf("usage: cicd webhook [workspace] [listen-address]")
 	}
-	store, workspace, err := openStore(args[0])
+	workspaceArg := ""
+	if len(args) > 0 {
+		workspaceArg = args[0]
+	}
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
 	}
@@ -285,11 +343,19 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 	return http.ListenAndServe(addr, mux)
 }
 
-func runServe(args []string, out io.Writer) error {
-	if len(args) < 1 || len(args) > 2 {
-		return fmt.Errorf("usage: cicd serve <workspace> [listen-address]")
+func runServe(args []string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) > 2 {
+		return fmt.Errorf("usage: cicd serve [workspace] [listen-address]")
 	}
-	store, workspace, err := openStore(args[0])
+	workspaceArg := ""
+	if len(args) > 0 {
+		workspaceArg = args[0]
+	}
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
 	}
@@ -312,6 +378,28 @@ func runServe(args []string, out io.Writer) error {
 	handler := web.Handler{Store: store, Trigger: service, Queue: scheduler}
 	fmt.Fprintf(out, "CI/CD local web UI: http://%s/\n", addr)
 	return http.ListenAndServe(addr, handler)
+}
+
+func resolveWorkspace(explicit string, lookup config.LookupEnv) (string, error) {
+	if workspace := strings.TrimSpace(explicit); workspace != "" {
+		return workspace, nil
+	}
+	if workspace := strings.TrimSpace(env(lookup, "CICD_WORKSPACE")); workspace != "" {
+		return workspace, nil
+	}
+	return "", fmt.Errorf("workspace is required; provide it or set CICD_WORKSPACE")
+}
+
+func isRunID(value string) bool {
+	if len(value) != 32 {
+		return false
+	}
+	for _, char := range value {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func openStore(workspacePath string) (*localdata.Store, string, error) {
@@ -387,16 +475,16 @@ func ensureControlRepo(path string) error {
 
 func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  cicd [--control-repo PATH] <workspace>
+  cicd [--control-repo PATH] [workspace]
   cicd validate <pipeline.yaml>
-  cicd repo <add|refresh|list> <workspace> [github-url]
-  cicd run <workspace> <github-url> <commit>
-  cicd runs <workspace> [run-id]
-  cicd webhook <workspace> [listen-address]
-  cicd serve <workspace> [listen-address]
+  cicd repo <add|refresh|list> [workspace] [github-url]
+  cicd run [workspace] <github-url> <commit>
+  cicd runs [workspace] [run-id]
+  cicd webhook [workspace] [listen-address]
+  cicd serve [workspace] [listen-address]
 
 Commands:
-  <workspace>  Start using the workspace, running first-time setup when needed
+  [workspace]  Use this workspace or CICD_WORKSPACE; run first-time setup when needed
   validate     Validate pipeline stage dependencies and print one possible order
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Trigger a local Docker build for a registered repository and commit

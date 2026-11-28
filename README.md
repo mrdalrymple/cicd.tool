@@ -22,9 +22,9 @@ On Linux or macOS, replace `.\cicd.exe` with `./cicd` and use a workspace path s
 
 ## Develop locally on Windows
 
-Run `.\build.bat` (or `.\build.ps1`) to build `.dev\bin\cicd.exe`. `.\dev.bat` and `.\dev.ps1` forward commands and arguments to that executable; the PowerShell wrapper delegates to the batch wrapper to keep the launch logic in one place.
+Run `.\build.bat` (or `.\build.ps1`) to build `.dev\bin\cicd.exe`. `.\dev.bat` sets `CICD_WORKSPACE` to `.dev\workspace` and `CICD_CONTROL_REPO` to `.dev\platform`, then forwards commands and arguments to that executable; `.\dev.ps1` delegates to it.
 
-For example, start the loopback web UI and JSON API with `.\dev.ps1 serve C:\cicd-data`. The `.dev\` folder is local and Git-ignored.
+For example, start the loopback web UI and JSON API with `.\dev.ps1 serve`, or list repositories with `.\dev.ps1 repo list`. Run `.\dev.ps1` with no arguments to initialize the dev workspace and control repo. The `.dev\` folder is local and Git-ignored. Outside the dev wrappers, set `CICD_WORKSPACE` to omit the workspace argument and `CICD_CONTROL_REPO` to select the control repo; explicit command-line values take precedence.
 
 The first build expects `.cicd/pipeline.yaml` in the target repository. Its format is still provisional; see the [pipeline example](examples.md). Repository branches and commits are read through Git and cached as local mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private repositories, configure Git's credential helper or another supported Git credential mechanism.
 
