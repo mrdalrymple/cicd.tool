@@ -34,7 +34,7 @@ The local CLI discovers repository branches and their head commits through Git, 
 
 To receive webhooks, run `.\dev.bat webhook C:\cicd-data`, set `CICD_WEBHOOK_SECRET`, and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The default listener is loopback-only.
 
-The local UI/API and build queue run on the loopback address by default. Docker stages remain Linux-oriented unless a compatible platform/backend is configured. Kubernetes, Windows physical-worker dispatch, hosted operation, and remote authentication are not yet implemented execution backends.
+The local UI/API and build queue run on the loopback address by default. Set `CICD_AUTH_TOKEN` to require a bearer token for API access. Docker stages remain Linux-oriented unless a compatible platform/backend is configured. Kubernetes, Windows physical-worker dispatch, hosted database/storage integrations, and remote secret stores remain optional deployment integrations.
 
 ## More detail
 

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"cicd/internal/artifact"
 	"cicd/internal/build"
@@ -110,6 +111,20 @@ func runStartup(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 	}
 	if err := config.Save(cfg); err != nil {
 		return err
+	}
+	if cfg.ArtifactRetention > 0 {
+		store, err := localdata.OpenStore(context.Background(), databasePath)
+		if err != nil {
+			return err
+		}
+		cutoff := time.Now().UTC().AddDate(0, 0, -cfg.ArtifactRetention)
+		if _, err := store.PruneBefore(context.Background(), cutoff); err != nil {
+			store.Close()
+			return err
+		}
+		if err := store.Close(); err != nil {
+			return err
+		}
 	}
 
 	fmt.Fprintf(out, "Local workspace ready.\nWorkspace: %s\nControl repo: %s\nArtifacts: %s\nSQLite cache: %s\nConfig: %s\n",
@@ -375,7 +390,15 @@ func runServe(args []string, out io.Writer, lookup config.LookupEnv) error {
 		return service.TriggerRequest(ctx, request)
 	}, 2, 20)
 	defer scheduler.Close()
-	handler := web.Handler{Store: store, Trigger: service, Queue: scheduler}
+	cfg, err := config.Load(workspace, "", lookup)
+	if err != nil {
+		return err
+	}
+	authToken := ""
+	if cfg.AuthTokenRef == "env:CICD_AUTH_TOKEN" {
+		authToken = env(lookup, "CICD_AUTH_TOKEN")
+	}
+	handler := web.Handler{Store: store, Trigger: service, Queue: scheduler, AuthToken: authToken}
 	fmt.Fprintf(out, "CI/CD local web UI: http://%s/\n", addr)
 	return http.ListenAndServe(addr, handler)
 }

@@ -195,6 +195,12 @@ The implemented local slice provides the loopback web UI/API, bounded in-process
 
 ### Phase 4 — Hosted operation and integrations
 
+The implementation boundary now provides bearer-token protection for the loopback or hosted web API, health and scheduler-status endpoints, and scheduler-wide cancellation. Workspace configuration can select base URL, database, artifact backend, secret references, capacity, and retention settings. Runtime secret resolution is reference-based and supports environment references; external secret stores remain pluggable.
+
+SQLite is the default cache; PostgreSQL remains an optional deployment choice. The local filesystem artifact backend remains the default. Remote artifact and secret integrations must implement external interfaces and must not require target repositories to contain credentials or storage policy. Retention is conservative: completed cache records and webhook deliveries are pruned only after an explicitly configured age, and artifact cleanup must preserve configured storage retention policy.
+
+### Phase 4 — Hosted operation and integrations
+
 - Add hosted authentication/authorization, deployment configuration, and production database as chosen.
 - Add configured remote artifact storage and secret-store integrations.
 - Add further Git webhook/provider adapters without changing core domain behavior.

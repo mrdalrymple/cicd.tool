@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"cicd/internal/build"
@@ -46,6 +47,17 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("initialize build cache schema: %w", err)
+		}
+	}
+	for _, migration := range []string{
+		`ALTER TABLE runs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE runs ADD COLUMN effective_identity TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := db.ExecContext(ctx, migration); err != nil {
+			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+				db.Close()
+				return nil, fmt.Errorf("migrate build cache schema: %w", err)
+			}
 		}
 	}
 	return &Store{db: db}, nil
@@ -117,12 +129,17 @@ func (s *Store) RepositoryByURL(ctx context.Context, url string) (build.Reposito
 }
 
 func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
+	if run.Attempts < 1 {
+		run.Attempts = 1
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runs
-		(id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error)
-		VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
-		finished_at=excluded.finished_at,error=excluded.error`,
+		(id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity)
+		VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+		finished_at=excluded.finished_at,error=excluded.error,attempts=excluded.attempts,
+		effective_identity=excluded.effective_identity`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
-		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error)
+		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
+		run.Attempts, run.EffectiveIdentity)
 	if err != nil {
 		return fmt.Errorf("save run %q: %w", run.ID, err)
 	}
@@ -143,7 +160,7 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 }
 
 func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
-	query := `SELECT id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error FROM runs`
+	query := `SELECT id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity FROM runs`
 	args := []any{}
 	if id != "" {
 		query += ` WHERE id=?`
@@ -159,7 +176,7 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 	for rows.Next() {
 		var run build.Run
 		var started, finished string
-		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger, &started, &finished, &run.Error); err != nil {
+		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger, &started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity); err != nil {
 			return nil, err
 		}
 		if run.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
@@ -213,6 +230,42 @@ func (s *Store) ClaimDelivery(ctx context.Context, id string) (bool, error) {
 		return false, fmt.Errorf("check webhook delivery: %w", err)
 	}
 	return count == 1, nil
+}
+
+func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE finished_at != '' AND started_at < ?`,
+		cutoff.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, fmt.Errorf("find expired runs: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("read expired run: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("iterate expired runs: %w", err)
+	}
+	for _, id := range ids {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
+			return 0, fmt.Errorf("prune stages for run %q: %w", id, err)
+		}
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE id=?`, id); err != nil {
+			return 0, fmt.Errorf("prune run %q: %w", id, err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM webhook_deliveries WHERE received_at < ?`,
+		cutoff.UTC().Format(time.RFC3339Nano)); err != nil {
+		return 0, fmt.Errorf("prune webhook deliveries: %w", err)
+	}
+	return len(ids), nil
 }
 
 func timeText(value time.Time) string {

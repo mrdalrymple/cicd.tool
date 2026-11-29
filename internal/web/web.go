@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -24,9 +25,10 @@ type Queue interface {
 }
 
 type Handler struct {
-	Store   Store
-	Trigger Trigger
-	Queue   Queue
+	Store     Store
+	Trigger   Trigger
+	Queue     Queue
+	AuthToken string
 }
 
 func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -34,7 +36,18 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, "web handler is not configured", http.StatusInternalServerError)
 		return
 	}
+	if !h.authorized(request) {
+		writer.Header().Set("WWW-Authenticate", `Bearer`)
+		http.Error(writer, "authentication required", http.StatusUnauthorized)
+		return
+	}
 	switch {
+	case request.URL.Path == "/healthz" && request.Method == http.MethodGet:
+		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
+	case request.URL.Path == "/api/status" && request.Method == http.MethodGet:
+		h.status(writer)
+	case request.URL.Path == "/api/scheduler/cancel" && request.Method == http.MethodPost:
+		h.cancel(writer)
 	case request.URL.Path == "/" && request.Method == http.MethodGet:
 		h.serveIndex(writer)
 	case request.URL.Path == "/api/repositories" && request.Method == http.MethodGet:
@@ -61,6 +74,47 @@ func (h Handler) serveIndex(writer http.ResponseWriter) {
 fetch('/api/repositories').then(r=>r.json()).then(x=>console.log('repositories',x));
 </script>
 </main></body></html>`))
+}
+
+func (h Handler) authorized(request *http.Request) bool {
+	if h.AuthToken == "" {
+		return true
+	}
+	const prefix = "Bearer "
+	header := strings.TrimSpace(request.Header.Get("Authorization"))
+	if !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+	if len(token) != len(h.AuthToken) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(h.AuthToken)) == 1
+}
+
+func (h Handler) status(writer http.ResponseWriter) {
+	status := map[string]any{"status": "ok"}
+	if scheduler, ok := h.Queue.(interface {
+		Stats() (running, queued, completed, failed int)
+		CancelledCount() int
+	}); ok {
+		running, queued, completed, failed := scheduler.Stats()
+		status["scheduler"] = map[string]int{
+			"running": running, "queued": queued, "completed": completed,
+			"failed": failed, "cancelled": scheduler.CancelledCount(),
+		}
+	}
+	writeJSON(writer, http.StatusOK, status)
+}
+
+func (h Handler) cancel(writer http.ResponseWriter) {
+	canceller, ok := h.Queue.(interface{ CancelAll() })
+	if !ok {
+		http.Error(writer, "scheduler cancellation is not configured", http.StatusNotImplemented)
+		return
+	}
+	canceller.CancelAll()
+	writeJSON(writer, http.StatusAccepted, map[string]string{"status": "cancellation_requested"})
 }
 
 func (h Handler) repositories(writer http.ResponseWriter, request *http.Request) {

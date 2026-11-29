@@ -125,6 +125,14 @@ The local implementation now includes a loopback web UI/API for repository and r
 
 Kubernetes and Windows physical-worker execution remain capability-aware advanced integrations rather than silently claimed backends. Platform declarations are validated as `OS/architecture` values, and registered workers must explicitly advertise support. The web UI/API is local and loopback-bound by default; hosted authentication and authorization remain out of scope.
 
+## Phase 4 implementation boundary
+
+The hosted-operation boundary now includes workspace configuration fields for an external base URL, bearer authentication, database selection, artifact backend selection, secret references, build concurrency, queue size, and artifact retention. Secrets are resolved from runtime references rather than persisted plaintext values. The web UI/API supports bearer authentication when configured, a health endpoint, scheduler status, and cancellation requests.
+
+SQLite remains the local database; PostgreSQL and remote artifact/object stores remain optional external backends behind configuration and interfaces rather than silently assumed implementations. Retention pruning removes expired run, stage, and delivery records through the cache store. Scheduler state exposes running, queued, completed, failed, and cancelled counts. Run records retain attempt counts and effective-identity fields for retry and provenance workflows.
+
+Hosted TLS, tenant policy, external database migrations, remote secret-store implementations, remote artifact backends, and provider adapters beyond GitHub remain integrations behind explicit configuration and interfaces.
+
 ## Recommendations (not yet confirmed)
 
 - Use a modular monolith with clear packages for configuration, pipeline planning, scheduling, source control, webhook providers, Kubernetes execution, image building, artifacts, persistence, CLI, and web UI.

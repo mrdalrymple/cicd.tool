@@ -35,17 +35,20 @@ type TriggerRequest struct {
 	EventID       string
 	EventType     string
 	Trigger       string
+	Retry         bool
 }
 
 type Run struct {
-	ID         string
-	Repository string
-	Commit     string
-	Status     string
-	Trigger    string
-	StartedAt  time.Time
-	FinishedAt time.Time
-	Error      string
+	ID                string
+	Repository        string
+	Commit            string
+	Status            string
+	Trigger           string
+	StartedAt         time.Time
+	FinishedAt        time.Time
+	Error             string
+	Attempts          int
+	EffectiveIdentity string
 }
 
 type StageRun struct {
@@ -168,6 +171,16 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		Status:     "running",
 		Trigger:    trigger,
 		StartedAt:  started,
+		Attempts:   1,
+	}
+	if request.Retry {
+		if runs, runErr := s.Store.Runs(ctx, ""); runErr == nil {
+			for _, previous := range runs {
+				if previous.Repository == repo.ID && previous.Commit == request.Commit && previous.Attempts >= run.Attempts {
+					run.Attempts = previous.Attempts + 1
+				}
+			}
+		}
 	}
 	if err := s.Store.SaveRun(ctx, run); err != nil {
 		return Run{}, fmt.Errorf("record run: %w", err)

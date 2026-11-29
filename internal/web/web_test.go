@@ -60,3 +60,21 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		t.Fatalf("queued requests = %#v", queue.requests)
 	}
 }
+
+func TestHandlerRequiresBearerTokenAndExposesHealth(t *testing.T) {
+	handler := Handler{Store: testStore{}, AuthToken: "phase-four-token"}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/runs", nil))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated response = %d, want 401", response.Code)
+	}
+
+	response = httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	request.Header.Set("Authorization", "Bearer phase-four-token")
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"ok"`) {
+		t.Fatalf("health response = %d %q", response.Code, response.Body.String())
+	}
+}
