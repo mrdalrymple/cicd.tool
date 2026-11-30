@@ -39,10 +39,10 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runBuild(args[1:], out, lookup)
 	case "runs":
 		return runRuns(args[1:], out, lookup)
-	case "webhook":
-		return runWebhook(args[1:], out, lookup)
-	case "serve", "ui":
+	case "serve":
 		return runServe(args[1:], in, out, lookup)
+	case "webhook", "ui":
+		return fmt.Errorf("use 'cicd serve %s' to start this server", args[0])
 	case "help", "-h", "--help":
 		printUsage(out)
 		return nil
@@ -350,8 +350,12 @@ func runRuns(args []string, out io.Writer, lookup config.LookupEnv) error {
 }
 
 func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) == 1 && isHelpArg(args[0]) {
+		fmt.Fprintln(out, "Usage: cicd serve webhook [workspace] [listen-address]")
+		return nil
+	}
 	if len(args) > 2 {
-		return fmt.Errorf("usage: cicd webhook [workspace] [listen-address]")
+		return fmt.Errorf("usage: cicd serve webhook [workspace] [listen-address]")
 	}
 	workspaceArg := ""
 	if len(args) > 0 {
@@ -418,8 +422,30 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 }
 
 func runServe(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) == 0 || (len(args) == 1 && isHelpArg(args[0])) {
+		printServeUsage(out)
+		return nil
+	}
+	switch args[0] {
+	case "ui":
+		return runServeUI(args[1:], in, out, lookup)
+	case "webhook":
+		return runWebhook(args[1:], out, lookup)
+	case "help":
+		printServeUsage(out)
+		return nil
+	default:
+		return fmt.Errorf("unknown serve command %q; usage: cicd serve <ui|webhook>", args[0])
+	}
+}
+
+func runServeUI(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) == 1 && isHelpArg(args[0]) {
+		fmt.Fprintln(out, "Usage: cicd serve ui [workspace] [listen-address]")
+		return nil
+	}
 	if len(args) > 2 {
-		return fmt.Errorf("usage: cicd serve [workspace] [listen-address]")
+		return fmt.Errorf("usage: cicd serve ui [workspace] [listen-address]")
 	}
 	workspaceArg := ""
 	if len(args) > 0 {
@@ -635,8 +661,7 @@ func printUsage(out io.Writer) {
   cicd repo <add|refresh|list> [workspace] [github-url]
   cicd run [workspace] <github-url> <commit>
   cicd runs [workspace] [run-id]
-  cicd webhook [workspace] [listen-address]
-  cicd serve [workspace] [listen-address]
+  cicd serve <ui|webhook> [workspace] [listen-address]
 
 Commands:
   [workspace]  Use this workspace or CICD_WORKSPACE; run first-time setup when needed
@@ -644,6 +669,20 @@ Commands:
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Trigger a local Docker build for a registered repository and commit
   runs         List run and stage outcomes
-  webhook      Listen for signed GitHub push events at /github/webhook
-  serve        Start the local loopback web UI and JSON API`)
+  serve        Start a local server; use 'cicd serve --help' for server commands`)
+}
+
+func printServeUsage(out io.Writer) {
+	fmt.Fprintln(out, `Usage:
+  cicd serve <ui|webhook> [workspace] [listen-address]
+  cicd serve ui [workspace] [listen-address]
+  cicd serve webhook [workspace] [listen-address]
+
+Servers:
+  ui       Start the local loopback web UI and JSON API
+  webhook  Listen for signed GitHub push events at /github/webhook`)
+}
+
+func isHelpArg(arg string) bool {
+	return arg == "help" || arg == "-h" || arg == "--help"
 }

@@ -122,7 +122,7 @@ Deleted-ref webhook behavior remains open. The current GitHub adapter rejects de
 
 ## Phase 3 implementation boundary
 
-The local implementation now includes a loopback web UI/API for repository and run inspection and commit build requests, an asynchronous bounded build queue, stage platform fields, worker-platform capability matching, control-repo synchronization and pushed tool-authored changes, and `CICD_WORKSPACE` fallback for workspace arguments. `cicd serve [workspace] [listen-address]` starts the local UI/API; `cicd webhook` synchronizes control-repo pushes and queues target-repository builds.
+The local implementation now includes a loopback web UI/API for repository and run inspection and commit build requests, an asynchronous bounded build queue, stage platform fields, worker-platform capability matching, control-repo synchronization and pushed tool-authored changes, and `CICD_WORKSPACE` fallback for workspace arguments. `cicd serve ui [workspace] [listen-address]` starts the local UI/API; `cicd serve webhook [workspace] [listen-address]` synchronizes control-repo pushes and queues target-repository builds.
 
 Kubernetes and Windows physical-worker execution remain capability-aware advanced integrations rather than silently claimed backends. Platform declarations are validated as `OS/architecture` values, and registered workers must explicitly advertise support. The web UI/API is local and loopback-bound by default; hosted authentication and authorization remain out of scope.
 

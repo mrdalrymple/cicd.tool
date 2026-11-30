@@ -20,8 +20,54 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "cicd [--control-repo PATH] [workspace]") ||
-		!strings.Contains(output.String(), "--control-repo") {
+		!strings.Contains(output.String(), "--control-repo") ||
+		!strings.Contains(output.String(), "cicd serve <ui|webhook>") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())
+	}
+}
+
+func TestServeHelpListsServerCommands(t *testing.T) {
+	var output bytes.Buffer
+	if err := Run([]string{"serve", "--help"}, strings.NewReader(""), &output, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"cicd serve ui [workspace] [listen-address]",
+		"cicd serve webhook [workspace] [listen-address]",
+	} {
+		if !strings.Contains(output.String(), expected) {
+			t.Errorf("serve help output %q does not include %q", output.String(), expected)
+		}
+	}
+}
+
+func TestServeSubcommandHelp(t *testing.T) {
+	for _, command := range []string{"ui", "webhook"} {
+		t.Run(command, func(t *testing.T) {
+			var output bytes.Buffer
+			if err := Run([]string{"serve", command, "--help"}, strings.NewReader(""), &output, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), "Usage: cicd serve "+command) {
+				t.Fatalf("help output = %q, want usage for serve %s", output.String(), command)
+			}
+		})
+	}
+}
+
+func TestServersRequireServeGroup(t *testing.T) {
+	for _, command := range []string{"ui", "webhook"} {
+		err := Run([]string{command}, strings.NewReader(""), &bytes.Buffer{}, nil)
+		if err == nil || !strings.Contains(err.Error(), "cicd serve "+command) {
+			t.Errorf("Run(%q) error = %v, want serve-group guidance", command, err)
+		}
+	}
+}
+
+func TestServeWebhookUsesWorkspaceResolution(t *testing.T) {
+	err := Run([]string{"serve", "webhook"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
+		t.Fatalf("Run error = %v, want required-workspace error", err)
 	}
 }
 
@@ -115,7 +161,7 @@ func TestServePromptsForRemoteWhenConfiguredControlRepoIsMissing(t *testing.T) {
 	workspace := filepath.Join(root, "workspace")
 	controlRepo := filepath.Join(root, "control")
 	var output bytes.Buffer
-	err := Run([]string{"serve", workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
+	err := Run([]string{"serve", "ui", workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
 		"CICD_CONTROL_REPO": controlRepo,
 	}))
 	if err == nil || !strings.Contains(err.Error(), "control repo remote is required") {
