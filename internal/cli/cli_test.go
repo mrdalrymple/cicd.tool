@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cicd/internal/build"
+	"cicd/internal/config"
 	"cicd/internal/controlrepo"
 )
 
@@ -416,6 +417,15 @@ func TestExplicitWorkspaceTakesPrecedenceOverEnvironment(t *testing.T) {
 	}
 	if workspace != "explicit-workspace" {
 		t.Fatalf("workspace = %q, want explicit argument", workspace)
+	}
+}
+
+func TestQueueLimitUsesHigherDefaultAndConfiguredValue(t *testing.T) {
+	if got := queueLimit(config.Config{}); got != 1000 {
+		t.Fatalf("default queue limit = %d, want 1000", got)
+	}
+	if got := queueLimit(config.Config{QueueSize: 2500}); got != 2500 {
+		t.Fatalf("configured queue limit = %d, want 2500", got)
 	}
 }
 

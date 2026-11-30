@@ -780,11 +780,13 @@ func ensureControlRepo(path string, in *bufio.Reader, out io.Writer) error {
 	return nil
 }
 
+const defaultQueueSize = 1000
+
 func queueLimit(cfg config.Config) int {
 	if cfg.QueueSize > 0 {
 		return cfg.QueueSize
 	}
-	return 20
+	return defaultQueueSize
 }
 
 func printUsage(out io.Writer) {

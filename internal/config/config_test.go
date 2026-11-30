@@ -45,14 +45,16 @@ func TestLoadUsesCLIThenEnvironmentThenWorkspaceConfig(t *testing.T) {
 
 func TestSaveKeepsConfigurationInsideWorkspaceAndPersistsNoOtherFields(t *testing.T) {
 	workspace := t.TempDir()
-	if err := Save(Config{Workspace: workspace, ControlRepo: "C:\\repos\\control"}); err != nil {
+	if err := Save(Config{Workspace: workspace, ControlRepo: "C:\\repos\\control", QueueSize: 2500}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(workspace, "config.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(data), "control_repo:") || strings.Contains(string(data), "workspace:") {
+	if !strings.HasPrefix(string(data), "control_repo:") ||
+		!strings.Contains(string(data), "queue_size: 2500") ||
+		strings.Contains(string(data), "workspace:") {
 		t.Fatalf("config contains unexpected fields: %q", data)
 	}
 	cfg, err := Load(workspace, "", nil)
@@ -61,6 +63,9 @@ func TestSaveKeepsConfigurationInsideWorkspaceAndPersistsNoOtherFields(t *testin
 	}
 	if cfg.ControlRepo != "C:\\repos\\control" {
 		t.Fatalf("ControlRepo = %q, want original path", cfg.ControlRepo)
+	}
+	if cfg.QueueSize != 2500 {
+		t.Fatalf("QueueSize = %d, want 2500", cfg.QueueSize)
 	}
 }
 
