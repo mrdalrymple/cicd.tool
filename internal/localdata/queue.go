@@ -1,0 +1,234 @@
+package localdata
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	"cicd/internal/build"
+)
+
+type BuildJob struct {
+	ID         int64
+	Request    build.TriggerRequest
+	Attempts   int
+	WorkerID   string
+	LeaseToken string
+}
+
+func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, maxQueued int) (bool, error) {
+	if maxQueued < 1 {
+		return false, fmt.Errorf("maximum queued build count must be positive")
+	}
+	if request.EventID == "" {
+		id, err := queueID()
+		if err != nil {
+			return false, fmt.Errorf("generate build queue event ID: %w", err)
+		}
+		request.EventID = id
+	}
+	retry := 0
+	if request.Retry {
+		retry = 1
+	}
+	result, err := s.db.ExecContext(ctx, `INSERT INTO build_queue
+		(event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,status,created_at)
+		SELECT ?,?,?,?,?,?,?,'queued',?
+		WHERE (SELECT COUNT(*) FROM build_queue WHERE status='queued') < ?
+		ON CONFLICT(event_id) DO NOTHING`,
+		request.EventID, request.RepositoryURL, request.Ref, request.Commit, request.EventType,
+		request.Trigger, retry, time.Now().UTC().Format(time.RFC3339Nano), maxQueued)
+	if err != nil {
+		return false, fmt.Errorf("enqueue build: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check build queue insertion: %w", err)
+	}
+	if inserted == 1 {
+		return true, nil
+	}
+	var exists int
+	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM build_queue WHERE event_id=?`, request.EventID).Scan(&exists); err == nil {
+		return false, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("check duplicate build event %q: %w", request.EventID, err)
+	}
+	return false, build.ErrQueueFull
+}
+
+func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.Duration) (BuildJob, bool, error) {
+	if workerID == "" || lease <= 0 {
+		return BuildJob{}, false, fmt.Errorf("worker ID and positive lease duration are required")
+	}
+	now := time.Now().UTC()
+	nowText := now.Format(time.RFC3339Nano)
+	if _, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
+		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'queued' END,
+		finished_at=CASE WHEN cancel_requested=1 THEN ? ELSE '' END,
+		last_error=CASE WHEN cancel_requested=1 THEN 'cancelled after worker lease expired' ELSE 'worker lease expired' END,
+		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
+		WHERE status='running' AND lease_until_ms <= ?`, nowText, now.UnixMilli()); err != nil {
+		return BuildJob{}, false, fmt.Errorf("recover expired build queue leases: %w", err)
+	}
+	token, err := queueID()
+	if err != nil {
+		return BuildJob{}, false, fmt.Errorf("generate build queue lease token: %w", err)
+	}
+	leaseUntil := now.Add(lease)
+	row := s.db.QueryRowContext(ctx, `UPDATE build_queue SET status='running',worker_id=?,lease_token=?,
+		lease_until=?,lease_until_ms=?,started_at=?,finished_at='',attempts=attempts+1
+		WHERE id=(SELECT id FROM build_queue WHERE status='queued' ORDER BY id LIMIT 1)
+		AND status='queued'
+		RETURNING id,event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,attempts`,
+		workerID, token, leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), nowText)
+	var job BuildJob
+	var retry int
+	err = row.Scan(&job.ID, &job.Request.EventID, &job.Request.RepositoryURL, &job.Request.Ref,
+		&job.Request.Commit, &job.Request.EventType, &job.Request.Trigger, &retry, &job.Attempts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return BuildJob{}, false, nil
+	}
+	if err != nil {
+		return BuildJob{}, false, fmt.Errorf("claim queued build: %w", err)
+	}
+	job.Request.Retry = retry != 0
+	job.WorkerID = workerID
+	job.LeaseToken = token
+	return job, true, nil
+}
+
+func (s *Store) RenewBuildLease(ctx context.Context, job BuildJob, lease time.Duration) (bool, bool, error) {
+	if lease <= 0 {
+		return false, false, fmt.Errorf("lease duration must be positive")
+	}
+	leaseUntil := time.Now().UTC().Add(lease)
+	row := s.db.QueryRowContext(ctx, `UPDATE build_queue SET
+		lease_until=CASE WHEN cancel_requested=1 THEN lease_until ELSE ? END,
+		lease_until_ms=CASE WHEN cancel_requested=1 THEN lease_until_ms ELSE ? END
+		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?
+		RETURNING cancel_requested`,
+		leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), job.ID, job.WorkerID, job.LeaseToken)
+	var cancelRequested int
+	if err := row.Scan(&cancelRequested); errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	} else if err != nil {
+		return false, false, fmt.Errorf("renew build queue lease for job %d: %w", job.ID, err)
+	}
+	return true, cancelRequested != 0, nil
+}
+
+func (s *Store) CompleteBuildJob(ctx context.Context, job BuildJob, runErr error) error {
+	status := "succeeded"
+	message := ""
+	if runErr != nil {
+		status = "failed"
+		message = runErr.Error()
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
+		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE ? END,
+		finished_at=?,last_error=CASE WHEN cancel_requested=1 THEN 'cancelled by request' ELSE ? END,
+		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
+		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?`,
+		status, time.Now().UTC().Format(time.RFC3339Nano), message, job.ID, job.WorkerID, job.LeaseToken)
+	if err != nil {
+		return fmt.Errorf("complete build queue job %d: %w", job.ID, err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check completion of build queue job %d: %w", job.ID, err)
+	}
+	if updated != 1 {
+		return fmt.Errorf("build queue lease for job %d is no longer owned by worker %q", job.ID, job.WorkerID)
+	}
+	return nil
+}
+
+func (s *Store) ReleaseBuildJob(ctx context.Context, job BuildJob) error {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
+		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'queued' END,
+		finished_at=CASE WHEN cancel_requested=1 THEN ? ELSE '' END,
+		last_error=CASE WHEN cancel_requested=1 THEN 'cancelled by request' ELSE last_error END,
+		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
+		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?`,
+		now, job.ID, job.WorkerID, job.LeaseToken)
+	if err != nil {
+		return fmt.Errorf("release build queue job %d: %w", job.ID, err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check release of build queue job %d: %w", job.ID, err)
+	}
+	if updated != 1 {
+		return fmt.Errorf("build queue lease for job %d is no longer owned by worker %q", job.ID, job.WorkerID)
+	}
+	return nil
+}
+
+func (s *Store) BuildQueueStats(ctx context.Context) (build.QueueStats, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT status,COUNT(*) FROM build_queue GROUP BY status`)
+	if err != nil {
+		return build.QueueStats{}, fmt.Errorf("read build queue statistics: %w", err)
+	}
+	defer rows.Close()
+	var stats build.QueueStats
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			return build.QueueStats{}, fmt.Errorf("read build queue statistic: %w", err)
+		}
+		switch status {
+		case "queued":
+			stats.Queued = count
+		case "running":
+			stats.Running = count
+		case "succeeded":
+			stats.Succeeded = count
+		case "failed":
+			stats.Failed = count
+		case "cancelled":
+			stats.Cancelled = count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return build.QueueStats{}, fmt.Errorf("iterate build queue statistics: %w", err)
+	}
+	return stats, nil
+}
+
+func (s *Store) CancelBuilds(ctx context.Context) (int, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	queued, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='cancelled',
+		finished_at=?,last_error='cancelled by request' WHERE status='queued'`, now)
+	if err != nil {
+		return 0, fmt.Errorf("cancel queued builds: %w", err)
+	}
+	queuedCount, err := queued.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count cancelled queued builds: %w", err)
+	}
+	running, err := s.db.ExecContext(ctx, `UPDATE build_queue SET cancel_requested=1,
+		last_error='cancellation requested' WHERE status='running' AND cancel_requested=0`)
+	if err != nil {
+		return int(queuedCount), fmt.Errorf("request cancellation for running builds: %w", err)
+	}
+	runningCount, err := running.RowsAffected()
+	if err != nil {
+		return int(queuedCount), fmt.Errorf("count running build cancellations: %w", err)
+	}
+	return int(queuedCount + runningCount), nil
+}
+
+func queueID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}

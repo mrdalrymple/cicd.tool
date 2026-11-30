@@ -21,7 +21,7 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "cicd [--control-repo PATH] [workspace]") ||
 		!strings.Contains(output.String(), "--control-repo") ||
-		!strings.Contains(output.String(), "cicd serve <ui|webhook>") {
+		!strings.Contains(output.String(), "cicd serve <ui|webhook|poll|worker>") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())
 	}
 }
@@ -34,6 +34,8 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 	for _, expected := range []string{
 		"cicd serve ui [workspace] [listen-address]",
 		"cicd serve webhook [workspace] [listen-address]",
+		"cicd serve poll [workspace] [poll-interval]",
+		"cicd serve worker [workspace] [concurrency]",
 	} {
 		if !strings.Contains(output.String(), expected) {
 			t.Errorf("serve help output %q does not include %q", output.String(), expected)
@@ -42,7 +44,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 }
 
 func TestServeSubcommandHelp(t *testing.T) {
-	for _, command := range []string{"ui", "webhook"} {
+	for _, command := range []string{"ui", "webhook", "poll", "worker"} {
 		t.Run(command, func(t *testing.T) {
 			var output bytes.Buffer
 			if err := Run([]string{"serve", command, "--help"}, strings.NewReader(""), &output, nil); err != nil {
@@ -56,7 +58,7 @@ func TestServeSubcommandHelp(t *testing.T) {
 }
 
 func TestServersRequireServeGroup(t *testing.T) {
-	for _, command := range []string{"ui", "webhook"} {
+	for _, command := range []string{"ui", "webhook", "poll", "worker"} {
 		err := Run([]string{command}, strings.NewReader(""), &bytes.Buffer{}, nil)
 		if err == nil || !strings.Contains(err.Error(), "cicd serve "+command) {
 			t.Errorf("Run(%q) error = %v, want serve-group guidance", command, err)
@@ -68,6 +70,28 @@ func TestServeWebhookUsesWorkspaceResolution(t *testing.T) {
 	err := Run([]string{"serve", "webhook"}, strings.NewReader(""), &bytes.Buffer{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
 		t.Fatalf("Run error = %v, want required-workspace error", err)
+	}
+}
+
+func TestServePollUsesWorkspaceResolutionAndValidatesInterval(t *testing.T) {
+	err := Run([]string{"serve", "poll"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
+		t.Fatalf("Run error = %v, want required-workspace error", err)
+	}
+	err = Run([]string{"serve", "poll", "workspace", "0s"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "positive Go duration") {
+		t.Fatalf("Run error = %v, want invalid polling-interval error", err)
+	}
+}
+
+func TestServeWorkerUsesWorkspaceResolutionAndValidatesConcurrency(t *testing.T) {
+	err := Run([]string{"serve", "worker"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
+		t.Fatalf("Run error = %v, want required-workspace error", err)
+	}
+	err = Run([]string{"serve", "worker", "workspace", "0"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "positive integer") {
+		t.Fatalf("Run error = %v, want invalid worker-concurrency error", err)
 	}
 }
 

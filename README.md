@@ -38,13 +38,19 @@ The first build expects `.cicd/pipeline.yaml` in the target repository. Its form
 
 ## What it does
 
-The local CLI discovers repository branches and their head commits through Git, starts manual builds, accepts signed GitHub push webhooks, and shows run/stage results. Each stage gets its own source copy and container; only declared outputs are transferred to dependent stages. Stage outputs and selected artifacts are kept under the workspace's `artifacts` directory.
+The local CLI discovers repository branches and their head commits through Git, starts manual builds, accepts signed GitHub push webhooks or polls branch heads, and shows run/stage results. Each stage gets its own source copy and container; only declared outputs are transferred to dependent stages. Stage outputs and selected artifacts are kept under the workspace's `artifacts` directory.
 
-To receive webhooks for target and control repos, run `.\dev.bat serve webhook` for the development workspace or `.\.dev\bin\cicd.exe serve webhook C:\cicd-data` for another workspace. Set `CICD_WEBHOOK_SECRET`, and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. Control-repo pushes sync its local checkout and refresh configured targets; other repository push events trigger builds. The default listener is loopback-only. Run `cicd serve --help` to see the available server commands.
+Build execution runs in a separate worker process. Start `.\dev.bat serve worker` for the development workspace or `cicd serve worker C:\cicd-data` for another workspace. Keep it running alongside the producer processes; it claims queued jobs from the workspace SQLite database and runs their pipelines. The default is two concurrent builds; configure `build_concurrency` or pass a concurrency argument to `serve worker`.
+
+To receive webhooks for target and control repos, run `.\dev.bat serve webhook` for the development workspace or `cicd serve webhook C:\cicd-data` for another workspace. Set `CICD_WEBHOOK_SECRET`, and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. Control-repo pushes sync its local checkout and refresh configured targets; target pushes are added to the database queue. The default listener is loopback-only.
+
+If configuring webhooks is inconvenient, run `.\dev.bat serve poll` or `cicd serve poll C:\cicd-data`. Polling checks all registered branch heads every five minutes by default and queues builds only for changed heads; pass a Go duration such as `1m` as the final argument to change the interval. Repository fetches are bounded to four concurrent workers. The database queue allows up to 20 waiting builds by default (`queue_size`); producers apply backpressure when it is full. Newly registered repositories are recorded as a baseline instead of building their existing history. Run `cicd serve --help` to see all server commands.
+
+The worker and producers must use the same local workspace database. A worker crash leaves its claimed job leased; another worker retries it after the lease expires, so a partially executed pipeline may run again. Keep pipeline side effects safe to repeat. Pipeline failures are recorded as failed jobs and are not automatically retried.
 
 On first startup, choose a local control-repo location. If it is not already a Git checkout, the CLI asks for its remote URL and clones it there. Set `CICD_CONTROL_REPO` to choose the location non-interactively; a remote is still required if that location is not a checkout.
 
-The local UI/API and build queue run on the loopback address by default. Set `CICD_AUTH_TOKEN` to require a bearer token for API access. Docker stages remain Linux-oriented unless a compatible platform/backend is configured. Kubernetes, Windows physical-worker dispatch, hosted database/storage integrations, and remote secret stores remain optional deployment integrations.
+The local UI/API binds to loopback by default; the build queue is stored in the workspace SQLite database. Set `CICD_AUTH_TOKEN` to require a bearer token for API access. Docker stages remain Linux-oriented unless a compatible platform/backend is configured. Kubernetes, Windows physical-worker dispatch, hosted database/storage integrations, and remote secret stores remain optional deployment integrations.
 
 ## More detail
 

@@ -20,9 +20,9 @@ import (
 type Git struct {
 	Root       string
 	Executable string
-
-	mu sync.Mutex
 }
+
+var mirrorLocks sync.Map
 
 var _ build.RepositoryGit = (*Git)(nil)
 
@@ -32,8 +32,8 @@ func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Reposito
 		return build.Repository{}, err
 	}
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	unlock := lockMirror(mirror)
+	defer unlock()
 
 	if err := os.MkdirAll(g.Root, 0o700); err != nil {
 		return build.Repository{}, fmt.Errorf("create Git cache directory: %w", err)
@@ -90,8 +90,8 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 	if err != nil {
 		return err
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	unlock := lockMirror(mirror)
+	defer unlock()
 
 	if _, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err == nil {
 		return nil
@@ -110,6 +110,8 @@ func (g *Git) Checkout(ctx context.Context, repositoryURL, commit, destination s
 	if err != nil {
 		return err
 	}
+	unlock := lockMirror(mirror)
+	defer unlock()
 	if output, err := g.command(ctx, "clone", "--no-checkout", "--quiet", mirror, destination); err != nil {
 		return fmt.Errorf("clone local repository: %w: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -117,6 +119,13 @@ func (g *Git) Checkout(ctx context.Context, repositoryURL, commit, destination s
 		return fmt.Errorf("checkout commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+func lockMirror(path string) func() {
+	value, _ := mirrorLocks.LoadOrStore(path, &sync.Mutex{})
+	mutex := value.(*sync.Mutex)
+	mutex.Lock()
+	return mutex.Unlock
 }
 
 func (g *Git) mirrorPath(repositoryURL string) (string, error) {

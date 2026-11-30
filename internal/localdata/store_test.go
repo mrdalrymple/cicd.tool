@@ -55,3 +55,31 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 		t.Fatalf("duplicate delivery claim=%v err=%v", second, err)
 	}
 }
+
+func TestStorePersistsPollingSnapshotsIndependently(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const repositoryURL = "https://github.com/acme/tool.git"
+
+	if heads, exists, err := store.PollingHeads(ctx, repositoryURL); err != nil || exists || heads != nil {
+		t.Fatalf("initial polling snapshot = %#v, exists=%v, err=%v; want missing", heads, exists, err)
+	}
+	if err := store.SavePollingHeads(ctx, repositoryURL, map[string]string{"main": "first", "feature": "side"}); err != nil {
+		t.Fatal(err)
+	}
+	heads, exists, err := store.PollingHeads(ctx, repositoryURL)
+	if err != nil || !exists || heads["main"] != "first" || heads["feature"] != "side" {
+		t.Fatalf("saved polling snapshot = %#v, exists=%v, err=%v", heads, exists, err)
+	}
+	if err := store.SavePollingHeads(ctx, repositoryURL, map[string]string{"main": "second"}); err != nil {
+		t.Fatal(err)
+	}
+	heads, exists, err = store.PollingHeads(ctx, repositoryURL)
+	if err != nil || !exists || len(heads) != 1 || heads["main"] != "second" {
+		t.Fatalf("replaced polling snapshot = %#v, exists=%v, err=%v; want only updated main head", heads, exists, err)
+	}
+}

@@ -1,0 +1,147 @@
+package buildworker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"cicd/internal/build"
+	"cicd/internal/localdata"
+)
+
+var ErrLeaseLost = errors.New("build queue lease was lost")
+
+const (
+	DefaultLeaseDuration = 2 * time.Minute
+	DefaultPollInterval  = time.Second
+)
+
+type Queue interface {
+	ClaimBuildJob(context.Context, string, time.Duration) (localdata.BuildJob, bool, error)
+	RenewBuildLease(context.Context, localdata.BuildJob, time.Duration) (bool, bool, error)
+	CompleteBuildJob(context.Context, localdata.BuildJob, error) error
+	ReleaseBuildJob(context.Context, localdata.BuildJob) error
+}
+
+type Executor interface {
+	TriggerRequest(context.Context, build.TriggerRequest) (build.Run, error)
+}
+
+type Worker struct {
+	ID             string
+	Queue          Queue
+	Executor       Executor
+	LeaseDuration  time.Duration
+	PollInterval   time.Duration
+	OnBuildFailure func(localdata.BuildJob, error)
+}
+
+func (w Worker) Run(ctx context.Context) error {
+	if w.ID == "" || w.Queue == nil || w.Executor == nil {
+		return fmt.Errorf("build worker dependencies are not configured")
+	}
+	leaseDuration := w.LeaseDuration
+	if leaseDuration <= 0 {
+		leaseDuration = DefaultLeaseDuration
+	}
+	pollInterval := w.PollInterval
+	if pollInterval <= 0 {
+		pollInterval = DefaultPollInterval
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		job, claimed, err := w.Queue.ClaimBuildJob(ctx, w.ID, leaseDuration)
+		if err != nil {
+			return fmt.Errorf("claim build queue job: %w", err)
+		}
+		if !claimed {
+			timer := time.NewTimer(pollInterval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+			continue
+		}
+		if err := w.execute(ctx, job, leaseDuration); err != nil {
+			return err
+		}
+	}
+}
+
+func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDuration time.Duration) error {
+	buildContext, cancelBuild := context.WithCancel(ctx)
+	stopHeartbeat := make(chan struct{})
+	heartbeatDone := make(chan struct{})
+	heartbeatErrors := make(chan error, 1)
+	go func() {
+		defer close(heartbeatDone)
+		interval := leaseDuration / 3
+		if interval < time.Second {
+			interval = time.Second
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-buildContext.Done():
+				return
+			case <-ticker.C:
+				renewContext, cancel := context.WithTimeout(context.Background(), interval)
+				owned, cancelRequested, err := w.Queue.RenewBuildLease(renewContext, job, leaseDuration)
+				cancel()
+				if err != nil {
+					heartbeatErrors <- fmt.Errorf("renew lease for build queue job %d: %w", job.ID, err)
+					cancelBuild()
+					return
+				}
+				if !owned {
+					heartbeatErrors <- ErrLeaseLost
+					cancelBuild()
+					return
+				}
+				if cancelRequested {
+					cancelBuild()
+					return
+				}
+			}
+		}
+	}()
+
+	_, buildErr := w.Executor.TriggerRequest(buildContext, job.Request)
+	close(stopHeartbeat)
+	<-heartbeatDone
+	cancelBuild()
+
+	select {
+	case heartbeatErr := <-heartbeatErrors:
+		if errors.Is(heartbeatErr, ErrLeaseLost) {
+			return nil
+		}
+		return heartbeatErr
+	default:
+	}
+	if ctx.Err() != nil {
+		releaseContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := w.Queue.ReleaseBuildJob(releaseContext, job); err != nil {
+			return errors.Join(ctx.Err(), err)
+		}
+		return ctx.Err()
+	}
+	completeContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := w.Queue.CompleteBuildJob(completeContext, job, buildErr); err != nil {
+		return err
+	}
+	if buildErr != nil && w.OnBuildFailure != nil {
+		w.OnBuildFailure(job, buildErr)
+	}
+	return nil
+}

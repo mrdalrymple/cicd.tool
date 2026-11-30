@@ -15,6 +15,8 @@ import (
 	"cicd/internal/pipeline"
 )
 
+var ErrQueueFull = errors.New("build queue is full")
+
 type Repository struct {
 	ID        string
 	URL       string
@@ -36,6 +38,14 @@ type TriggerRequest struct {
 	EventType     string
 	Trigger       string
 	Retry         bool
+}
+
+type QueueStats struct {
+	Queued    int `json:"queued"`
+	Running   int `json:"running"`
+	Succeeded int `json:"succeeded"`
+	Failed    int `json:"failed"`
+	Cancelled int `json:"cancelled"`
 }
 
 type Run struct {

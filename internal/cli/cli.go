@@ -10,18 +10,23 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cicd/internal/artifact"
 	"cicd/internal/build"
+	"cicd/internal/buildworker"
 	"cicd/internal/config"
 	"cicd/internal/controlrepo"
 	"cicd/internal/execution"
 	"cicd/internal/github"
 	"cicd/internal/localdata"
 	"cicd/internal/pipeline"
+	"cicd/internal/polling"
 	"cicd/internal/source"
 	"cicd/internal/web"
 )
@@ -41,7 +46,7 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runRuns(args[1:], out, lookup)
 	case "serve":
 		return runServe(args[1:], in, out, lookup)
-	case "webhook", "ui":
+	case "webhook", "ui", "poll", "worker":
 		return fmt.Errorf("use 'cicd serve %s' to start this server", args[0])
 	case "help", "-h", "--help":
 		printUsage(out)
@@ -388,27 +393,17 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 2 {
 		addr = args[1]
 	}
-	service := &build.Service{
-		Workspace: workspace,
-		Store:     store,
-		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
-		Docker:    execution.DockerCLI{},
-		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
-	}
 	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace); err != nil {
 		return err
 	}
-	scheduler := build.NewScheduler(func(ctx context.Context, request build.TriggerRequest) (build.Run, error) {
-		return service.TriggerRequest(ctx, request)
-	}, 2, 20)
-	defer scheduler.Close()
 	secret := env(lookup, "CICD_WEBHOOK_SECRET")
 	if secret == "" {
 		return fmt.Errorf("CICD_WEBHOOK_SECRET must be set to start the GitHub webhook listener")
 	}
 	handler := github.WebhookHandler{
 		Secret:      secret,
-		Trigger:     scheduler,
+		Queue:       store,
+		QueueLimit:  queueLimit(cfg),
 		Store:       store,
 		ControlRepo: controlRepository,
 		OnControlRepoSync: func(ctx context.Context) error {
@@ -431,12 +426,154 @@ func runServe(args []string, in io.Reader, out io.Writer, lookup config.LookupEn
 		return runServeUI(args[1:], in, out, lookup)
 	case "webhook":
 		return runWebhook(args[1:], out, lookup)
+	case "poll":
+		return runPoll(args[1:], out, lookup)
+	case "worker":
+		return runServeWorker(args[1:], out, lookup)
 	case "help":
 		printServeUsage(out)
 		return nil
 	default:
-		return fmt.Errorf("unknown serve command %q; usage: cicd serve <ui|webhook>", args[0])
+		return fmt.Errorf("unknown serve command %q; usage: cicd serve <ui|webhook|poll|worker>", args[0])
 	}
+}
+
+func runPoll(args []string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) == 1 && isHelpArg(args[0]) {
+		fmt.Fprintln(out, "Usage: cicd serve poll [workspace] [poll-interval]")
+		return nil
+	}
+	if len(args) > 2 {
+		return fmt.Errorf("usage: cicd serve poll [workspace] [poll-interval]")
+	}
+	workspaceArg := ""
+	if len(args) > 0 {
+		workspaceArg = args[0]
+	}
+	interval := 5 * time.Minute
+	if len(args) == 2 {
+		var err error
+		interval, err = time.ParseDuration(args[1])
+		if err != nil || interval <= 0 {
+			return fmt.Errorf("poll interval must be a positive Go duration (for example, 5m)")
+		}
+	}
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(workspacePath, "", lookup)
+	if err != nil {
+		return err
+	}
+	if cfg.ControlRepo == "" {
+		return fmt.Errorf("control repo is not configured; run 'cicd %s' or set CICD_CONTROL_REPO", workspacePath)
+	}
+	controlRepository, err := controlrepo.Open(cfg.ControlRepo)
+	if err != nil {
+		return err
+	}
+	store, workspace, err := openStore(workspacePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	poller := polling.Poller{
+		ControlRepo: controlRepository,
+		Store:       store,
+		Git:         &source.Git{Root: filepath.Join(workspace, "repositories")},
+		Queue:       store,
+		QueueLimit:  queueLimit(cfg),
+		Concurrency: polling.DefaultConcurrency,
+	}
+	fmt.Fprintf(out, "Git polling service: checking all branches every %s (up to %d repositories concurrently).\n",
+		interval, polling.DefaultConcurrency)
+	for {
+		stats, err := poller.Poll(context.Background())
+		fmt.Fprintf(out, "Polling complete: checked %d repositories; queued %d builds.\n",
+			stats.Repositories, stats.BuildsQueued)
+		if err != nil {
+			fmt.Fprintf(out, "Polling errors: %v\n", err)
+		}
+		time.Sleep(interval)
+	}
+}
+
+func runServeWorker(args []string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) == 1 && isHelpArg(args[0]) {
+		fmt.Fprintln(out, "Usage: cicd serve worker [workspace] [concurrency]")
+		return nil
+	}
+	if len(args) > 2 {
+		return fmt.Errorf("usage: cicd serve worker [workspace] [concurrency]")
+	}
+	workspaceArg := ""
+	if len(args) > 0 {
+		workspaceArg = args[0]
+	}
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(workspacePath, "", lookup)
+	if err != nil {
+		return err
+	}
+	concurrency := cfg.BuildConcurrency
+	if concurrency < 1 {
+		concurrency = 2
+	}
+	if len(args) == 2 {
+		concurrency, err = strconv.Atoi(args[1])
+		if err != nil || concurrency < 1 {
+			return fmt.Errorf("worker concurrency must be a positive integer")
+		}
+	}
+	store, workspace, err := openStore(workspacePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	service := &build.Service{
+		Workspace: workspace,
+		Store:     store,
+		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
+		Docker:    execution.DockerCLI{},
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("read worker hostname: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	fmt.Fprintf(out, "Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
+	var workers sync.WaitGroup
+	for index := 0; index < concurrency; index++ {
+		workers.Add(1)
+		go func(index int) {
+			defer workers.Done()
+			workerID := fmt.Sprintf("%s-%d-%d", hostname, os.Getpid(), index+1)
+			runner := buildworker.Worker{
+				ID:       workerID,
+				Queue:    store,
+				Executor: service,
+				OnBuildFailure: func(job localdata.BuildJob, err error) {
+					fmt.Fprintf(out, "Build queue job %d failed: %v\n", job.ID, err)
+				},
+			}
+			for ctx.Err() == nil {
+				if err := runner.Run(ctx); err != nil && ctx.Err() == nil {
+					fmt.Fprintf(out, "Build worker %s: %v\n", workerID, err)
+					time.Sleep(time.Second)
+				}
+			}
+		}(index)
+	}
+	<-ctx.Done()
+	workers.Wait()
+	fmt.Fprintln(out, "Build worker stopped.")
+	return nil
 }
 
 func runServeUI(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -488,25 +625,14 @@ func runServeUI(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 	if len(args) == 2 {
 		addr = args[1]
 	}
-	service := &build.Service{
-		Workspace: workspace,
-		Store:     store,
-		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
-		Docker:    execution.DockerCLI{},
-		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
-	}
 	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace); err != nil {
 		return err
 	}
-	scheduler := build.NewScheduler(func(ctx context.Context, request build.TriggerRequest) (build.Run, error) {
-		return service.TriggerRequest(ctx, request)
-	}, 2, 20)
-	defer scheduler.Close()
 	authToken := ""
 	if cfg.AuthTokenRef == "env:CICD_AUTH_TOKEN" {
 		authToken = env(lookup, "CICD_AUTH_TOKEN")
 	}
-	handler := web.Handler{Store: store, Trigger: service, Queue: scheduler, AuthToken: authToken}
+	handler := web.Handler{Store: store, Queue: store, QueueLimit: queueLimit(cfg), AuthToken: authToken}
 	fmt.Fprintf(out, "CI/CD local web UI: http://%s/\nPress Ctrl+C to exit.\n", addr)
 	return http.ListenAndServe(addr, handler)
 }
@@ -654,6 +780,13 @@ func ensureControlRepo(path string, in *bufio.Reader, out io.Writer) error {
 	return nil
 }
 
+func queueLimit(cfg config.Config) int {
+	if cfg.QueueSize > 0 {
+		return cfg.QueueSize
+	}
+	return 20
+}
+
 func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
   cicd [--control-repo PATH] [workspace]
@@ -661,7 +794,7 @@ func printUsage(out io.Writer) {
   cicd repo <add|refresh|list> [workspace] [github-url]
   cicd run [workspace] <github-url> <commit>
   cicd runs [workspace] [run-id]
-  cicd serve <ui|webhook> [workspace] [listen-address]
+  cicd serve <ui|webhook|poll|worker> [workspace] [listen-address|poll-interval|concurrency]
 
 Commands:
   [workspace]  Use this workspace or CICD_WORKSPACE; run first-time setup when needed
@@ -674,13 +807,17 @@ Commands:
 
 func printServeUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  cicd serve <ui|webhook> [workspace] [listen-address]
+  cicd serve <ui|webhook|poll|worker> [workspace] [listen-address|poll-interval|concurrency]
   cicd serve ui [workspace] [listen-address]
   cicd serve webhook [workspace] [listen-address]
+  cicd serve poll [workspace] [poll-interval]
+  cicd serve worker [workspace] [concurrency]
 
 Servers:
   ui       Start the local loopback web UI and JSON API
-  webhook  Listen for signed GitHub push events at /github/webhook`)
+  webhook  Listen for signed GitHub push events at /github/webhook
+  poll     Poll registered repositories for updated branch heads
+  worker   Execute queued builds from the workspace database`)
 }
 
 func isHelpArg(arg string) bool {

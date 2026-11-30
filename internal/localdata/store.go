@@ -20,6 +20,12 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open SQLite database %q: %w", databasePath, err)
 	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if _, err := db.ExecContext(ctx, `PRAGMA busy_timeout=5000`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("configure SQLite busy timeout: %w", err)
+	}
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("connect to SQLite database %q: %w", databasePath, err)
@@ -42,7 +48,27 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`CREATE TABLE IF NOT EXISTS webhook_deliveries (
 			id TEXT PRIMARY KEY, received_at TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS polling_repositories (
+			url TEXT PRIMARY KEY, observed_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS polling_repository_heads (
+			repository_url TEXT NOT NULL, branch_name TEXT NOT NULL, head_sha TEXT NOT NULL,
+			PRIMARY KEY (repository_url, branch_name)
+		)`,
+		`CREATE TABLE IF NOT EXISTS build_queue (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+			repository_url TEXT NOT NULL, ref TEXT NOT NULL, commit_sha TEXT NOT NULL,
+			event_type TEXT NOT NULL, trigger_source TEXT NOT NULL, retry INTEGER NOT NULL,
+			status TEXT NOT NULL, created_at TEXT NOT NULL, started_at TEXT NOT NULL DEFAULT '',
+			finished_at TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+			worker_id TEXT NOT NULL DEFAULT '', lease_token TEXT NOT NULL DEFAULT '',
+			lease_until TEXT NOT NULL DEFAULT '', lease_until_ms INTEGER NOT NULL DEFAULT 0,
+			cancel_requested INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT ''
+		)`,
 		`CREATE INDEX IF NOT EXISTS runs_repository_started ON runs(repository_id, started_at)`,
+		`CREATE INDEX IF NOT EXISTS build_queue_status_id ON build_queue(status,id)`,
+		`CREATE INDEX IF NOT EXISTS build_queue_running_lease ON build_queue(status,lease_until_ms)`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			db.Close()
@@ -232,6 +258,68 @@ func (s *Store) ClaimDelivery(ctx context.Context, id string) (bool, error) {
 	return count == 1, nil
 }
 
+func (s *Store) ReleaseDelivery(ctx context.Context, id string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM webhook_deliveries WHERE id=?`, id); err != nil {
+		return fmt.Errorf("release webhook delivery: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) PollingHeads(ctx context.Context, repositoryURL string) (map[string]string, bool, error) {
+	var exists int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM polling_repositories WHERE url=?`, repositoryURL).Scan(&exists)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, false, fmt.Errorf("read polling snapshot for %q: %w", repositoryURL, err)
+	}
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT branch_name,head_sha FROM polling_repository_heads WHERE repository_url=?`,
+		repositoryURL)
+	if err != nil {
+		return nil, false, fmt.Errorf("read polling heads for %q: %w", repositoryURL, err)
+	}
+	defer rows.Close()
+	heads := make(map[string]string)
+	for rows.Next() {
+		var branch, head string
+		if err := rows.Scan(&branch, &head); err != nil {
+			return nil, false, fmt.Errorf("read polling head for %q: %w", repositoryURL, err)
+		}
+		heads[branch] = head
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterate polling heads for %q: %w", repositoryURL, err)
+	}
+	return heads, true, nil
+}
+
+func (s *Store) SavePollingHeads(ctx context.Context, repositoryURL string, heads map[string]string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin polling snapshot for %q: %w", repositoryURL, err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO polling_repositories (url,observed_at) VALUES (?,?)
+		ON CONFLICT(url) DO UPDATE SET observed_at=excluded.observed_at`,
+		repositoryURL, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		return fmt.Errorf("save polling snapshot for %q: %w", repositoryURL, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM polling_repository_heads WHERE repository_url=?`, repositoryURL); err != nil {
+		return fmt.Errorf("replace polling heads for %q: %w", repositoryURL, err)
+	}
+	for branch, head := range heads {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO polling_repository_heads (repository_url,branch_name,head_sha)
+			VALUES (?,?,?)`, repositoryURL, branch, head); err != nil {
+			return fmt.Errorf("save polling head %q for %q: %w", branch, repositoryURL, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit polling snapshot for %q: %w", repositoryURL, err)
+	}
+	return nil
+}
+
 func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE finished_at != '' AND started_at < ?`,
 		cutoff.UTC().Format(time.RFC3339Nano))
@@ -264,6 +352,10 @@ func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) 
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM webhook_deliveries WHERE received_at < ?`,
 		cutoff.UTC().Format(time.RFC3339Nano)); err != nil {
 		return 0, fmt.Errorf("prune webhook deliveries: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM build_queue WHERE status IN ('succeeded','failed','cancelled') AND finished_at < ?`,
+		cutoff.UTC().Format(time.RFC3339Nano)); err != nil {
+		return 0, fmt.Errorf("prune completed build queue jobs: %w", err)
 	}
 	return len(ids), nil
 }

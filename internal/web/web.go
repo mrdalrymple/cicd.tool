@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -16,19 +17,17 @@ type Store interface {
 	Stages(context.Context, string) ([]build.StageRun, error)
 }
 
-type Trigger interface {
-	TriggerRequest(context.Context, build.TriggerRequest) (build.Run, error)
-}
-
 type Queue interface {
-	Enqueue(context.Context, build.TriggerRequest) error
+	EnqueueBuild(context.Context, build.TriggerRequest, int) (bool, error)
+	BuildQueueStats(context.Context) (build.QueueStats, error)
+	CancelBuilds(context.Context) (int, error)
 }
 
 type Handler struct {
-	Store     Store
-	Trigger   Trigger
-	Queue     Queue
-	AuthToken string
+	Store      Store
+	Queue      Queue
+	QueueLimit int
+	AuthToken  string
 }
 
 func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -45,9 +44,9 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	case request.URL.Path == "/healthz" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 	case request.URL.Path == "/api/status" && request.Method == http.MethodGet:
-		h.status(writer)
+		h.status(writer, request)
 	case request.URL.Path == "/api/scheduler/cancel" && request.Method == http.MethodPost:
-		h.cancel(writer)
+		h.cancel(writer, request)
 	case request.URL.Path == "/" && request.Method == http.MethodGet:
 		h.serveIndex(writer)
 	case request.URL.Path == "/api/repositories" && request.Method == http.MethodGet:
@@ -120,29 +119,30 @@ func (h Handler) authorized(request *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(token), []byte(h.AuthToken)) == 1
 }
 
-func (h Handler) status(writer http.ResponseWriter) {
+func (h Handler) status(writer http.ResponseWriter, request *http.Request) {
 	status := map[string]any{"status": "ok"}
-	if scheduler, ok := h.Queue.(interface {
-		Stats() (running, queued, completed, failed int)
-		CancelledCount() int
-	}); ok {
-		running, queued, completed, failed := scheduler.Stats()
-		status["scheduler"] = map[string]int{
-			"running": running, "queued": queued, "completed": completed,
-			"failed": failed, "cancelled": scheduler.CancelledCount(),
+	if h.Queue != nil {
+		stats, err := h.Queue.BuildQueueStats(request.Context())
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
 		}
+		status["build_queue"] = stats
 	}
 	writeJSON(writer, http.StatusOK, status)
 }
 
-func (h Handler) cancel(writer http.ResponseWriter) {
-	canceller, ok := h.Queue.(interface{ CancelAll() })
-	if !ok {
-		http.Error(writer, "scheduler cancellation is not configured", http.StatusNotImplemented)
+func (h Handler) cancel(writer http.ResponseWriter, request *http.Request) {
+	if h.Queue == nil {
+		http.Error(writer, "build queue is not configured", http.StatusNotImplemented)
 		return
 	}
-	canceller.CancelAll()
-	writeJSON(writer, http.StatusAccepted, map[string]string{"status": "cancellation_requested"})
+	count, err := h.Queue.CancelBuilds(request.Context())
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(writer, http.StatusAccepted, map[string]any{"status": "cancellation_requested", "jobs": count})
 }
 
 func (h Handler) repositories(writer http.ResponseWriter, request *http.Request) {
@@ -190,7 +190,7 @@ func (h Handler) runDetail(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
-	if h.Trigger == nil && h.Queue == nil {
+	if h.Queue == nil {
 		http.Error(writer, "build trigger is not configured", http.StatusInternalServerError)
 		return
 	}
@@ -213,20 +213,15 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 		Commit:        input.Commit,
 		Trigger:       "web",
 	}
-	if h.Queue != nil {
-		if err := h.Queue.Enqueue(request.Context(), triggerRequest); err != nil {
-			http.Error(writer, err.Error(), http.StatusServiceUnavailable)
-			return
+	if _, err := h.Queue.EnqueueBuild(request.Context(), triggerRequest, h.QueueLimit); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, build.ErrQueueFull) {
+			status = http.StatusServiceUnavailable
 		}
-		writer.WriteHeader(http.StatusAccepted)
+		http.Error(writer, err.Error(), status)
 		return
 	}
-	run, err := h.Trigger.TriggerRequest(request.Context(), triggerRequest)
-	if err != nil {
-		http.Error(writer, "trigger build failed", http.StatusInternalServerError)
-		return
-	}
-	writeJSON(writer, http.StatusAccepted, run)
+	writer.WriteHeader(http.StatusAccepted)
 }
 
 func writeJSON(writer http.ResponseWriter, status int, value any) {

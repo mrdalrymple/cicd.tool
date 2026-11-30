@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +15,8 @@ import (
 	"cicd/internal/build"
 )
 
-type Trigger interface {
-	TriggerRequest(ctx context.Context, request build.TriggerRequest) (build.Run, error)
+type Queue interface {
+	EnqueueBuild(context.Context, build.TriggerRequest, int) (bool, error)
 }
 
 type DeliveryStore interface {
@@ -29,7 +30,8 @@ type ControlRepository interface {
 
 type WebhookHandler struct {
 	Secret            string
-	Trigger           Trigger
+	Queue             Queue
+	QueueLimit        int
 	Store             DeliveryStore
 	ControlRepo       ControlRepository
 	OnControlRepoSync func(context.Context) error
@@ -40,7 +42,7 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if h.Store == nil || (h.Trigger == nil && h.ControlRepo == nil) {
+	if h.Store == nil || (h.Queue == nil && h.ControlRepo == nil) {
 		http.Error(writer, "webhook handler is not configured", http.StatusInternalServerError)
 		return
 	}
@@ -113,33 +115,24 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 	}
-	if h.Trigger == nil {
+	if h.Queue == nil {
 		http.Error(writer, "target repository trigger is not configured", http.StatusInternalServerError)
 		return
 	}
-	claimed, err := h.Store.ClaimDelivery(request.Context(), deliveryID)
-	if err != nil {
-		http.Error(writer, "record webhook delivery", http.StatusInternalServerError)
-		return
-	}
-	if !claimed {
-		writer.WriteHeader(http.StatusAccepted)
-		return
-	}
-	run, err := h.Trigger.TriggerRequest(request.Context(), build.TriggerRequest{
+	_, err = h.Queue.EnqueueBuild(request.Context(), build.TriggerRequest{
 		RepositoryURL: payload.Repo.CloneURL,
 		Ref:           payload.Ref,
 		Commit:        payload.After,
 		EventID:       deliveryID,
 		EventType:     "push",
 		Trigger:       "webhook",
-	})
+	}, h.QueueLimit)
 	if err != nil {
-		message := "trigger build failed"
-		if run.ID != "" {
-			message = fmt.Sprintf("run %s failed; inspect run details locally", run.ID)
+		if errors.Is(err, build.ErrQueueFull) {
+			http.Error(writer, err.Error(), http.StatusServiceUnavailable)
+		} else {
+			http.Error(writer, fmt.Sprintf("enqueue webhook build: %v", err), http.StatusInternalServerError)
 		}
-		http.Error(writer, message, http.StatusInternalServerError)
 		return
 	}
 	writer.WriteHeader(http.StatusAccepted)

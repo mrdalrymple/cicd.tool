@@ -14,12 +14,12 @@ import (
 	"cicd/internal/build"
 )
 
-func TestWebhookValidatesSignatureDeduplicatesAndUsesSharedTrigger(t *testing.T) {
+func TestWebhookValidatesSignatureDeduplicatesAndQueuesBuild(t *testing.T) {
 	commit := strings.Repeat("a", 40)
 	body := `{"ref":"refs/heads/main","after":"` + commit + `","repository":{"clone_url":"https://github.com/acme/tool.git"}}`
-	trigger := &recordingTrigger{}
+	queue := &recordingQueue{}
 	store := &deliveryStore{seen: make(map[string]bool)}
-	handler := WebhookHandler{Secret: "secret", Trigger: trigger, Store: store}
+	handler := WebhookHandler{Secret: "secret", Queue: queue, QueueLimit: 20, Store: store}
 
 	for i := 0; i < 2; i++ {
 		request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body))
@@ -32,24 +32,25 @@ func TestWebhookValidatesSignatureDeduplicatesAndUsesSharedTrigger(t *testing.T)
 			t.Fatalf("webhook status = %d, want 202: %s", response.Code, response.Body.String())
 		}
 	}
-	if trigger.calls != 1 || trigger.request.RepositoryURL != "https://github.com/acme/tool.git" ||
-		trigger.request.Ref != "refs/heads/main" || trigger.request.Commit != commit ||
-		trigger.request.EventID != "delivery-1" || trigger.request.EventType != "push" ||
-		trigger.request.Trigger != "webhook" {
-		t.Fatalf("trigger calls = %#v, want one webhook trigger", trigger)
+	if len(queue.requests) != 1 || queue.requests[0].RepositoryURL != "https://github.com/acme/tool.git" ||
+		queue.requests[0].Ref != "refs/heads/main" || queue.requests[0].Commit != commit ||
+		queue.requests[0].EventID != "delivery-1" || queue.requests[0].EventType != "push" ||
+		queue.requests[0].Trigger != "webhook" {
+		t.Fatalf("queued requests = %#v, want one webhook build", queue.requests)
 	}
 }
 
 func TestControlRepoWebhookSyncsWithoutTriggeringBuild(t *testing.T) {
 	commit := strings.Repeat("b", 40)
 	body := `{"ref":"refs/heads/main","after":"` + commit + `","repository":{"clone_url":"https://github.com/acme/control.git"}}`
-	trigger := &recordingTrigger{}
+	queue := &recordingQueue{}
 	store := &deliveryStore{seen: make(map[string]bool)}
 	controlRepo := &recordingControlRepo{}
 	refreshed := 0
 	handler := WebhookHandler{
 		Secret:            "secret",
-		Trigger:           trigger,
+		Queue:             queue,
+		QueueLimit:        20,
 		Store:             store,
 		ControlRepo:       controlRepo,
 		OnControlRepoSync: func(context.Context) error { refreshed++; return nil },
@@ -62,9 +63,9 @@ func TestControlRepoWebhookSyncsWithoutTriggeringBuild(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
-	if response.Code != http.StatusAccepted || controlRepo.syncs != 1 || refreshed != 1 || trigger.calls != 0 {
-		t.Fatalf("status=%d syncs=%d refreshes=%d trigger calls=%d, want accepted control sync and no build",
-			response.Code, controlRepo.syncs, refreshed, trigger.calls)
+	if response.Code != http.StatusAccepted || controlRepo.syncs != 1 || refreshed != 1 || len(queue.requests) != 0 {
+		t.Fatalf("status=%d syncs=%d refreshes=%d queued builds=%d, want accepted control sync and no build",
+			response.Code, controlRepo.syncs, refreshed, len(queue.requests))
 	}
 }
 
@@ -91,8 +92,8 @@ func TestFailedControlRepoSyncDoesNotClaimDelivery(t *testing.T) {
 }
 
 func TestWebhookRejectsInvalidSignature(t *testing.T) {
-	trigger := &recordingTrigger{}
-	handler := WebhookHandler{Secret: "secret", Trigger: trigger, Store: &deliveryStore{seen: map[string]bool{}}}
+	queue := &recordingQueue{}
+	handler := WebhookHandler{Secret: "secret", Queue: queue, QueueLimit: 20, Store: &deliveryStore{seen: map[string]bool{}}}
 	request := httptest.NewRequest(http.MethodPost, "/github/webhook",
 		strings.NewReader(`{"after":"abc","repository":{"clone_url":"https://github.com/acme/tool.git"}}`))
 	request.Header.Set("X-GitHub-Event", "push")
@@ -100,25 +101,43 @@ func TestWebhookRejectsInvalidSignature(t *testing.T) {
 	request.Header.Set("X-Hub-Signature-256", "sha256=deadbeef")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusUnauthorized || trigger.calls != 0 {
-		t.Fatalf("response=%d trigger calls=%d, want unauthorized and no trigger", response.Code, trigger.calls)
+	if response.Code != http.StatusUnauthorized || len(queue.requests) != 0 {
+		t.Fatalf("response=%d queued builds=%d, want unauthorized and no build", response.Code, len(queue.requests))
 	}
 }
 
 func TestWebhookRejectsPushWithoutFullCommitAndRef(t *testing.T) {
 	body := `{"after":"abc","repository":{"clone_url":"https://github.com/acme/tool.git"}}`
-	trigger := &recordingTrigger{}
+	queue := &recordingQueue{}
 	store := &deliveryStore{seen: map[string]bool{}}
-	handler := WebhookHandler{Secret: "secret", Trigger: trigger, Store: store}
+	handler := WebhookHandler{Secret: "secret", Queue: queue, QueueLimit: 20, Store: store}
 	request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body))
 	request.Header.Set("X-GitHub-Event", "push")
 	request.Header.Set("X-GitHub-Delivery", "delivery-invalid")
 	request.Header.Set("X-Hub-Signature-256", sign("secret", []byte(body)))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest || trigger.calls != 0 || store.seen["delivery-invalid"] {
-		t.Fatalf("response=%d trigger calls=%d delivery claimed=%v, want invalid request rejected before dispatch",
-			response.Code, trigger.calls, store.seen["delivery-invalid"])
+	if response.Code != http.StatusBadRequest || len(queue.requests) != 0 || store.seen["delivery-invalid"] {
+		t.Fatalf("response=%d queued builds=%d delivery claimed=%v, want invalid request rejected before enqueue",
+			response.Code, len(queue.requests), store.seen["delivery-invalid"])
+	}
+}
+
+func TestWebhookReturnsServiceUnavailableWhenDatabaseQueueIsFull(t *testing.T) {
+	body := `{"ref":"refs/heads/main","after":"` + strings.Repeat("a", 40) +
+		`","repository":{"clone_url":"https://github.com/acme/tool.git"}}`
+	handler := WebhookHandler{
+		Secret: "secret", Queue: &recordingQueue{err: build.ErrQueueFull}, QueueLimit: 1,
+		Store: &deliveryStore{seen: map[string]bool{}},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body))
+	request.Header.Set("X-GitHub-Event", "push")
+	request.Header.Set("X-GitHub-Delivery", "full-delivery")
+	request.Header.Set("X-Hub-Signature-256", sign("secret", []byte(body)))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("webhook status = %d, want 503 when database queue is full", response.Code)
 	}
 }
 
@@ -128,15 +147,25 @@ func sign(secret string, body []byte) string {
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
-type recordingTrigger struct {
-	calls   int
-	request build.TriggerRequest
+type recordingQueue struct {
+	requests []build.TriggerRequest
+	seen     map[string]bool
+	err      error
 }
 
-func (t *recordingTrigger) TriggerRequest(_ context.Context, request build.TriggerRequest) (build.Run, error) {
-	t.calls++
-	t.request = request
-	return build.Run{Status: "succeeded"}, nil
+func (q *recordingQueue) EnqueueBuild(_ context.Context, request build.TriggerRequest, _ int) (bool, error) {
+	if q.err != nil {
+		return false, q.err
+	}
+	if q.seen == nil {
+		q.seen = make(map[string]bool)
+	}
+	if q.seen[request.EventID] {
+		return false, nil
+	}
+	q.seen[request.EventID] = true
+	q.requests = append(q.requests, request)
+	return true, nil
 }
 
 type deliveryStore struct {

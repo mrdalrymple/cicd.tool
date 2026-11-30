@@ -26,12 +26,22 @@ func (testStore) Stages(context.Context, string) ([]build.StageRun, error) {
 }
 
 type testQueue struct {
-	requests []build.TriggerRequest
+	requests  []build.TriggerRequest
+	stats     build.QueueStats
+	cancelled int
 }
 
-func (q *testQueue) Enqueue(_ context.Context, request build.TriggerRequest) error {
+func (q *testQueue) EnqueueBuild(_ context.Context, request build.TriggerRequest, _ int) (bool, error) {
 	q.requests = append(q.requests, request)
-	return nil
+	return true, nil
+}
+
+func (q *testQueue) BuildQueueStats(context.Context) (build.QueueStats, error) {
+	return q.stats, nil
+}
+
+func (q *testQueue) CancelBuilds(context.Context) (int, error) {
+	return q.cancelled, nil
 }
 
 func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
@@ -84,5 +94,23 @@ func TestHandlerRequiresBearerTokenAndExposesHealth(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"ok"`) {
 		t.Fatalf("health response = %d %q", response.Code, response.Body.String())
+	}
+}
+
+func TestHandlerExposesDatabaseQueueStatsAndCancellation(t *testing.T) {
+	queue := &testQueue{stats: build.QueueStats{Queued: 3, Running: 1}, cancelled: 2}
+	handler := Handler{Store: testStore{}, Queue: queue}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":3`) ||
+		!strings.Contains(response.Body.String(), `"running":1`) {
+		t.Fatalf("status response = %d %q", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/scheduler/cancel", nil))
+	if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"jobs":2`) {
+		t.Fatalf("cancel response = %d %q", response.Code, response.Body.String())
 	}
 }
