@@ -22,7 +22,7 @@ On Linux or macOS, replace `.\cicd.exe` with `./cicd` and use a workspace path s
 
 ## Develop locally on Windows
 
-Run `.\build.bat` (or `.\build.ps1`) to build `.dev\bin\cicd.exe`. `.\dev.bat` sets `CICD_WORKSPACE` to `.dev\workspace` and `CICD_CONTROL_REPO` to `.dev\platform`, then forwards commands and arguments to that executable; `.\dev.ps1` delegates to it.
+Run `.\build.bat` (or `.\build.ps1`) to build `.dev\bin\cicd.exe`. Use `.\dev.ps1` to run it with `CICD_WORKSPACE` set to `.dev\workspace` and `CICD_CONTROL_REPO` set to `.dev\platform`; it launches the executable directly. `.\dev.bat` starts the executable in a separate console window.
 
 For example, start the loopback web UI and JSON API with `.\dev.ps1 serve`, or list repositories with `.\dev.ps1 repo list`. Run `.\dev.ps1` with no arguments to initialize the dev workspace and control repo. The `.dev\` folder is local and Git-ignored. Outside the dev wrappers, set `CICD_WORKSPACE` to omit the workspace argument and `CICD_CONTROL_REPO` to select the control repo; explicit command-line values take precedence.
 

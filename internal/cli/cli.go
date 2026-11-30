@@ -399,7 +399,7 @@ func runServe(args []string, out io.Writer, lookup config.LookupEnv) error {
 		authToken = env(lookup, "CICD_AUTH_TOKEN")
 	}
 	handler := web.Handler{Store: store, Trigger: service, Queue: scheduler, AuthToken: authToken}
-	fmt.Fprintf(out, "CI/CD local web UI: http://%s/\n", addr)
+	fmt.Fprintf(out, "CI/CD local web UI: http://%s/\nPress Ctrl+C to exit.\n", addr)
 	return http.ListenAndServe(addr, handler)
 }
 
