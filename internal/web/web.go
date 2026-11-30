@@ -69,9 +69,37 @@ func (h Handler) serveIndex(writer http.ResponseWriter) {
 	_, _ = writer.Write([]byte(`<!doctype html>
 <html><head><meta charset="utf-8"><title>CI/CD</title></head>
 <body><main><h1>CI/CD</h1>
-<p>Browse repositories and build runs.</p>
+<h2>Repositories</h2>
+<p id="repository-status">Loading repositories...</p>
+<ul id="repositories"></ul>
 <script>
-fetch('/api/repositories').then(r=>r.json()).then(x=>console.log('repositories',x));
+const status = document.getElementById('repository-status');
+const list = document.getElementById('repositories');
+fetch('/api/repositories')
+  .then(response => {
+    if (!response.ok) throw new Error('Request failed (' + response.status + ')');
+    return response.json();
+  })
+  .then(repositories => {
+    if (repositories.length === 0) {
+      status.textContent = 'No repositories registered. Add one with cicd repo add.';
+      return;
+    }
+    status.textContent = repositories.length + ' repositories';
+    for (const repository of repositories) {
+      const item = document.createElement('li');
+      const name = document.createElement('strong');
+      name.textContent = repository.FullName || repository.URL;
+      const branches = repository.Branches || [];
+      const details = document.createElement('span');
+      details.textContent = ' - ' + repository.URL + ' (' + branches.length + ' branches)';
+      item.append(name, details);
+      list.append(item);
+    }
+  })
+  .catch(error => {
+    status.textContent = 'Could not load repositories: ' + error.message;
+  });
 </script>
 </main></body></html>`))
 }

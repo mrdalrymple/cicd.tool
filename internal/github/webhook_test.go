@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,6 +37,56 @@ func TestWebhookValidatesSignatureDeduplicatesAndUsesSharedTrigger(t *testing.T)
 		trigger.request.EventID != "delivery-1" || trigger.request.EventType != "push" ||
 		trigger.request.Trigger != "webhook" {
 		t.Fatalf("trigger calls = %#v, want one webhook trigger", trigger)
+	}
+}
+
+func TestControlRepoWebhookSyncsWithoutTriggeringBuild(t *testing.T) {
+	commit := strings.Repeat("b", 40)
+	body := `{"ref":"refs/heads/main","after":"` + commit + `","repository":{"clone_url":"https://github.com/acme/control.git"}}`
+	trigger := &recordingTrigger{}
+	store := &deliveryStore{seen: make(map[string]bool)}
+	controlRepo := &recordingControlRepo{}
+	refreshed := 0
+	handler := WebhookHandler{
+		Secret:            "secret",
+		Trigger:           trigger,
+		Store:             store,
+		ControlRepo:       controlRepo,
+		OnControlRepoSync: func(context.Context) error { refreshed++; return nil },
+	}
+
+	request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body))
+	request.Header.Set("X-GitHub-Event", "push")
+	request.Header.Set("X-GitHub-Delivery", "control-delivery")
+	request.Header.Set("X-Hub-Signature-256", sign("secret", []byte(body)))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusAccepted || controlRepo.syncs != 1 || refreshed != 1 || trigger.calls != 0 {
+		t.Fatalf("status=%d syncs=%d refreshes=%d trigger calls=%d, want accepted control sync and no build",
+			response.Code, controlRepo.syncs, refreshed, trigger.calls)
+	}
+}
+
+func TestFailedControlRepoSyncDoesNotClaimDelivery(t *testing.T) {
+	commit := strings.Repeat("c", 40)
+	body := `{"ref":"refs/heads/main","after":"` + commit + `","repository":{"clone_url":"https://github.com/acme/control.git"}}`
+	store := &deliveryStore{seen: make(map[string]bool)}
+	handler := WebhookHandler{
+		Secret:      "secret",
+		Store:       store,
+		ControlRepo: &recordingControlRepo{syncErr: errors.New("sync failed")},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body))
+	request.Header.Set("X-GitHub-Event", "push")
+	request.Header.Set("X-GitHub-Delivery", "control-delivery")
+	request.Header.Set("X-Hub-Signature-256", sign("secret", []byte(body)))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusInternalServerError || store.seen["control-delivery"] {
+		t.Fatalf("status=%d delivery claimed=%v, want 500 and unclaimed delivery",
+			response.Code, store.seen["control-delivery"])
 	}
 }
 
@@ -98,4 +149,18 @@ func (s *deliveryStore) ClaimDelivery(_ context.Context, id string) (bool, error
 	}
 	s.seen[id] = true
 	return true, nil
+}
+
+type recordingControlRepo struct {
+	syncs   int
+	syncErr error
+}
+
+func (*recordingControlRepo) MatchesRemote(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (r *recordingControlRepo) Sync(context.Context) error {
+	r.syncs++
+	return r.syncErr
 }

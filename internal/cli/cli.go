@@ -17,6 +17,7 @@ import (
 	"cicd/internal/artifact"
 	"cicd/internal/build"
 	"cicd/internal/config"
+	"cicd/internal/controlrepo"
 	"cicd/internal/execution"
 	"cicd/internal/github"
 	"cicd/internal/localdata"
@@ -41,7 +42,7 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 	case "webhook":
 		return runWebhook(args[1:], out, lookup)
 	case "serve", "ui":
-		return runServe(args[1:], out, lookup)
+		return runServe(args[1:], in, out, lookup)
 	case "help", "-h", "--help":
 		printUsage(out)
 		return nil
@@ -91,17 +92,15 @@ func runStartup(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 	if err != nil {
 		return err
 	}
-	if cfg.ControlRepo == "" {
-		cfg.ControlRepo, err = promptControlRepo(in, out)
-		if err != nil {
-			return err
-		}
+	setupInput := bufio.NewReader(in)
+	if err := configureControlRepo(&cfg, setupInput, out); err != nil {
+		return err
 	}
-	cfg.ControlRepo, err = filepath.Abs(cfg.ControlRepo)
+	controlRepository, err := controlrepo.Open(cfg.ControlRepo)
 	if err != nil {
-		return fmt.Errorf("resolve control repo path: %w", err)
+		return err
 	}
-	if err := ensureControlRepo(cfg.ControlRepo); err != nil {
+	if err := controlRepository.Sync(context.Background()); err != nil {
 		return err
 	}
 	databasePath := filepath.Join(workspace, "cicd.db")
@@ -125,6 +124,17 @@ func runStartup(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 		if err := store.Close(); err != nil {
 			return err
 		}
+	}
+	store, err := localdata.OpenStore(context.Background(), databasePath)
+	if err != nil {
+		return err
+	}
+	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace); err != nil {
+		store.Close()
+		return err
+	}
+	if err := store.Close(); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(out, "Local workspace ready.\nWorkspace: %s\nControl repo: %s\nArtifacts: %s\nSQLite cache: %s\nConfig: %s\n",
@@ -187,6 +197,23 @@ func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
 	if err != nil {
 		return err
 	}
+	var controlRepository *controlrepo.Repository
+	if action == "add" {
+		cfg, err := config.Load(workspacePath, "", lookup)
+		if err != nil {
+			return err
+		}
+		if cfg.ControlRepo == "" {
+			return fmt.Errorf("control repo is not configured; run 'cicd %s' or set CICD_CONTROL_REPO", workspacePath)
+		}
+		controlRepository, err = controlrepo.Open(cfg.ControlRepo)
+		if err != nil {
+			return err
+		}
+		if err := controlRepository.Sync(context.Background()); err != nil {
+			return err
+		}
+	}
 	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
@@ -219,6 +246,17 @@ func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
 			return err
 		}
 		fmt.Fprintf(out, "Repository %s refreshed (%d branches).\n", repo.FullName, len(repo.Branches))
+		if action == "add" {
+			changed, err := controlRepository.Register(context.Background(), repo.URL)
+			if err != nil {
+				return err
+			}
+			if changed {
+				fmt.Fprintf(out, "Control repo updated and pushed: %s\n", filepath.Join(controlRepository.Path(), controlrepo.RegistryPath))
+			} else {
+				fmt.Fprintf(out, "Repository already registered in control repo: %s\n", filepath.Join(controlRepository.Path(), controlrepo.RegistryPath))
+			}
+		}
 		return nil
 	}
 	return nil
@@ -323,6 +361,20 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 	if err != nil {
 		return err
 	}
+	cfg, err := config.Load(workspacePath, "", lookup)
+	if err != nil {
+		return err
+	}
+	if cfg.ControlRepo == "" {
+		return fmt.Errorf("control repo is not configured; run 'cicd %s' or set CICD_CONTROL_REPO", workspacePath)
+	}
+	controlRepository, err := controlrepo.Open(cfg.ControlRepo)
+	if err != nil {
+		return err
+	}
+	if err := controlRepository.Sync(context.Background()); err != nil {
+		return err
+	}
 	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
@@ -339,6 +391,9 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 		Docker:    execution.DockerCLI{},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 	}
+	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace); err != nil {
+		return err
+	}
 	scheduler := build.NewScheduler(func(ctx context.Context, request build.TriggerRequest) (build.Run, error) {
 		return service.TriggerRequest(ctx, request)
 	}, 2, 20)
@@ -348,9 +403,13 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 		return fmt.Errorf("CICD_WEBHOOK_SECRET must be set to start the GitHub webhook listener")
 	}
 	handler := github.WebhookHandler{
-		Secret:  secret,
-		Trigger: scheduler,
-		Store:   store,
+		Secret:      secret,
+		Trigger:     scheduler,
+		Store:       store,
+		ControlRepo: controlRepository,
+		OnControlRepoSync: func(ctx context.Context) error {
+			return refreshConfiguredRepositories(ctx, controlRepository, store, workspace)
+		},
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/github/webhook", handler)
@@ -358,7 +417,7 @@ func runWebhook(args []string, out io.Writer, lookup config.LookupEnv) error {
 	return http.ListenAndServe(addr, mux)
 }
 
-func runServe(args []string, out io.Writer, lookup config.LookupEnv) error {
+func runServe(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) > 2 {
 		return fmt.Errorf("usage: cicd serve [workspace] [listen-address]")
 	}
@@ -370,6 +429,30 @@ func runServe(args []string, out io.Writer, lookup config.LookupEnv) error {
 	if err != nil {
 		return err
 	}
+	workspace, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return fmt.Errorf("resolve workspace path: %w", err)
+	}
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		return fmt.Errorf("create workspace %q: %w", workspace, err)
+	}
+	cfg, err := config.Load(workspace, "", lookup)
+	if err != nil {
+		return err
+	}
+	if err := configureControlRepo(&cfg, bufio.NewReader(in), out); err != nil {
+		return err
+	}
+	if err := config.Save(cfg); err != nil {
+		return err
+	}
+	controlRepository, err := controlrepo.Open(cfg.ControlRepo)
+	if err != nil {
+		return err
+	}
+	if err := controlRepository.Sync(context.Background()); err != nil {
+		return err
+	}
 	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
@@ -386,14 +469,13 @@ func runServe(args []string, out io.Writer, lookup config.LookupEnv) error {
 		Docker:    execution.DockerCLI{},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 	}
+	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace); err != nil {
+		return err
+	}
 	scheduler := build.NewScheduler(func(ctx context.Context, request build.TriggerRequest) (build.Run, error) {
 		return service.TriggerRequest(ctx, request)
 	}, 2, 20)
 	defer scheduler.Close()
-	cfg, err := config.Load(workspace, "", lookup)
-	if err != nil {
-		return err
-	}
 	authToken := ""
 	if cfg.AuthTokenRef == "env:CICD_AUTH_TOKEN" {
 		authToken = env(lookup, "CICD_AUTH_TOKEN")
@@ -401,6 +483,23 @@ func runServe(args []string, out io.Writer, lookup config.LookupEnv) error {
 	handler := web.Handler{Store: store, Trigger: service, Queue: scheduler, AuthToken: authToken}
 	fmt.Fprintf(out, "CI/CD local web UI: http://%s/\nPress Ctrl+C to exit.\n", addr)
 	return http.ListenAndServe(addr, handler)
+}
+
+func refreshConfiguredRepositories(ctx context.Context, controlRepository *controlrepo.Repository, store *localdata.Store, workspace string) error {
+	registrations, err := controlRepository.Repositories(ctx)
+	if err != nil {
+		return err
+	}
+	service := build.Service{
+		Store: store,
+		Git:   &source.Git{Root: filepath.Join(workspace, "repositories")},
+	}
+	for _, registration := range registrations {
+		if _, err := service.RefreshRepository(ctx, registration.URL); err != nil {
+			return fmt.Errorf("refresh control-repo target %q: %w", registration.URL, err)
+		}
+	}
+	return nil
 }
 
 func resolveWorkspace(explicit string, lookup config.LookupEnv) (string, error) {
@@ -453,9 +552,9 @@ func env(lookup config.LookupEnv, key string) string {
 	return value
 }
 
-func promptControlRepo(in io.Reader, out io.Writer) (string, error) {
-	fmt.Fprint(out, "Control repo path (existing Git checkout or new directory): ")
-	line, err := bufio.NewReader(in).ReadString('\n')
+func promptControlRepo(in *bufio.Reader, out io.Writer) (string, error) {
+	fmt.Fprint(out, "Control repo path (existing Git checkout or location for cloning): ")
+	line, err := in.ReadString('\n')
 	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
 		if errors.Is(err, io.EOF) {
 			return "", fmt.Errorf("control repo is required; rerun with --control-repo")
@@ -469,7 +568,39 @@ func promptControlRepo(in io.Reader, out io.Writer) (string, error) {
 	return path, nil
 }
 
-func ensureControlRepo(path string) error {
+func promptControlRepoRemote(in *bufio.Reader, out io.Writer) (string, error) {
+	fmt.Fprint(out, "Control repo remote URL: ")
+	line, err := in.ReadString('\n')
+	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
+		if errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("control repo remote is required")
+		}
+		return "", fmt.Errorf("read control repo remote: %w", err)
+	}
+	remote := strings.TrimSpace(line)
+	if remote == "" {
+		return "", fmt.Errorf("control repo remote must not be empty")
+	}
+	return remote, nil
+}
+
+func configureControlRepo(cfg *config.Config, in *bufio.Reader, out io.Writer) error {
+	if cfg.ControlRepo == "" {
+		path, err := promptControlRepo(in, out)
+		if err != nil {
+			return err
+		}
+		cfg.ControlRepo = path
+	}
+	absolutePath, err := filepath.Abs(cfg.ControlRepo)
+	if err != nil {
+		return fmt.Errorf("resolve control repo path: %w", err)
+	}
+	cfg.ControlRepo = absolutePath
+	return ensureControlRepo(cfg.ControlRepo, in, out)
+}
+
+func ensureControlRepo(path string, in *bufio.Reader, out io.Writer) error {
 	absolutePath, err := filepath.Abs(path)
 	if err != nil {
 		return fmt.Errorf("resolve control repo path %q: %w", path, err)
@@ -481,17 +612,18 @@ func ensureControlRepo(path string) error {
 	if err == nil && !info.IsDir() {
 		return fmt.Errorf("control repo path %q is not a directory", absolutePath)
 	}
-	if os.IsNotExist(err) {
-		if err := os.MkdirAll(absolutePath, 0o755); err != nil {
-			return fmt.Errorf("create control repo directory %q: %w", absolutePath, err)
-		}
-		if output, err := exec.Command("git", "-C", absolutePath, "init", "--quiet").CombinedOutput(); err != nil {
-			return fmt.Errorf("initialize control repo with git: %w: %s", err, strings.TrimSpace(string(output)))
-		}
+	if err == nil && exec.Command("git", "-C", absolutePath, "rev-parse", "--show-toplevel").Run() == nil {
 		return nil
 	}
-	if err := exec.Command("git", "-C", absolutePath, "rev-parse", "--show-toplevel").Run(); err != nil {
-		return fmt.Errorf("control repo path %q is not a Git checkout: %w", absolutePath, err)
+	remote, err := promptControlRepoRemote(in, out)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(absolutePath), 0o755); err != nil {
+		return fmt.Errorf("create parent directory for control repo %q: %w", absolutePath, err)
+	}
+	if output, err := exec.Command("git", "clone", "--quiet", "--", remote, absolutePath).CombinedOutput(); err != nil {
+		return fmt.Errorf("clone control repo from %q: %w: %s", remote, err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }

@@ -22,10 +22,17 @@ type DeliveryStore interface {
 	ClaimDelivery(ctx context.Context, id string) (bool, error)
 }
 
+type ControlRepository interface {
+	MatchesRemote(context.Context, string) (bool, error)
+	Sync(context.Context) error
+}
+
 type WebhookHandler struct {
-	Secret  string
-	Trigger Trigger
-	Store   DeliveryStore
+	Secret            string
+	Trigger           Trigger
+	Store             DeliveryStore
+	ControlRepo       ControlRepository
+	OnControlRepoSync func(context.Context) error
 }
 
 func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -33,7 +40,7 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if h.Trigger == nil || h.Store == nil {
+	if h.Store == nil || (h.Trigger == nil && h.ControlRepo == nil) {
 		http.Error(writer, "webhook handler is not configured", http.StatusInternalServerError)
 		return
 	}
@@ -74,6 +81,40 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	if deliveryID == "" || payload.Repo.CloneURL == "" || payload.Ref == "" ||
 		!validCommit(payload.After) || payload.Deleted {
 		http.Error(writer, "incomplete or unsupported push payload", http.StatusBadRequest)
+		return
+	}
+	if h.ControlRepo != nil {
+		isControlRepo, err := h.ControlRepo.MatchesRemote(request.Context(), payload.Repo.CloneURL)
+		if err != nil {
+			http.Error(writer, "identify control-repo webhook", http.StatusInternalServerError)
+			return
+		}
+		if isControlRepo {
+			if err := h.ControlRepo.Sync(request.Context()); err != nil {
+				http.Error(writer, "sync control repo", http.StatusInternalServerError)
+				return
+			}
+			if h.OnControlRepoSync != nil {
+				if err := h.OnControlRepoSync(request.Context()); err != nil {
+					http.Error(writer, "refresh repositories from control repo", http.StatusInternalServerError)
+					return
+				}
+			}
+			claimed, err := h.Store.ClaimDelivery(request.Context(), deliveryID)
+			if err != nil {
+				http.Error(writer, "record webhook delivery", http.StatusInternalServerError)
+				return
+			}
+			if !claimed {
+				writer.WriteHeader(http.StatusAccepted)
+				return
+			}
+			writer.WriteHeader(http.StatusAccepted)
+			return
+		}
+	}
+	if h.Trigger == nil {
+		http.Error(writer, "target repository trigger is not configured", http.StatusInternalServerError)
 		return
 	}
 	claimed, err := h.Store.ClaimDelivery(request.Context(), deliveryID)

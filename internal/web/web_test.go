@@ -39,6 +39,14 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	handler := Handler{Store: testStore{}, Queue: queue}
 
 	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `id="repositories"`) ||
+		!strings.Contains(response.Body.String(), "repository.FullName") {
+		t.Fatalf("index response does not render repositories: %d %q", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/repositories", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "acme/tool") {
 		t.Fatalf("repositories response = %d %q", response.Code, response.Body.String())
