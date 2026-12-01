@@ -83,3 +83,40 @@ func TestStorePersistsPollingSnapshotsIndependently(t *testing.T) {
 		t.Fatalf("replaced polling snapshot = %#v, exists=%v, err=%v; want only updated main head", heads, exists, err)
 	}
 }
+
+func TestStorePrunesRepositoriesAndPollingSnapshotsNotInControlRepo(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	registered := build.Repository{ID: "current", URL: "https://github.com/acme/current.git"}
+	removed := build.Repository{ID: "removed", URL: "https://github.com/acme/removed.git"}
+	for _, repo := range []build.Repository{registered, removed} {
+		if err := store.SaveRepository(ctx, repo); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SavePollingHeads(ctx, repo.URL, map[string]string{"main": "head"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.PruneRepositories(ctx, []string{registered.URL}); err != nil {
+		t.Fatal(err)
+	}
+	repositories, err := store.Repositories(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(repositories) != 1 || repositories[0].URL != registered.URL {
+		t.Fatalf("repositories after pruning = %#v, want only %q", repositories, registered.URL)
+	}
+	if heads, exists, err := store.PollingHeads(ctx, removed.URL); err != nil || exists || len(heads) != 0 {
+		t.Fatalf("removed repository snapshot = %#v, exists=%v, err=%v; want no snapshot", heads, exists, err)
+	}
+	if heads, exists, err := store.PollingHeads(ctx, registered.URL); err != nil || !exists || heads["main"] != "head" {
+		t.Fatalf("registered repository snapshot = %#v, exists=%v, err=%v; want snapshot preserved", heads, exists, err)
+	}
+}

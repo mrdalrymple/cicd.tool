@@ -23,6 +23,7 @@ type RepositoryStore interface {
 	PollingHeads(context.Context, string) (map[string]string, bool, error)
 	SavePollingHeads(context.Context, string, map[string]string) error
 	SaveRepository(context.Context, build.Repository) error
+	PruneRepositories(context.Context, []string) error
 }
 
 type RepositoryGit interface {
@@ -57,6 +58,13 @@ func (p *Poller) Poll(ctx context.Context) (Stats, error) {
 	registrations, err := p.ControlRepo.Repositories(ctx)
 	if err != nil {
 		return Stats{}, fmt.Errorf("read configured repositories: %w", err)
+	}
+	repositoryURLs := make([]string, len(registrations))
+	for index, registration := range registrations {
+		repositoryURLs[index] = registration.URL
+	}
+	if err := p.Store.PruneRepositories(ctx, repositoryURLs); err != nil {
+		return Stats{}, fmt.Errorf("prune repositories removed from control repo: %w", err)
 	}
 	workers := p.Concurrency
 	if workers < 1 {

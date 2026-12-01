@@ -366,6 +366,13 @@ func refreshConfiguredRepositories(ctx context.Context, controlRepository *contr
 	if err != nil {
 		return err
 	}
+	repositoryURLs := make([]string, len(registrations))
+	for index, registration := range registrations {
+		repositoryURLs[index] = registration.URL
+	}
+	if err := store.PruneRepositories(ctx, repositoryURLs); err != nil {
+		return fmt.Errorf("prune repositories removed from control repo: %w", err)
+	}
 	service := build.Service{
 		Store: store,
 		Git:   &source.Git{Root: filepath.Join(workspace, "repositories")},

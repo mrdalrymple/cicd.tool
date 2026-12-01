@@ -112,6 +112,64 @@ func (s *Store) SaveRepository(ctx context.Context, repo build.Repository) error
 	return nil
 }
 
+func (s *Store) PruneRepositories(ctx context.Context, repositoryURLs []string) error {
+	registered := make(map[string]struct{}, len(repositoryURLs))
+	for _, repositoryURL := range repositoryURLs {
+		registered[repositoryURL] = struct{}{}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin repository cache reconciliation: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `SELECT url FROM repositories
+		UNION SELECT url FROM polling_repositories
+		UNION SELECT repository_url FROM polling_repository_heads`)
+	if err != nil {
+		return fmt.Errorf("list cached repository URLs: %w", err)
+	}
+	var cached []string
+	for rows.Next() {
+		var repositoryURL string
+		if err := rows.Scan(&repositoryURL); err != nil {
+			rows.Close()
+			return fmt.Errorf("read cached repository URL: %w", err)
+		}
+		cached = append(cached, repositoryURL)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate cached repository URLs: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close cached repository URL query: %w", err)
+	}
+
+	for _, repositoryURL := range cached {
+		if _, ok := registered[repositoryURL]; ok {
+			continue
+		}
+		for _, statement := range []struct {
+			query string
+			url   string
+		}{
+			{`DELETE FROM polling_repository_heads WHERE repository_url=?`, repositoryURL},
+			{`DELETE FROM polling_repositories WHERE url=?`, repositoryURL},
+			{`DELETE FROM repositories WHERE url=?`, repositoryURL},
+		} {
+			if _, err := tx.ExecContext(ctx, statement.query, statement.url); err != nil {
+				return fmt.Errorf("remove unregistered repository %q from cache: %w", repositoryURL, err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit repository cache reconciliation: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) Repositories(ctx context.Context) ([]build.Repository, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,url,full_name,branches_json,updated_at FROM repositories ORDER BY full_name`)
 	if err != nil {

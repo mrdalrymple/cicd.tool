@@ -102,6 +102,42 @@ func TestPollSeedsNewRepositoryWithoutBuildingExistingHeads(t *testing.T) {
 	}
 }
 
+func TestPollPrunesRepositoriesRemovedFromControlRepo(t *testing.T) {
+	const registeredURL = "https://github.com/acme/current.git"
+	const removedURL = "https://github.com/acme/removed.git"
+	store := &memoryStore{
+		repositories: map[string]build.Repository{
+			registeredURL: {URL: registeredURL},
+			removedURL:    {URL: removedURL},
+		},
+		heads: map[string]map[string]string{
+			removedURL: {"main": "old"},
+		},
+		snapshots: map[string]bool{removedURL: true},
+	}
+	poller := Poller{
+		ControlRepo: &fakeControlRepo{registrations: []controlrepo.Registration{{URL: registeredURL}}},
+		Store:       store,
+		Git: &fakeGit{repos: map[string]build.Repository{
+			registeredURL: {URL: registeredURL, Branches: []build.Branch{{Name: "main", Head: "current"}}},
+		}},
+		Queue: &recordingQueue{},
+	}
+
+	if _, err := poller.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := store.repositories[removedURL]; exists {
+		t.Fatalf("removed repository %q remains cached", removedURL)
+	}
+	if _, exists := store.snapshots[removedURL]; exists {
+		t.Fatalf("removed repository %q retains a polling snapshot", removedURL)
+	}
+	if _, exists := store.repositories[registeredURL]; !exists {
+		t.Fatalf("registered repository %q was removed from cache", registeredURL)
+	}
+}
+
 func TestPollRetriesWhenDatabaseQueueRejectsRequest(t *testing.T) {
 	const repositoryURL = "https://github.com/acme/tool.git"
 	store := &memoryStore{
@@ -186,6 +222,27 @@ func (s *memoryStore) SaveRepository(_ context.Context, repository build.Reposit
 		s.repositories = make(map[string]build.Repository)
 	}
 	s.repositories[repository.URL] = repository
+	return nil
+}
+
+func (s *memoryStore) PruneRepositories(_ context.Context, repositoryURLs []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	registered := make(map[string]struct{}, len(repositoryURLs))
+	for _, repositoryURL := range repositoryURLs {
+		registered[repositoryURL] = struct{}{}
+	}
+	for repositoryURL := range s.repositories {
+		if _, ok := registered[repositoryURL]; !ok {
+			delete(s.repositories, repositoryURL)
+		}
+	}
+	for repositoryURL := range s.snapshots {
+		if _, ok := registered[repositoryURL]; !ok {
+			delete(s.snapshots, repositoryURL)
+			delete(s.heads, repositoryURL)
+		}
+	}
 	return nil
 }
 
