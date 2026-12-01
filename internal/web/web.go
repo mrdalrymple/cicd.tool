@@ -212,6 +212,9 @@ func (h Handler) repositories(writer http.ResponseWriter, request *http.Request)
 		http.Error(writer, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if repositories == nil {
+		repositories = []build.Repository{}
+	}
 	writeJSON(writer, http.StatusOK, repositories)
 }
 

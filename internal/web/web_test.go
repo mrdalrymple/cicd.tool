@@ -17,6 +17,14 @@ func (testStore) Repositories(context.Context) ([]build.Repository, error) {
 	return []build.Repository{{ID: "repo-1", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}}, nil
 }
 
+type emptyRepositoryStore struct {
+	testStore
+}
+
+func (emptyRepositoryStore) Repositories(context.Context) ([]build.Repository, error) {
+	return nil, nil
+}
+
 func (testStore) Runs(context.Context, string) ([]build.Run, error) {
 	return []build.Run{{ID: "run-1", Repository: "repo-1", Commit: strings.Repeat("a", 40), Status: "succeeded", StartedAt: time.Unix(1, 0).UTC()}}, nil
 }
@@ -95,6 +103,16 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		if response.Code != http.StatusNotFound {
 			t.Errorf("regular UI route %s status = %d, want 404", path, response.Code)
 		}
+	}
+}
+
+func TestHandlerReturnsEmptyRepositoryArray(t *testing.T) {
+	handler := Handler{Store: emptyRepositoryStore{}}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/repositories", nil))
+
+	if response.Code != http.StatusOK || response.Body.String() != "[]\n" {
+		t.Fatalf("empty repositories response = %d %q, want 200 []", response.Code, response.Body.String())
 	}
 }
 
