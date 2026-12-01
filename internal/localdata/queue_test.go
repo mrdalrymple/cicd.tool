@@ -52,6 +52,52 @@ func TestBuildQueuePersistsDeduplicatesAndEnforcesPendingLimit(t *testing.T) {
 	}
 }
 
+func TestBuildOperationalStatsReportQueueAndStartTrends(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	fixtures := []struct {
+		eventID string
+		created time.Time
+		started time.Time
+	}{
+		{"event-mon", time.Date(2026, 1, 5, 10, 28, 0, 0, time.UTC), time.Date(2026, 1, 5, 10, 30, 0, 0, time.UTC)},
+		{"event-wed", time.Date(2026, 1, 7, 11, 56, 0, 0, time.UTC), time.Date(2026, 1, 7, 12, 0, 0, 0, time.UTC)},
+		{"event-old", time.Date(2025, 12, 31, 23, 0, 0, 0, time.UTC), time.Date(2025, 12, 31, 23, 5, 0, 0, time.UTC)},
+	}
+	for _, fixture := range fixtures {
+		request := build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool.git", EventID: fixture.eventID}
+		if _, err := store.EnqueueBuild(ctx, request, 10); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET created_at=?,started_at=?,status='succeeded' WHERE event_id=?`,
+			fixture.created.Format(time.RFC3339Nano), fixture.started.Format(time.RFC3339Nano), fixture.eventID); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveRun(ctx, build.Run{
+			ID: fixture.eventID, Status: "succeeded", StartedAt: fixture.started,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := store.BuildOperationalStats(ctx, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Queue.Succeeded != len(fixtures) || stats.QueueWaitSamples != 2 || stats.AverageQueueTimeSeconds != 180 {
+		t.Fatalf("operational stats = %+v; want three succeeded, two recent samples averaging 180 seconds", stats)
+	}
+	if len(stats.BuildStartsByHour) != 2 ||
+		stats.BuildStartsByHour[0] != (build.BuildStartBucket{Weekday: "Monday", Hour: 10, Count: 1}) ||
+		stats.BuildStartsByHour[1] != (build.BuildStartBucket{Weekday: "Wednesday", Hour: 12, Count: 1}) {
+		t.Fatalf("build start buckets = %+v; want Monday 10:00 and Wednesday 12:00 UTC", stats.BuildStartsByHour)
+	}
+}
+
 func TestBuildQueueReclaimsExpiredLeaseAndTracksCancellation(t *testing.T) {
 	ctx := context.Background()
 	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
@@ -70,10 +116,21 @@ func TestBuildQueueReclaimsExpiredLeaseAndTracksCancellation(t *testing.T) {
 	if err != nil || !claimed {
 		t.Fatalf("first claim = %+v, claimed=%v, err=%v", first, claimed, err)
 	}
+	var firstStart string
+	if err := store.db.QueryRowContext(ctx, `SELECT started_at FROM build_queue WHERE event_id=?`, "event-a").Scan(&firstStart); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(40 * time.Millisecond)
 	second, claimed, err := store.ClaimBuildJob(ctx, "worker-b", time.Minute)
 	if err != nil || !claimed || second.ID != first.ID || second.Attempts != 2 {
 		t.Fatalf("reclaimed job = %+v, claimed=%v, err=%v; want same job on second attempt", second, claimed, err)
+	}
+	var reclaimedStart string
+	if err := store.db.QueryRowContext(ctx, `SELECT started_at FROM build_queue WHERE event_id=?`, "event-a").Scan(&reclaimedStart); err != nil {
+		t.Fatal(err)
+	}
+	if reclaimedStart != firstStart {
+		t.Fatalf("build first-start timestamp changed from %q to %q after lease recovery", firstStart, reclaimedStart)
 	}
 
 	if count, err := store.CancelBuilds(ctx); err != nil || count != 1 {

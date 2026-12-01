@@ -23,6 +23,16 @@ Keep the stage graph, pipeline validation, build/run state transitions, and conf
 
 Keep repository operations Git-centered and hosting-provider-neutral. A Git adapter owns local clones or mirrors, remote fetches, ref enumeration, and commit availability. A hosting adapter (GitHub first) is limited to provider-specific webhook authentication, validation, delivery metadata, and translation into a neutral trigger request; it must not become the source of branch/head metadata or implement build orchestration.
 
+## Local service composition and UI roles
+
+Keep the regular `serve ui` focused on the user-facing build and repository experience. Administrator operational reporting is a separate `serve info` interface and should not be implicitly mixed into the regular UI. `serve info` starts both the information UI and diagnostics API by default; `--component api` and `--component ui` allow either surface to run separately. UI-only mode requires a diagnostics API URL and proxies requests server-side; an upstream bearer token is supplied through an environment-variable reference, not exposed to browser code, and requires HTTPS plus local proxy authentication. Web UI, info UI/API, webhook listener, polling producer, and build worker remain independently launchable components. A future out-of-box launcher may supervise multiple components together, but it should be an explicit convenience and preserve the ability to launch and operate each component separately; do not make `serve ui` silently start unrelated services.
+
+## Built-in operations information and future observers
+
+Provide a useful out-of-the-box operations view for administrators, separate in purpose from host CPU/memory monitoring. The first view reports application-instance state from persisted operational data: queue depth and status, queue wait time, and build start patterns. Persisted run start times provide day/hour trends across builds; queue enqueue and first-start timestamps provide queue-time samples. Presentation uses UTC and currently covers the most recent 30 days.
+
+Keep collected operational facts in the application and expose them through a small reporting interface so later observers can consume the same data (for example, a Splunk exporter) without coupling storage or build execution to a particular monitoring product. Do not build a generic plugin framework or delay built-in usability before concrete observer requirements exist. Prefer simple built-in experiences for current needs, and add extension points only as integrations become specific.
+
 ## Initial setup and runtime configuration
 
 Launch the compiled executable with a positional workspace path or `CICD_WORKSPACE` (`cicd [workspace]`); an explicit path takes precedence. This workspace is the single root for local runtime persistence and can be a mounted volume in a container deployment. The first launch prompts for the Git-backed control repo (existing checkout or new local repo) only when the workspace config does not already select one. There is no separate `init` command. Public repos need no Git credentials; private repos use the configured Git credential helper or a secure credential reference. Avoid requiring users to configure infrastructure before they use local mode.
@@ -187,6 +197,7 @@ Deleted-ref webhook behavior remains open. The current GitHub adapter rejects de
 
 - Add Kubernetes execution for scalable Linux workloads and a registered Windows worker-agent path for Windows container workloads.
 - Add a web UI focused on repository/build search and run detail visualization.
+- Add an administrator-oriented `serve info` view for queue and build timing trends, backed by an observer-friendly operational reporting interface.
 - Add the ability to trigger a build for a commit that has no matching build.
 - Ensure configuration edits are validated and represented as explicit Git changes.
 - Keep UI and CLI on the same application-service APIs.

@@ -48,6 +48,21 @@ type QueueStats struct {
 	Cancelled int `json:"cancelled"`
 }
 
+type BuildStartBucket struct {
+	Weekday string `json:"weekday"`
+	Hour    int    `json:"hour"`
+	Count   int    `json:"count"`
+}
+
+type OperationalStats struct {
+	WindowStart             time.Time          `json:"window_start"`
+	Queue                   QueueStats         `json:"queue"`
+	QueueLimit              int                `json:"queue_limit"`
+	BuildStartsByHour       []BuildStartBucket `json:"build_starts_by_hour"`
+	AverageQueueTimeSeconds float64            `json:"average_queue_time_seconds"`
+	QueueWaitSamples        int                `json:"queue_wait_samples"`
+}
+
 type Run struct {
 	ID                string
 	Repository        string

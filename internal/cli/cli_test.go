@@ -22,7 +22,7 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "cicd [--control-repo PATH] [workspace]") ||
 		!strings.Contains(output.String(), "--control-repo") ||
-		!strings.Contains(output.String(), "cicd serve <ui|webhook|poll|worker>") {
+		!strings.Contains(output.String(), "cicd serve <ui|info|webhook|poll|worker>") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())
 	}
 }
@@ -34,6 +34,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 	}
 	for _, expected := range []string{
 		"cicd serve ui [workspace] [listen-address]",
+		"cicd serve info [--component both|api|ui] [--api-url URL]",
 		"cicd serve webhook [workspace] [listen-address]",
 		"cicd serve poll [workspace] [poll-interval]",
 		"cicd serve worker [workspace] [concurrency]",
@@ -45,7 +46,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 }
 
 func TestServeSubcommandHelp(t *testing.T) {
-	for _, command := range []string{"ui", "webhook", "poll", "worker"} {
+	for _, command := range []string{"ui", "info", "webhook", "poll", "worker"} {
 		t.Run(command, func(t *testing.T) {
 			var output bytes.Buffer
 			if err := Run([]string{"serve", command, "--help"}, strings.NewReader(""), &output, nil); err != nil {
@@ -59,11 +60,97 @@ func TestServeSubcommandHelp(t *testing.T) {
 }
 
 func TestServersRequireServeGroup(t *testing.T) {
-	for _, command := range []string{"ui", "webhook", "poll", "worker"} {
+	for _, command := range []string{"ui", "info", "webhook", "poll", "worker"} {
 		err := Run([]string{command}, strings.NewReader(""), &bytes.Buffer{}, nil)
 		if err == nil || !strings.Contains(err.Error(), "cicd serve "+command) {
 			t.Errorf("Run(%q) error = %v, want serve-group guidance", command, err)
 		}
+	}
+}
+
+func TestServeInfoUsesWorkspaceResolution(t *testing.T) {
+	err := Run([]string{"serve", "info"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
+		t.Fatalf("Run error = %v, want required-workspace error", err)
+	}
+}
+
+func TestServeInfoStartsWithoutControlRepoSetup(t *testing.T) {
+	workspace := t.TempDir()
+	var output bytes.Buffer
+	err := Run([]string{"serve", "info", workspace, "invalid-address"}, strings.NewReader(""), &output, nil)
+	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
+		t.Fatalf("Run error = %v, want listener address error", err)
+	}
+	if !strings.Contains(output.String(), "CI/CD instance information:") ||
+		strings.Contains(output.String(), "Control repo") {
+		t.Fatalf("serve info output = %q; want startup without control-repo setup", output.String())
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "cicd.db")); err != nil {
+		t.Fatalf("serve info did not initialize/open the workspace database: %v", err)
+	}
+}
+
+func TestServeInfoUIRequiresAPIEndpoint(t *testing.T) {
+	err := Run([]string{"serve", "info", "--component", "ui", "workspace"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "--api-url must be an absolute http(s) URL") {
+		t.Fatalf("Run error = %v, want required diagnostics endpoint error", err)
+	}
+}
+
+func TestServeInfoUIUsesRemoteAPIWithoutOpeningWorkspaceDatabase(t *testing.T) {
+	workspace := t.TempDir()
+	var output bytes.Buffer
+	err := Run([]string{
+		"serve", "info", "--component", "ui",
+		"--api-url", "http://127.0.0.1:8081/api/diagnostics",
+		workspace, "invalid-address",
+	}, strings.NewReader(""), &output, nil)
+	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
+		t.Fatalf("Run error = %v, want listener address error", err)
+	}
+	if !strings.Contains(output.String(), "CI/CD instance information:") {
+		t.Fatalf("UI-only startup output = %q", output.String())
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "cicd.db")); !os.IsNotExist(err) {
+		t.Fatalf("UI-only mode database stat error = %v, want database not created", err)
+	}
+}
+
+func TestServeInfoUpstreamTokenRequiresHTTPSAndLocalAuth(t *testing.T) {
+	lookup := testEnv(map[string]string{
+		"CICD_AUTH_TOKEN": "local-token",
+		"UPSTREAM_TOKEN":  "upstream-token",
+	})
+	err := Run([]string{
+		"serve", "info", "--component", "ui",
+		"--api-url", "http://diagnostics.example/api/diagnostics",
+		"--api-token-env", "UPSTREAM_TOKEN", "workspace",
+	}, strings.NewReader(""), &bytes.Buffer{}, lookup)
+	if err == nil || !strings.Contains(err.Error(), "--api-token-env requires an https --api-url") {
+		t.Fatalf("Run error = %v, want HTTPS requirement", err)
+	}
+
+	lookup = testEnv(map[string]string{"UPSTREAM_TOKEN": "upstream-token"})
+	err = Run([]string{
+		"serve", "info", "--component", "ui",
+		"--api-url", "https://diagnostics.example/api/diagnostics",
+		"--api-token-env", "UPSTREAM_TOKEN", "workspace",
+	}, strings.NewReader(""), &bytes.Buffer{}, lookup)
+	if err == nil || !strings.Contains(err.Error(), "CICD_AUTH_TOKEN must be set") {
+		t.Fatalf("Run error = %v, want local proxy authentication requirement", err)
+	}
+}
+
+func TestServeInfoAPIOnlyStartsWithoutDashboard(t *testing.T) {
+	workspace := t.TempDir()
+	var output bytes.Buffer
+	err := Run([]string{"serve", "info", "--component", "api", workspace, "invalid-address"}, strings.NewReader(""), &output, nil)
+	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
+		t.Fatalf("Run error = %v, want listener address error", err)
+	}
+	if !strings.Contains(output.String(), "CI/CD diagnostics API: http://invalid-address/api/diagnostics") {
+		t.Fatalf("serve info API-only output = %q", output.String())
 	}
 }
 

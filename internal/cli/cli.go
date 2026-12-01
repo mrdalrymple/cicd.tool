@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -46,7 +47,7 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runRuns(args[1:], out, lookup)
 	case "serve":
 		return runServe(args[1:], in, out, lookup)
-	case "webhook", "ui", "poll", "worker":
+	case "webhook", "ui", "info", "poll", "worker":
 		return fmt.Errorf("use 'cicd serve %s' to start this server", args[0])
 	case "help", "-h", "--help":
 		printUsage(out)
@@ -424,6 +425,8 @@ func runServe(args []string, in io.Reader, out io.Writer, lookup config.LookupEn
 	switch args[0] {
 	case "ui":
 		return runServeUI(args[1:], in, out, lookup)
+	case "info":
+		return runServeInfo(args[1:], out, lookup)
 	case "webhook":
 		return runWebhook(args[1:], out, lookup)
 	case "poll":
@@ -434,7 +437,7 @@ func runServe(args []string, in io.Reader, out io.Writer, lookup config.LookupEn
 		printServeUsage(out)
 		return nil
 	default:
-		return fmt.Errorf("unknown serve command %q; usage: cicd serve <ui|webhook|poll|worker>", args[0])
+		return fmt.Errorf("unknown serve command %q; usage: cicd serve <ui|info|webhook|poll|worker>", args[0])
 	}
 }
 
@@ -637,6 +640,106 @@ func runServeUI(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 	return http.ListenAndServe(addr, handler)
 }
 
+func runServeInfo(args []string, out io.Writer, lookup config.LookupEnv) error {
+	flags := flag.NewFlagSet("cicd serve info", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	componentValue := flags.String("component", string(web.InfoComponentBoth), "which info surface to serve: both, api, or ui")
+	apiURL := flags.String("api-url", "", "diagnostics API endpoint used by UI-only mode")
+	apiTokenEnv := flags.String("api-token-env", "", "environment variable containing the upstream API bearer token")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printServeInfoUsage(out)
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() > 2 {
+		return fmt.Errorf("usage: cicd serve info [--component both|api|ui] [--api-url URL] [--api-token-env NAME] [workspace] [listen-address]")
+	}
+	component := web.InfoComponent(*componentValue)
+	if component != web.InfoComponentBoth && component != web.InfoComponentAPI && component != web.InfoComponentUI {
+		return fmt.Errorf("invalid info component %q; choose both, api, or ui", *componentValue)
+	}
+	if component == web.InfoComponentUI {
+		if err := validateDiagnosticsURL(*apiURL); err != nil {
+			return err
+		}
+	} else if *apiURL != "" || *apiTokenEnv != "" {
+		return fmt.Errorf("--api-url and --api-token-env are only valid with --component ui")
+	}
+	workspaceArg := ""
+	if flags.NArg() > 0 {
+		workspaceArg = flags.Arg(0)
+	}
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(workspacePath, "", lookup)
+	if err != nil {
+		return err
+	}
+	addr := "127.0.0.1:8080"
+	if flags.NArg() == 2 {
+		addr = flags.Arg(1)
+	}
+	authToken := ""
+	if cfg.AuthTokenRef == "env:CICD_AUTH_TOKEN" {
+		authToken = env(lookup, "CICD_AUTH_TOKEN")
+	}
+	apiToken := ""
+	if *apiTokenEnv != "" {
+		apiToken = env(lookup, *apiTokenEnv)
+		if apiToken == "" {
+			return fmt.Errorf("upstream API token environment variable %q is not set", *apiTokenEnv)
+		}
+		if authToken == "" {
+			return fmt.Errorf("CICD_AUTH_TOKEN must be set to protect the UI-only proxy when --api-token-env is used")
+		}
+		endpoint, _ := url.Parse(*apiURL)
+		if endpoint.Scheme != "https" {
+			return fmt.Errorf("--api-token-env requires an https --api-url")
+		}
+	}
+	var store *localdata.Store
+	var reporter web.OperationalReporter
+	if component != web.InfoComponentUI {
+		store, _, err = openStore(workspacePath)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		reporter = store
+	}
+	handler := web.InfoHandler{
+		Component: component, Operations: reporter, QueueLimit: queueLimit(cfg),
+		AuthToken: authToken, DiagnosticsURL: *apiURL, DiagnosticsToken: apiToken,
+	}
+	if component == web.InfoComponentAPI {
+		fmt.Fprintf(out, "CI/CD diagnostics API: http://%s/api/diagnostics\nPress Ctrl+C to exit.\n", addr)
+	} else {
+		fmt.Fprintf(out, "CI/CD instance information: http://%s/\nPress Ctrl+C to exit.\n", addr)
+	}
+	return http.ListenAndServe(addr, handler)
+}
+
+func validateDiagnosticsURL(value string) error {
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" ||
+		parsed.Fragment != "" || parsed.Path != "/api/diagnostics" {
+		return fmt.Errorf("--api-url must be an absolute http(s) URL ending in /api/diagnostics")
+	}
+	return nil
+}
+
+func printServeInfoUsage(out io.Writer) {
+	fmt.Fprintln(out, "Usage: cicd serve info [--component both|api|ui] [--api-url URL] [--api-token-env NAME] [workspace] [listen-address]")
+	fmt.Fprintln(out, "  both  Serve the info UI and diagnostics API (default)")
+	fmt.Fprintln(out, "  api   Serve only the diagnostics API")
+	fmt.Fprintln(out, "  ui    Serve the info UI and proxy its API requests to --api-url")
+}
+
 func refreshConfiguredRepositories(ctx context.Context, controlRepository *controlrepo.Repository, store *localdata.Store, workspace string) error {
 	registrations, err := controlRepository.Repositories(ctx)
 	if err != nil {
@@ -796,7 +899,7 @@ func printUsage(out io.Writer) {
   cicd repo <add|refresh|list> [workspace] [github-url]
   cicd run [workspace] <github-url> <commit>
   cicd runs [workspace] [run-id]
-  cicd serve <ui|webhook|poll|worker> [workspace] [listen-address|poll-interval|concurrency]
+  cicd serve <ui|info|webhook|poll|worker> [workspace] [listen-address|poll-interval|concurrency]
 
 Commands:
   [workspace]  Use this workspace or CICD_WORKSPACE; run first-time setup when needed
@@ -809,14 +912,16 @@ Commands:
 
 func printServeUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  cicd serve <ui|webhook|poll|worker> [workspace] [listen-address|poll-interval|concurrency]
+  cicd serve <ui|info|webhook|poll|worker> [workspace] [listen-address|poll-interval|concurrency]
   cicd serve ui [workspace] [listen-address]
+  cicd serve info [--component both|api|ui] [--api-url URL] [--api-token-env NAME] [workspace] [listen-address]
   cicd serve webhook [workspace] [listen-address]
   cicd serve poll [workspace] [poll-interval]
   cicd serve worker [workspace] [concurrency]
 
 Servers:
   ui       Start the local loopback web UI and JSON API
+  info     Show operational queue and build timing information
   webhook  Listen for signed GitHub push events at /github/webhook
   poll     Poll registered repositories for updated branch heads
   worker   Execute queued builds from the workspace database`)

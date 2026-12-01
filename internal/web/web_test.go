@@ -31,6 +31,14 @@ type testQueue struct {
 	cancelled int
 }
 
+type testOperationalReporter struct {
+	stats build.OperationalStats
+}
+
+func (r testOperationalReporter) BuildOperationalStats(context.Context, time.Time) (build.OperationalStats, error) {
+	return r.stats, nil
+}
+
 func (q *testQueue) EnqueueBuild(_ context.Context, request build.TriggerRequest, _ int) (bool, error) {
 	q.requests = append(q.requests, request)
 	return true, nil
@@ -77,6 +85,13 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	if len(queue.requests) != 1 || queue.requests[0].Trigger != "web" {
 		t.Fatalf("queued requests = %#v", queue.requests)
 	}
+	for _, path := range []string{"/info", "/api/diagnostics"} {
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound {
+			t.Errorf("regular UI route %s status = %d, want 404", path, response.Code)
+		}
+	}
 }
 
 func TestHandlerRequiresBearerTokenAndExposesHealth(t *testing.T) {
@@ -112,5 +127,78 @@ func TestHandlerExposesDatabaseQueueStatsAndCancellation(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/scheduler/cancel", nil))
 	if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"jobs":2`) {
 		t.Fatalf("cancel response = %d %q", response.Code, response.Body.String())
+	}
+}
+
+func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
+	reporter := testOperationalReporter{stats: build.OperationalStats{
+		Queue:             build.QueueStats{Queued: 2, Running: 1},
+		BuildStartsByHour: []build.BuildStartBucket{{Weekday: "Monday", Hour: 10, Count: 3}},
+		QueueWaitSamples:  2,
+	}}
+	handler := InfoHandler{Operations: reporter, QueueLimit: 50}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "CI/CD instance information") ||
+		!strings.Contains(response.Body.String(), "/api/diagnostics") {
+		t.Fatalf("dashboard response = %d %q", response.Code, response.Body.String())
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":2`) ||
+		!strings.Contains(response.Body.String(), `"queue_limit":50`) ||
+		!strings.Contains(response.Body.String(), `"weekday":"Monday"`) {
+		t.Fatalf("diagnostics response = %d %q", response.Code, response.Body.String())
+	}
+}
+
+func TestInfoHandlerSupportsSeparateAPIAndProxyComponents(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/diagnostics" {
+			t.Errorf("proxied API path = %q", request.URL.Path)
+		}
+		if request.Header.Get("Authorization") != "Bearer upstream-token" {
+			t.Errorf("proxied authorization = %q", request.Header.Get("Authorization"))
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"queue":{"queued":4}}`))
+	}))
+	defer api.Close()
+
+	ui := InfoHandler{
+		Component: InfoComponentUI, AuthToken: "local-token",
+		DiagnosticsURL:   api.URL + "/api/diagnostics",
+		DiagnosticsToken: "upstream-token",
+	}
+	response := httptest.NewRecorder()
+	ui.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "CI/CD instance information") {
+		t.Fatalf("UI-only page response = %d %q", response.Code, response.Body.String())
+	}
+	response = httptest.NewRecorder()
+	ui.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated proxied diagnostics status = %d, want 401", response.Code)
+	}
+	response = httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil)
+	request.Header.Set("Authorization", "Bearer local-token")
+	ui.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" ||
+		!strings.Contains(response.Body.String(), `"queued":4`) {
+		t.Fatalf("proxied diagnostics response = %d %q", response.Code, response.Body.String())
+	}
+
+	apiOnly := InfoHandler{Component: InfoComponentAPI, Operations: testOperationalReporter{}}
+	response = httptest.NewRecorder()
+	apiOnly.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("API-only root status = %d, want 404", response.Code)
+	}
+	response = httptest.NewRecorder()
+	apiOnly.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("API-only diagnostics status = %d, want 200", response.Code)
 	}
 }

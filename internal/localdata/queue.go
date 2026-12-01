@@ -81,7 +81,8 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 	}
 	leaseUntil := now.Add(lease)
 	row := s.db.QueryRowContext(ctx, `UPDATE build_queue SET status='running',worker_id=?,lease_token=?,
-		lease_until=?,lease_until_ms=?,started_at=?,finished_at='',attempts=attempts+1
+		lease_until=?,lease_until_ms=?,started_at=CASE WHEN started_at='' THEN ? ELSE started_at END,
+		finished_at='',attempts=attempts+1
 		WHERE id=(SELECT id FROM build_queue WHERE status='queued' ORDER BY id LIMIT 1)
 		AND status='queued'
 		RETURNING id,event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,attempts`,
@@ -200,6 +201,91 @@ func (s *Store) BuildQueueStats(ctx context.Context) (build.QueueStats, error) {
 		return build.QueueStats{}, fmt.Errorf("iterate build queue statistics: %w", err)
 	}
 	return stats, nil
+}
+
+func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (build.OperationalStats, error) {
+	stats, err := s.BuildQueueStats(ctx)
+	if err != nil {
+		return build.OperationalStats{}, err
+	}
+	result := build.OperationalStats{
+		WindowStart:       since.UTC(),
+		Queue:             stats,
+		BuildStartsByHour: []build.BuildStartBucket{},
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT started_at FROM runs
+		WHERE julianday(started_at) >= julianday(?)`,
+		since.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return build.OperationalStats{}, fmt.Errorf("read build start trends: %w", err)
+	}
+	defer rows.Close()
+	buckets := make(map[[2]int]int)
+	for rows.Next() {
+		var startedText string
+		if err := rows.Scan(&startedText); err != nil {
+			return build.OperationalStats{}, fmt.Errorf("read build start trend: %w", err)
+		}
+		started, err := time.Parse(time.RFC3339Nano, startedText)
+		if err != nil {
+			return build.OperationalStats{}, fmt.Errorf("parse build start time %q: %w", startedText, err)
+		}
+		started = started.UTC()
+		key := [2]int{int(started.Weekday()), started.Hour()}
+		buckets[key]++
+	}
+	if err := rows.Err(); err != nil {
+		return build.OperationalStats{}, fmt.Errorf("iterate build start trends: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return build.OperationalStats{}, fmt.Errorf("close build start trend rows: %w", err)
+	}
+
+	rows, err = s.db.QueryContext(ctx, `SELECT started_at,created_at FROM build_queue
+		WHERE started_at != '' AND julianday(started_at) >= julianday(?)`,
+		since.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return build.OperationalStats{}, fmt.Errorf("read build queue wait samples: %w", err)
+	}
+	defer rows.Close()
+	var totalQueueTime time.Duration
+	for rows.Next() {
+		var startedText, createdText string
+		if err := rows.Scan(&startedText, &createdText); err != nil {
+			return build.OperationalStats{}, fmt.Errorf("read build queue wait sample: %w", err)
+		}
+		started, err := time.Parse(time.RFC3339Nano, startedText)
+		if err != nil {
+			return build.OperationalStats{}, fmt.Errorf("parse build start time %q: %w", startedText, err)
+		}
+		created, err := time.Parse(time.RFC3339Nano, createdText)
+		if err != nil {
+			return build.OperationalStats{}, fmt.Errorf("parse build queue time %q: %w", createdText, err)
+		}
+		wait := started.Sub(created)
+		if wait >= 0 {
+			totalQueueTime += wait
+			result.QueueWaitSamples++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return build.OperationalStats{}, fmt.Errorf("iterate build queue wait samples: %w", err)
+	}
+	for weekday := 0; weekday < 7; weekday++ {
+		for hour := 0; hour < 24; hour++ {
+			if count := buckets[[2]int{weekday, hour}]; count > 0 {
+				result.BuildStartsByHour = append(result.BuildStartsByHour, build.BuildStartBucket{
+					Weekday: time.Weekday(weekday).String(),
+					Hour:    hour,
+					Count:   count,
+				})
+			}
+		}
+	}
+	if result.QueueWaitSamples > 0 {
+		result.AverageQueueTimeSeconds = totalQueueTime.Seconds() / float64(result.QueueWaitSamples)
+	}
+	return result, nil
 }
 
 func (s *Store) CancelBuilds(ctx context.Context) (int, error) {

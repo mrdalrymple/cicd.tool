@@ -35,7 +35,7 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, "web handler is not configured", http.StatusInternalServerError)
 		return
 	}
-	if !h.authorized(request) {
+	if !authorized(request, h.AuthToken) {
 		writer.Header().Set("WWW-Authenticate", `Bearer`)
 		http.Error(writer, "authentication required", http.StatusUnauthorized)
 		return
@@ -103,8 +103,8 @@ fetch('/api/repositories')
 </main></body></html>`))
 }
 
-func (h Handler) authorized(request *http.Request) bool {
-	if h.AuthToken == "" {
+func authorized(request *http.Request, authToken string) bool {
+	if authToken == "" {
 		return true
 	}
 	const prefix = "Bearer "
@@ -113,10 +113,10 @@ func (h Handler) authorized(request *http.Request) bool {
 		return false
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(header, prefix))
-	if len(token) != len(h.AuthToken) {
+	if len(token) != len(authToken) {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(token), []byte(h.AuthToken)) == 1
+	return subtle.ConstantTimeCompare([]byte(token), []byte(authToken)) == 1
 }
 
 func (h Handler) status(writer http.ResponseWriter, request *http.Request) {
