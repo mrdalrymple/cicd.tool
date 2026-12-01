@@ -67,7 +67,11 @@ func (h Handler) serveIndex(writer http.ResponseWriter) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(`<!doctype html>
-<html><head><meta charset="utf-8"><title>CI/CD</title></head><body>`))
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>CI/CD</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#222}
+</style></head><body>`))
 	if h.ShowInfo {
 		writeNavigation(writer, "builds")
 	}

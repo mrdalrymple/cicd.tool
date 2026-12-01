@@ -159,7 +159,9 @@ func TestHandlerShowsInfoNavigationWhenEnabled(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
 	if response.Code != http.StatusOK ||
 		!strings.Contains(response.Body.String(), `href="/info/"`) ||
-		!strings.Contains(response.Body.String(), `aria-label="Primary navigation"`) {
+		!strings.Contains(response.Body.String(), `aria-label="Primary navigation"`) ||
+		!strings.Contains(response.Body.String(), `<meta name="viewport" content="width=device-width">`) ||
+		!strings.Contains(response.Body.String(), `max-width:900px;margin:2rem auto;padding:0 1rem`) {
 		t.Fatalf("UI navigation response = %d %q", response.Code, response.Body.String())
 	}
 }
@@ -179,7 +181,9 @@ func TestInfoHandlerSupportsInfoURLPrefixAndNavigation(t *testing.T) {
 	if response.Code != http.StatusOK ||
 		!strings.Contains(response.Body.String(), `fetch(diagnosticsPath`) ||
 		!strings.Contains(response.Body.String(), `const diagnosticsPath = "/info/api/diagnostics"`) ||
-		!strings.Contains(response.Body.String(), `href="/">Builds</a>`) {
+		!strings.Contains(response.Body.String(), `href="/">Builds</a>`) ||
+		!strings.Contains(response.Body.String(), `<meta name="viewport" content="width=device-width">`) ||
+		!strings.Contains(response.Body.String(), `max-width:900px;margin:2rem auto;padding:0 1rem`) {
 		t.Fatalf("prefixed info dashboard response = %d %q", response.Code, response.Body.String())
 	}
 
