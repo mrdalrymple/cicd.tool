@@ -116,8 +116,14 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 		}
 		defer store.Close()
 	}
-	if store != nil && (options.components["ui"] || options.components["webhook"]) {
-		if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace); err != nil {
+	duplicateWarningOutput := out
+	if options.components["poll"] {
+		duplicateWarningOutput = nil
+	}
+	if store != nil && needsControlRepo {
+		if err := refreshConfiguredRepositories(
+			context.Background(), controlRepository, store, workspace, duplicateWarningOutput,
+		); err != nil {
 			return err
 		}
 	}
@@ -125,7 +131,7 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 	if webhookSkipped {
 		fmt.Fprintln(out, "Warning: webhook listener disabled because CICD_WEBHOOK_SECRET is not set; polling will continue. Set CICD_WEBHOOK_SECRET to enable webhooks.")
 	}
-	mux := serveMux(options, cfg, store, controlRepository, workspace, lookup, authToken)
+	mux := serveMux(options, cfg, store, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
 
 	if options.components["ui"] {
 		fmt.Fprintf(out, "CI/CD local web UI: http://%s/\n", options.addr)
@@ -307,6 +313,7 @@ func serveMux(
 	workspace string,
 	lookup config.LookupEnv,
 	authToken string,
+	out io.Writer,
 ) http.Handler {
 	var uiHandler http.Handler
 	if options.components["ui"] {
@@ -340,7 +347,7 @@ func serveMux(
 			Secret: secret, Queue: store, QueueLimit: queueLimit(cfg), Store: store,
 			ControlRepo: controlRepository,
 			OnControlRepoSync: func(ctx context.Context) error {
-				return refreshConfiguredRepositories(ctx, controlRepository, store, workspace)
+				return refreshConfiguredRepositories(ctx, controlRepository, store, workspace, out)
 			},
 		}
 	}

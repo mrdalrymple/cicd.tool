@@ -48,6 +48,8 @@ type Poller struct {
 
 	controlRepoMu      sync.Mutex
 	startupSHAReported bool
+	duplicateWarningMu sync.Mutex
+	warnedDuplicates   map[string]struct{}
 }
 
 type Stats struct {
@@ -77,6 +79,8 @@ func (p *Poller) Poll(ctx context.Context) (Stats, error) {
 	if err != nil {
 		return Stats{}, fmt.Errorf("read configured repositories: %w", err)
 	}
+	registrations, duplicates := controlrepo.UniqueRegistrations(registrations)
+	p.warnDuplicateRegistrations(duplicates)
 	repositoryURLs := make([]string, len(registrations))
 	for index, registration := range registrations {
 		repositoryURLs[index] = registration.URL
@@ -137,6 +141,26 @@ func (p *Poller) Poll(ctx context.Context) (Stats, error) {
 		return stats, fmt.Errorf("poll results incomplete: checked %d of %d repositories", stats.Repositories, sent)
 	}
 	return stats, errors.Join(pollErrors...)
+}
+
+func (p *Poller) warnDuplicateRegistrations(duplicates []controlrepo.DuplicateRegistration) {
+	if p.Log == nil {
+		return
+	}
+	warning := controlrepo.DuplicateRegistrationWarning(duplicates)
+	if warning == "" {
+		return
+	}
+	p.duplicateWarningMu.Lock()
+	defer p.duplicateWarningMu.Unlock()
+	if p.warnedDuplicates == nil {
+		p.warnedDuplicates = make(map[string]struct{})
+	}
+	if _, warned := p.warnedDuplicates[warning]; warned {
+		return
+	}
+	p.warnedDuplicates[warning] = struct{}{}
+	fmt.Fprintln(p.Log, warning)
 }
 
 func (p *Poller) syncControlRepo(ctx context.Context) (string, string, error) {

@@ -30,6 +30,82 @@ type Registration struct {
 	URL string `yaml:"url"`
 }
 
+type DuplicateRegistration struct {
+	URLs []string
+}
+
+func UniqueRegistrations(registrations []Registration) ([]Registration, []DuplicateRegistration) {
+	unique := make([]Registration, 0, len(registrations))
+	seen := make(map[string]struct{}, len(registrations))
+	for _, registration := range registrations {
+		key := normalizeRemote(registration.URL)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, registration)
+	}
+	return unique, duplicateGroups(registrations)
+}
+
+func DuplicateRegistrationWarning(duplicates []DuplicateRegistration) string {
+	if len(duplicates) == 0 {
+		return ""
+	}
+	groups := make([]string, 0, len(duplicates))
+	for _, duplicate := range duplicates {
+		if len(duplicate.URLs) == 1 {
+			groups = append(groups, fmt.Sprintf("%q (registered more than once)", duplicate.URLs[0]))
+			continue
+		}
+		urls := make([]string, len(duplicate.URLs))
+		for index, repositoryURL := range duplicate.URLs {
+			urls[index] = fmt.Sprintf("%q", repositoryURL)
+		}
+		groups = append(groups, strings.Join(urls, ", "))
+	}
+	return "Warning: these repository registrations resolve to the same remote: " +
+		strings.Join(groups, "; ") + ". Only the first registration in each group will be used."
+}
+
+func duplicateGroups(registrations []Registration) []DuplicateRegistration {
+	type group struct {
+		urls  []string
+		count int
+	}
+	groupsByRemote := make(map[string]*group, len(registrations))
+	var ordered []*group
+	for _, registration := range registrations {
+		key := normalizeRemote(registration.URL)
+		current, exists := groupsByRemote[key]
+		if !exists {
+			current = &group{}
+			groupsByRemote[key] = current
+			ordered = append(ordered, current)
+		}
+		current.count++
+		if !containsURL(current.urls, registration.URL) {
+			current.urls = append(current.urls, registration.URL)
+		}
+	}
+	var duplicates []DuplicateRegistration
+	for _, current := range ordered {
+		if current.count > 1 {
+			duplicates = append(duplicates, DuplicateRegistration{URLs: current.urls})
+		}
+	}
+	return duplicates
+}
+
+func containsURL(urls []string, candidate string) bool {
+	for _, repositoryURL := range urls {
+		if repositoryURL == candidate {
+			return true
+		}
+	}
+	return false
+}
+
 func Open(path string) (*Repository, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("control repo path is empty")

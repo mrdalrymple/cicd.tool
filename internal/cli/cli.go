@@ -127,7 +127,7 @@ func runStartup(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 	if err != nil {
 		return err
 	}
-	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace); err != nil {
+	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace, out); err != nil {
 		store.Close()
 		return err
 	}
@@ -361,10 +361,22 @@ func validateDiagnosticsURL(value string) error {
 	return nil
 }
 
-func refreshConfiguredRepositories(ctx context.Context, controlRepository *controlrepo.Repository, store *localdata.Store, workspace string) error {
+func refreshConfiguredRepositories(
+	ctx context.Context,
+	controlRepository *controlrepo.Repository,
+	store *localdata.Store,
+	workspace string,
+	out io.Writer,
+) error {
 	registrations, err := controlRepository.Repositories(ctx)
 	if err != nil {
 		return err
+	}
+	registrations, duplicates := controlrepo.UniqueRegistrations(registrations)
+	if out != nil {
+		if warning := controlrepo.DuplicateRegistrationWarning(duplicates); warning != "" {
+			fmt.Fprintln(out, warning)
+		}
 	}
 	repositoryURLs := make([]string, len(registrations))
 	for index, registration := range registrations {

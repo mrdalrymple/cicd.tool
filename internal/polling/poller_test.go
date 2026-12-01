@@ -103,6 +103,46 @@ func TestPollSeedsNewRepositoryWithoutBuildingExistingHeads(t *testing.T) {
 	}
 }
 
+func TestPollWarnsAndProcessesEquivalentRegistrationsOnce(t *testing.T) {
+	const repositoryURL = "https://github.com/acme/tool"
+	const duplicateURL = "https://github.com/acme/tool.git"
+	store := &memoryStore{
+		repositories: map[string]build.Repository{
+			repositoryURL: {URL: repositoryURL},
+			duplicateURL:  {URL: duplicateURL},
+		},
+	}
+	var log strings.Builder
+	poller := Poller{
+		ControlRepo: &fakeControlRepo{registrations: []controlrepo.Registration{
+			{URL: repositoryURL},
+			{URL: duplicateURL},
+		}},
+		Store: store,
+		Git: &fakeGit{repos: map[string]build.Repository{
+			repositoryURL: {URL: repositoryURL},
+		}},
+		Queue: &recordingQueue{},
+		Log:   &log,
+	}
+
+	for range 2 {
+		stats, err := poller.Poll(context.Background())
+		if err != nil || stats.Repositories != 1 {
+			t.Fatalf("poll stats=%+v err=%v; want one repository checked", stats, err)
+		}
+	}
+	if len(store.repositories) != 1 || store.repositories[repositoryURL].URL != repositoryURL {
+		t.Fatalf("cached repositories = %#v; want only the first registration", store.repositories)
+	}
+	if got := strings.Count(log.String(), "Warning: these repository registrations"); got != 1 {
+		t.Fatalf("duplicate warning count = %d, want one; log: %q", got, log.String())
+	}
+	if !strings.Contains(log.String(), repositoryURL) || !strings.Contains(log.String(), duplicateURL) {
+		t.Fatalf("duplicate warning = %q; want both equivalent URLs listed", log.String())
+	}
+}
+
 func TestPollLogsAndRecordsControlRepoUpdate(t *testing.T) {
 	const repositoryURL = "https://github.com/acme/tool.git"
 	controlRepo := &fakeControlRepo{

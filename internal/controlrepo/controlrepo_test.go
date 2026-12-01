@@ -130,6 +130,27 @@ func TestNormalizeRemoteMatchesHTTPSAndSSHForms(t *testing.T) {
 	}
 }
 
+func TestUniqueRegistrationsDetectsGitSuffixDuplicates(t *testing.T) {
+	registrations := []Registration{
+		{URL: "https://github.com/acme/tool"},
+		{URL: "https://github.com/acme/tool.git"},
+		{URL: "https://github.com/acme/other"},
+	}
+	unique, duplicates := UniqueRegistrations(registrations)
+	if len(unique) != 2 || unique[0].URL != registrations[0].URL || unique[1].URL != registrations[2].URL {
+		t.Fatalf("unique registrations = %#v", unique)
+	}
+	if len(duplicates) != 1 || len(duplicates[0].URLs) != 2 ||
+		duplicates[0].URLs[0] != registrations[0].URL || duplicates[0].URLs[1] != registrations[1].URL {
+		t.Fatalf("duplicate registrations = %#v", duplicates)
+	}
+	warning := DuplicateRegistrationWarning(duplicates)
+	if !strings.Contains(warning, registrations[0].URL) || !strings.Contains(warning, registrations[1].URL) ||
+		strings.Count(warning, "Warning:") != 1 {
+		t.Fatalf("duplicate warning = %q; want one message listing both URLs", warning)
+	}
+}
+
 func newControlRepo(t *testing.T) (remote, local string) {
 	t.Helper()
 	root := t.TempDir()
