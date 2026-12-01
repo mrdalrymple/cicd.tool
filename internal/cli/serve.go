@@ -31,6 +31,7 @@ import (
 
 type serveOptions struct {
 	components        map[string]bool
+	allComponents     bool
 	workspace         string
 	addr              string
 	pollInterval      time.Duration
@@ -56,8 +57,9 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 	if err != nil {
 		return err
 	}
-	if options.components["webhook"] && env(lookup, "CICD_WEBHOOK_SECRET") == "" {
-		return fmt.Errorf("CICD_WEBHOOK_SECRET must be set to start the GitHub webhook listener")
+	webhookSkipped, err := configureServeWebhook(options, lookup)
+	if err != nil {
+		return err
 	}
 
 	cfg, err := config.Load(workspacePath, "", lookup)
@@ -120,6 +122,9 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 		}
 	}
 
+	if webhookSkipped {
+		fmt.Fprintln(out, "Warning: webhook listener disabled because CICD_WEBHOOK_SECRET is not set; polling will continue. Set CICD_WEBHOOK_SECRET to enable webhooks.")
+	}
 	mux := serveMux(options, cfg, store, controlRepository, workspace, lookup, authToken)
 
 	if options.components["ui"] {
@@ -250,6 +255,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 		options.components[name] = true
 	}
 	if len(selected) == 0 {
+		options.allComponents = true
 		for name := range componentNames {
 			options.components[name] = true
 		}
@@ -279,6 +285,17 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 		return nil, fmt.Errorf("--api-url and --api-token-env are only valid with --component ui")
 	}
 	return options, nil
+}
+
+func configureServeWebhook(options *serveOptions, lookup config.LookupEnv) (bool, error) {
+	if !options.components["webhook"] || env(lookup, "CICD_WEBHOOK_SECRET") != "" {
+		return false, nil
+	}
+	if !options.allComponents {
+		return false, fmt.Errorf("CICD_WEBHOOK_SECRET must be set to start the GitHub webhook listener")
+	}
+	options.components["webhook"] = false
+	return true, nil
 }
 
 func serveMux(

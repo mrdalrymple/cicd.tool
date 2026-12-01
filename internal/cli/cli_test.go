@@ -37,7 +37,8 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 	}
 	for _, expected := range []string{
 		"cicd serve [ui] [info] [webhook] [poll] [worker] [flags]",
-		"With no components, all components are started",
+		"With no components, all available components are started",
+		"skipped with a warning when CICD_WEBHOOK_SECRET is unset",
 		"All HTTP components share --addr",
 		"--workspace PATH",
 		"--poll-interval DURATION",
@@ -71,6 +72,13 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	if len(all.components) != 5 {
 		t.Fatalf("default components = %v, want all five components", all.components)
 	}
+	if !all.allComponents {
+		t.Fatal("no component selection should use default-all behavior")
+	}
+	skipped, err := configureServeWebhook(all, nil)
+	if err != nil || !skipped || all.components["webhook"] {
+		t.Fatalf("default webhook without a secret: skipped=%t components=%v err=%v", skipped, all.components, err)
+	}
 
 	selected, err := parseServeOptions([]string{"poll", "--addr", "127.0.0.1:9000", "webhook"})
 	if err != nil {
@@ -81,6 +89,16 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	}
 	if selected.addr != "127.0.0.1:9000" {
 		t.Fatalf("shared address = %q", selected.addr)
+	}
+	if _, err := configureServeWebhook(selected, nil); err == nil ||
+		!strings.Contains(err.Error(), "CICD_WEBHOOK_SECRET must be set") {
+		t.Fatalf("explicit webhook without a secret error = %v", err)
+	}
+	skipped, err = configureServeWebhook(selected, testEnv(map[string]string{
+		"CICD_WEBHOOK_SECRET": "configured-secret",
+	}))
+	if err != nil || skipped || !selected.components["webhook"] {
+		t.Fatalf("explicit webhook with a secret: skipped=%t components=%v err=%v", skipped, selected.components, err)
 	}
 
 	if _, err := parseServeOptions([]string{"poll", "poll"}); err == nil {

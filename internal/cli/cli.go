@@ -535,8 +535,10 @@ func printServeUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
   cicd serve [ui] [info] [webhook] [poll] [worker] [flags]
 
-With no components, all components are started. When one or more are named,
-only those components are started. All HTTP components share --addr.
+With no components, all available components are started. The webhook listener
+is skipped with a warning when CICD_WEBHOOK_SECRET is unset. When one or more
+components are named, only those components are started; an explicitly selected
+webhook requires CICD_WEBHOOK_SECRET. All HTTP components share --addr.
 
 Components:
   ui       Main web UI at /, with its API under /api
