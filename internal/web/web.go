@@ -28,6 +28,7 @@ type Handler struct {
 	Queue      Queue
 	QueueLimit int
 	AuthToken  string
+	ShowInfo   bool
 }
 
 func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -66,8 +67,11 @@ func (h Handler) serveIndex(writer http.ResponseWriter) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(`<!doctype html>
-<html><head><meta charset="utf-8"><title>CI/CD</title></head>
-<body><main><h1>CI/CD</h1>
+<html><head><meta charset="utf-8"><title>CI/CD</title></head><body>`))
+	if h.ShowInfo {
+		writeNavigation(writer, "builds")
+	}
+	_, _ = writer.Write([]byte(`<main><h1>CI/CD</h1>
 <h2>Repositories</h2>
 <p id="repository-status">Loading repositories...</p>
 <ul id="repositories"></ul>
@@ -101,6 +105,25 @@ fetch('/api/repositories')
   });
 </script>
 </main></body></html>`))
+}
+
+func writeNavigation(writer http.ResponseWriter, active string) {
+	_, _ = writer.Write([]byte(`<nav class="serve-tabs" aria-label="Primary navigation">
+<a href="/"`))
+	if active == "builds" {
+		_, _ = writer.Write([]byte(` aria-current="page"`))
+	}
+	_, _ = writer.Write([]byte(`>Builds</a>
+<a href="/info/"`))
+	if active == "info" {
+		_, _ = writer.Write([]byte(` aria-current="page"`))
+	}
+	_, _ = writer.Write([]byte(`>Instance info</a>
+<style>
+.serve-tabs{display:flex;gap:1rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}
+.serve-tabs a{padding:.5rem .25rem;color:inherit;text-decoration:none}
+.serve-tabs a[aria-current=page]{border-bottom:3px solid #2463a6;font-weight:600}
+</style></nav>`))
 }
 
 func authorized(request *http.Request, authToken string) bool {

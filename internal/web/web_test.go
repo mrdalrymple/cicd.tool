@@ -153,6 +153,43 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 	}
 }
 
+func TestHandlerShowsInfoNavigationWhenEnabled(t *testing.T) {
+	handler := Handler{Store: testStore{}, ShowInfo: true}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `href="/info/"`) ||
+		!strings.Contains(response.Body.String(), `aria-label="Primary navigation"`) {
+		t.Fatalf("UI navigation response = %d %q", response.Code, response.Body.String())
+	}
+}
+
+func TestInfoHandlerSupportsInfoURLPrefixAndNavigation(t *testing.T) {
+	handler := InfoHandler{
+		Operations: testOperationalReporter{stats: build.OperationalStats{
+			Queue: build.QueueStats{Queued: 3},
+		}},
+		BasePath: "/info", ShowNavigation: true,
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/info/", http.StripPrefix("/info", handler))
+
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/info/", nil))
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `fetch(diagnosticsPath`) ||
+		!strings.Contains(response.Body.String(), `const diagnosticsPath = "/info/api/diagnostics"`) ||
+		!strings.Contains(response.Body.String(), `href="/">Builds</a>`) {
+		t.Fatalf("prefixed info dashboard response = %d %q", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/info/api/diagnostics", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":3`) {
+		t.Fatalf("prefixed diagnostics response = %d %q", response.Code, response.Body.String())
+	}
+}
+
 func TestInfoHandlerSupportsSeparateAPIAndProxyComponents(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/api/diagnostics" {

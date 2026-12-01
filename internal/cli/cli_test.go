@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"cicd/internal/build"
 	"cicd/internal/config"
 	"cicd/internal/controlrepo"
+	"cicd/internal/web"
 )
 
 func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
@@ -22,7 +25,7 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "cicd [--control-repo PATH] [workspace]") ||
 		!strings.Contains(output.String(), "--control-repo") ||
-		!strings.Contains(output.String(), "cicd serve <subcommand> [arguments]") {
+		!strings.Contains(output.String(), "cicd serve [components...] [flags]") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())
 	}
 }
@@ -33,12 +36,12 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		"cicd serve <subcommand> [arguments]",
-		"cicd serve ui [workspace] [listen-address]",
-		"cicd serve info [--component both|api|ui] [--api-url URL]",
-		"cicd serve webhook [workspace] [listen-address]",
-		"cicd serve poll [workspace] [poll-interval]",
-		"cicd serve worker [workspace] [concurrency]",
+		"cicd serve [ui] [info] [webhook] [poll] [worker] [flags]",
+		"With no components, all components are started",
+		"All HTTP components share --addr",
+		"--workspace PATH",
+		"--poll-interval DURATION",
+		"--worker-concurrency N",
 	} {
 		if !strings.Contains(output.String(), expected) {
 			t.Errorf("serve help output %q does not include %q", output.String(), expected)
@@ -53,10 +56,82 @@ func TestServeSubcommandHelp(t *testing.T) {
 			if err := Run([]string{"serve", command, "--help"}, strings.NewReader(""), &output, nil); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(output.String(), "Usage: cicd serve "+command) {
-				t.Fatalf("help output = %q, want usage for serve %s", output.String(), command)
+			if !strings.Contains(output.String(), "Usage:\n  cicd serve [ui]") {
+				t.Fatalf("help output = %q, want serve usage for %s", output.String(), command)
 			}
 		})
+	}
+}
+
+func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
+	all, err := parseServeOptions(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all.components) != 5 {
+		t.Fatalf("default components = %v, want all five components", all.components)
+	}
+
+	selected, err := parseServeOptions([]string{"poll", "--addr", "127.0.0.1:9000", "webhook"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected.components) != 2 || !selected.components["poll"] || !selected.components["webhook"] {
+		t.Fatalf("selected components = %v, want only poll and webhook", selected.components)
+	}
+	if selected.addr != "127.0.0.1:9000" {
+		t.Fatalf("shared address = %q", selected.addr)
+	}
+
+	if _, err := parseServeOptions([]string{"poll", "poll"}); err == nil {
+		t.Fatal("duplicate component selection should fail")
+	}
+	if _, err := parseServeOptions([]string{"pol"}); err == nil || !strings.Contains(err.Error(), "unknown serve component") {
+		t.Fatalf("unknown component error = %v", err)
+	}
+}
+
+func TestServeMuxMountsInfoAndWebhookAlongsideUI(t *testing.T) {
+	options := &serveOptions{
+		components:    map[string]bool{"ui": true, "info": true, "webhook": true},
+		infoComponent: web.InfoComponentBoth,
+	}
+	ui := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, _ = writer.Write([]byte("ui:" + request.URL.Path))
+	})
+	info := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, _ = writer.Write([]byte("info:" + request.URL.Path))
+	})
+	webhook := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, _ = writer.Write([]byte("webhook"))
+	})
+	handler := composeServeMux(options, ui, info, webhook)
+
+	for path, expected := range map[string]string{
+		"/":                     "ui:/",
+		"/api/repositories":     "ui:/api/repositories",
+		"/info/":                "info:/",
+		"/info/api/diagnostics": "info:/api/diagnostics",
+		"/github/webhook":       "webhook",
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || response.Body.String() != expected {
+			t.Errorf("%s response = %d %q, want %q", path, response.Code, response.Body.String(), expected)
+		}
+	}
+}
+
+func TestServeMuxRedirectsInfoOnlyInstanceToDashboard(t *testing.T) {
+	options := &serveOptions{
+		components:    map[string]bool{"info": true},
+		infoComponent: web.InfoComponentBoth,
+	}
+	handler := composeServeMux(options, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusTemporaryRedirect || response.Header().Get("Location") != "/info/" {
+		t.Fatalf("root response = %d with location %q, want redirect to Info dashboard", response.Code, response.Header().Get("Location"))
 	}
 }
 
@@ -79,11 +154,11 @@ func TestServeInfoUsesWorkspaceResolution(t *testing.T) {
 func TestServeInfoStartsWithoutControlRepoSetup(t *testing.T) {
 	workspace := t.TempDir()
 	var output bytes.Buffer
-	err := Run([]string{"serve", "info", workspace, "invalid-address"}, strings.NewReader(""), &output, nil)
+	err := Run([]string{"serve", "info", "--workspace", workspace, "--addr", "invalid-address"}, strings.NewReader(""), &output, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "CI/CD instance information:") ||
+	if !strings.Contains(output.String(), "CI/CD instance information: http://invalid-address/info/") ||
 		strings.Contains(output.String(), "Control repo") {
 		t.Fatalf("serve info output = %q; want startup without control-repo setup", output.String())
 	}
@@ -105,7 +180,7 @@ func TestServeInfoUIUsesRemoteAPIWithoutOpeningWorkspaceDatabase(t *testing.T) {
 	err := Run([]string{
 		"serve", "info", "--component", "ui",
 		"--api-url", "http://127.0.0.1:8081/api/diagnostics",
-		workspace, "invalid-address",
+		"--workspace", workspace, "--addr", "invalid-address",
 	}, strings.NewReader(""), &output, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
@@ -146,11 +221,11 @@ func TestServeInfoUpstreamTokenRequiresHTTPSAndLocalAuth(t *testing.T) {
 func TestServeInfoAPIOnlyStartsWithoutDashboard(t *testing.T) {
 	workspace := t.TempDir()
 	var output bytes.Buffer
-	err := Run([]string{"serve", "info", "--component", "api", workspace, "invalid-address"}, strings.NewReader(""), &output, nil)
+	err := Run([]string{"serve", "info", "--component", "api", "--workspace", workspace, "--addr", "invalid-address"}, strings.NewReader(""), &output, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "CI/CD diagnostics API: http://invalid-address/api/diagnostics") {
+	if !strings.Contains(output.String(), "CI/CD diagnostics API: http://invalid-address/info/api/diagnostics") {
 		t.Fatalf("serve info API-only output = %q", output.String())
 	}
 }
@@ -167,7 +242,7 @@ func TestServePollUsesWorkspaceResolutionAndValidatesInterval(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
 		t.Fatalf("Run error = %v, want required-workspace error", err)
 	}
-	err = Run([]string{"serve", "poll", "workspace", "0s"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	err = Run([]string{"serve", "poll", "--workspace", "workspace", "--poll-interval", "0s"}, strings.NewReader(""), &bytes.Buffer{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "positive Go duration") {
 		t.Fatalf("Run error = %v, want invalid polling-interval error", err)
 	}
@@ -178,7 +253,7 @@ func TestServeWorkerUsesWorkspaceResolutionAndValidatesConcurrency(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
 		t.Fatalf("Run error = %v, want required-workspace error", err)
 	}
-	err = Run([]string{"serve", "worker", "workspace", "0"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	err = Run([]string{"serve", "worker", "--workspace", "workspace", "--worker-concurrency", "0"}, strings.NewReader(""), &bytes.Buffer{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "positive integer") {
 		t.Fatalf("Run error = %v, want invalid worker-concurrency error", err)
 	}

@@ -29,6 +29,8 @@ type InfoHandler struct {
 	AuthToken        string
 	DiagnosticsURL   string
 	DiagnosticsToken string
+	BasePath         string
+	ShowNavigation   bool
 }
 
 func (h InfoHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -52,7 +54,7 @@ func (h InfoHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request
 	case request.URL.Path == "/healthz" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 	case request.URL.Path == "/" && request.Method == http.MethodGet && servesUI:
-		serveInfoIndex(writer)
+		serveInfoIndex(writer, h.BasePath+"/api/diagnostics", h.ShowNavigation)
 	case request.URL.Path == "/api/diagnostics" && request.Method == http.MethodGet &&
 		(servesAPI || component == InfoComponentUI):
 		h.diagnostics(writer, request)
@@ -101,7 +103,7 @@ func (h InfoHandler) diagnostics(writer http.ResponseWriter, request *http.Reque
 	}
 }
 
-func serveInfoIndex(writer http.ResponseWriter) {
+func serveInfoIndex(writer http.ResponseWriter, diagnosticsPath string, showNavigation bool) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(`<!doctype html>
@@ -114,7 +116,11 @@ dt{font-weight:600}dd{margin:0}table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 #error{color:#a00}
 </style></head>
-<body><main><h1>CI/CD instance information</h1>
+<body>`))
+	if showNavigation {
+		writeNavigation(writer, "info")
+	}
+	_, _ = fmt.Fprintf(writer, `<main><h1>CI/CD instance information</h1>
 <p>Operational activity for this application instance. Build start times are shown in UTC.</p>
 <p id="error" role="status"></p>
 <form id="auth-form" hidden>
@@ -129,6 +135,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 <section><h2>Queue time (last 30 days)</h2>
 <p id="queue-time"></p></section>
 <script>
+const diagnosticsPath = %q;
 const error = document.getElementById('error');
 const queue = document.getElementById('queue');
 const starts = document.getElementById('starts');
@@ -150,7 +157,7 @@ function addMetric(label, value) {
 async function refresh() {
   try {
     const headers = authToken ? {Authorization: 'Bearer ' + authToken} : {};
-    const response = await fetch('/api/diagnostics', {headers});
+    const response = await fetch(diagnosticsPath, {headers});
     if (response.status === 401) {
       authForm.hidden = false;
       error.textContent = 'Enter a bearer token to view instance information.';
@@ -190,5 +197,5 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 30000);
-</script></main></body></html>`))
+</script></main></body></html>`, diagnosticsPath)
 }

@@ -1,0 +1,504 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"cicd/internal/artifact"
+	"cicd/internal/build"
+	"cicd/internal/buildworker"
+	"cicd/internal/config"
+	"cicd/internal/controlrepo"
+	"cicd/internal/execution"
+	"cicd/internal/github"
+	"cicd/internal/localdata"
+	"cicd/internal/polling"
+	"cicd/internal/source"
+	"cicd/internal/web"
+)
+
+type serveOptions struct {
+	components        map[string]bool
+	workspace         string
+	addr              string
+	pollInterval      time.Duration
+	workerConcurrency int
+	infoComponent     web.InfoComponent
+	apiURL            string
+	apiTokenEnv       string
+}
+
+func runServeComponents(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	options, err := parseServeOptions(args)
+	if errors.Is(err, flag.ErrHelp) {
+		printServeUsage(out)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if options == nil {
+		return nil
+	}
+	workspacePath, err := resolveWorkspace(options.workspace, lookup)
+	if err != nil {
+		return err
+	}
+	if options.components["webhook"] && env(lookup, "CICD_WEBHOOK_SECRET") == "" {
+		return fmt.Errorf("CICD_WEBHOOK_SECRET must be set to start the GitHub webhook listener")
+	}
+
+	cfg, err := config.Load(workspacePath, "", lookup)
+	if err != nil {
+		return err
+	}
+	authToken := ""
+	if cfg.AuthTokenRef == "env:CICD_AUTH_TOKEN" {
+		authToken = env(lookup, "CICD_AUTH_TOKEN")
+	}
+	if err := validateServeInfoURLToken(*options, lookup, authToken); err != nil {
+		return err
+	}
+	if options.components["ui"] {
+		workspace, err := filepath.Abs(workspacePath)
+		if err != nil {
+			return fmt.Errorf("resolve workspace path: %w", err)
+		}
+		if err := os.MkdirAll(workspace, 0o700); err != nil {
+			return fmt.Errorf("create workspace %q: %w", workspace, err)
+		}
+		if err := configureControlRepo(&cfg, bufio.NewReader(in), out); err != nil {
+			return err
+		}
+		if err := config.Save(cfg); err != nil {
+			return err
+		}
+	}
+
+	needsControlRepo := options.components["ui"] || options.components["webhook"] || options.components["poll"]
+	var controlRepository *controlrepo.Repository
+	if needsControlRepo {
+		if cfg.ControlRepo == "" {
+			return fmt.Errorf("control repo is not configured; run 'cicd %s' or set CICD_CONTROL_REPO", workspacePath)
+		}
+		controlRepository, err = controlrepo.Open(cfg.ControlRepo)
+		if err != nil {
+			return err
+		}
+		if err := controlRepository.Sync(context.Background()); err != nil {
+			return err
+		}
+	}
+
+	infoNeedsStore := options.components["info"] && options.infoComponent != web.InfoComponentUI
+	needsStore := options.components["ui"] || options.components["webhook"] ||
+		options.components["poll"] || options.components["worker"] || infoNeedsStore
+	var store *localdata.Store
+	var workspace string
+	if needsStore {
+		store, workspace, err = openStore(workspacePath)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+	}
+	if store != nil && (options.components["ui"] || options.components["webhook"]) {
+		if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace); err != nil {
+			return err
+		}
+	}
+
+	mux := serveMux(options, cfg, store, controlRepository, workspace, lookup, authToken)
+
+	if options.components["ui"] {
+		fmt.Fprintf(out, "CI/CD local web UI: http://%s/\n", options.addr)
+	}
+	if options.components["info"] {
+		if options.infoComponent == web.InfoComponentAPI {
+			fmt.Fprintf(out, "CI/CD diagnostics API: http://%s/info/api/diagnostics\n", options.addr)
+		} else {
+			fmt.Fprintf(out, "CI/CD instance information: http://%s/info/\n", options.addr)
+		}
+	}
+	if options.components["webhook"] {
+		fmt.Fprintf(out, "GitHub webhook listener: http://%s/github/webhook\n", options.addr)
+	}
+
+	var runners []func(context.Context) error
+	if options.components["ui"] || options.components["info"] || options.components["webhook"] {
+		fmt.Fprintln(out, "Press Ctrl+C to exit.")
+		runners = append(runners, func(ctx context.Context) error {
+			return runHTTPServer(ctx, options.addr, mux)
+		})
+	}
+	if options.components["poll"] {
+		poller := polling.Poller{
+			ControlRepo: controlRepository,
+			Store:       store,
+			Git:         &source.Git{Root: filepath.Join(workspace, "repositories")},
+			Queue:       store,
+			QueueLimit:  queueLimit(cfg),
+			Concurrency: polling.DefaultConcurrency,
+		}
+		runners = append(runners, func(ctx context.Context) error {
+			return runPollService(ctx, &poller, options.pollInterval, out)
+		})
+	}
+	if options.components["worker"] {
+		concurrency := options.workerConcurrency
+		if concurrency == -1 {
+			concurrency = cfg.BuildConcurrency
+		}
+		if concurrency < 1 {
+			concurrency = 2
+		}
+		hostname, err := os.Hostname()
+		if err != nil {
+			return fmt.Errorf("read worker hostname: %w", err)
+		}
+		runners = append(runners, func(ctx context.Context) error {
+			return runWorkerService(ctx, store, workspace, hostname, concurrency, out)
+		})
+	}
+	return runServeRunners(runners)
+}
+
+func parseServeOptions(args []string) (*serveOptions, error) {
+	if len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+		return nil, flag.ErrHelp
+	}
+	options := &serveOptions{
+		addr:          "127.0.0.1:8080",
+		pollInterval:  5 * time.Minute,
+		infoComponent: web.InfoComponentBoth,
+	}
+	componentNames := map[string]bool{
+		"ui": true, "info": true, "webhook": true, "poll": true, "worker": true,
+	}
+	valueFlags := map[string]bool{
+		"workspace": true, "addr": true, "poll-interval": true, "worker-concurrency": true,
+		"component": true, "api-url": true, "api-token-env": true,
+	}
+	var selected []string
+	var positional []string
+	var flagArgs []string
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if strings.HasPrefix(arg, "-") {
+			flagArgs = append(flagArgs, arg)
+			name := strings.TrimLeft(arg, "-")
+			hasValue := strings.Contains(name, "=")
+			name = strings.SplitN(name, "=", 2)[0]
+			if valueFlags[name] && !hasValue {
+				if index+1 == len(args) {
+					return nil, fmt.Errorf("option --%s requires a value", name)
+				}
+				index++
+				flagArgs = append(flagArgs, args[index])
+			}
+			continue
+		}
+		if componentNames[arg] {
+			selected = append(selected, arg)
+		} else {
+			positional = append(positional, arg)
+		}
+	}
+
+	flags := flag.NewFlagSet("cicd serve", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&options.workspace, "workspace", "", "workspace directory (defaults to CICD_WORKSPACE)")
+	flags.StringVar(&options.addr, "addr", options.addr, "shared HTTP listen address")
+	pollInterval := flags.Duration("poll-interval", options.pollInterval, "poll interval (for example, 5m)")
+	flags.IntVar(&options.workerConcurrency, "worker-concurrency", -1, "number of concurrent build workers")
+	infoComponent := flags.String("component", string(options.infoComponent), "info surface: both, api, or ui")
+	flags.StringVar(&options.apiURL, "api-url", "", "diagnostics API endpoint used by info UI-only mode")
+	flags.StringVar(&options.apiTokenEnv, "api-token-env", "", "environment variable containing the upstream API bearer token")
+	if err := flags.Parse(flagArgs); err != nil {
+		return nil, err
+	}
+	if len(positional) > 1 {
+		return nil, fmt.Errorf("usage: cicd serve [ui] [info] [webhook] [poll] [worker] [flags] [workspace]")
+	}
+	if len(selected) == 0 && len(positional) > 0 {
+		return nil, fmt.Errorf("unknown serve component %q; run 'cicd serve --help'", positional[0])
+	}
+	if len(positional) == 1 {
+		if options.workspace != "" {
+			return nil, fmt.Errorf("provide the workspace either positionally or with --workspace, not both")
+		}
+		options.workspace = positional[0]
+	}
+
+	options.components = make(map[string]bool)
+	for _, name := range selected {
+		if options.components[name] {
+			return nil, fmt.Errorf("serve component %q was specified more than once", name)
+		}
+		options.components[name] = true
+	}
+	if len(selected) == 0 {
+		for name := range componentNames {
+			options.components[name] = true
+		}
+	}
+	if *pollInterval <= 0 {
+		return nil, fmt.Errorf("poll interval must be a positive Go duration (for example, 5m)")
+	}
+	options.pollInterval = *pollInterval
+	if options.workerConcurrency == 0 || options.workerConcurrency < -1 {
+		return nil, fmt.Errorf("worker concurrency must be a positive integer")
+	}
+	options.infoComponent = web.InfoComponent(*infoComponent)
+	if options.infoComponent != web.InfoComponentBoth &&
+		options.infoComponent != web.InfoComponentAPI &&
+		options.infoComponent != web.InfoComponentUI {
+		return nil, fmt.Errorf("invalid info component %q; choose both, api, or ui", *infoComponent)
+	}
+	if !options.components["info"] && (options.apiURL != "" || options.apiTokenEnv != "" ||
+		options.infoComponent != web.InfoComponentBoth) {
+		return nil, fmt.Errorf("--component, --api-url, and --api-token-env require the info component")
+	}
+	if options.components["info"] && options.infoComponent == web.InfoComponentUI {
+		if err := validateDiagnosticsURL(options.apiURL); err != nil {
+			return nil, err
+		}
+	} else if options.apiURL != "" || options.apiTokenEnv != "" {
+		return nil, fmt.Errorf("--api-url and --api-token-env are only valid with --component ui")
+	}
+	return options, nil
+}
+
+func serveMux(
+	options *serveOptions,
+	cfg config.Config,
+	store *localdata.Store,
+	controlRepository *controlrepo.Repository,
+	workspace string,
+	lookup config.LookupEnv,
+	authToken string,
+) http.Handler {
+	var uiHandler http.Handler
+	if options.components["ui"] {
+		uiHandler = web.Handler{
+			Store: store, Queue: store, QueueLimit: queueLimit(cfg), AuthToken: authToken,
+			ShowInfo: options.components["info"] && options.infoComponent != web.InfoComponentAPI,
+		}
+	}
+	var infoHandler http.Handler
+	if options.components["info"] {
+		var reporter web.OperationalReporter
+		if options.infoComponent != web.InfoComponentUI {
+			reporter = store
+		}
+		apiToken := ""
+		if options.apiTokenEnv != "" {
+			apiToken = env(lookup, options.apiTokenEnv)
+		}
+		infoHandler = web.InfoHandler{
+			Component: options.infoComponent, Operations: reporter, QueueLimit: queueLimit(cfg),
+			AuthToken: authToken, DiagnosticsURL: options.apiURL, DiagnosticsToken: apiToken,
+			BasePath:       "/info",
+			ShowNavigation: options.components["ui"] && options.infoComponent != web.InfoComponentAPI,
+		}
+	}
+	var webhookHandler http.Handler
+	if options.components["webhook"] {
+		secret := env(lookup, "CICD_WEBHOOK_SECRET")
+		webhookHandler = github.WebhookHandler{
+			Secret: secret, Queue: store, QueueLimit: queueLimit(cfg), Store: store,
+			ControlRepo: controlRepository,
+			OnControlRepoSync: func(ctx context.Context) error {
+				return refreshConfiguredRepositories(ctx, controlRepository, store, workspace)
+			},
+		}
+	}
+	return composeServeMux(options, uiHandler, infoHandler, webhookHandler)
+}
+
+func composeServeMux(
+	options *serveOptions,
+	uiHandler http.Handler,
+	infoHandler http.Handler,
+	webhookHandler http.Handler,
+) http.Handler {
+	mux := http.NewServeMux()
+	if infoHandler != nil {
+		mux.HandleFunc("/info", func(writer http.ResponseWriter, request *http.Request) {
+			http.Redirect(writer, request, "/info/", http.StatusTemporaryRedirect)
+		})
+		mux.Handle("/info/", http.StripPrefix("/info", infoHandler))
+	}
+	if webhookHandler != nil {
+		mux.Handle("/github/webhook", webhookHandler)
+	}
+	if uiHandler != nil {
+		mux.Handle("/", uiHandler)
+	} else if infoHandler != nil && options.infoComponent != web.InfoComponentAPI {
+		mux.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
+			http.Redirect(writer, request, "/info/", http.StatusTemporaryRedirect)
+		})
+	} else {
+		mux.HandleFunc("/", http.NotFound)
+	}
+	return mux
+}
+
+func runHTTPServer(ctx context.Context, addr string, handler http.Handler) error {
+	server := &http.Server{Addr: addr, Handler: handler}
+	result := make(chan error, 1)
+	go func() {
+		result <- server.ListenAndServe()
+	}()
+	select {
+	case err := <-result:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownContext); err != nil {
+			_ = server.Close()
+			return fmt.Errorf("shut down HTTP server: %w", err)
+		}
+		if err := <-result; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return ctx.Err()
+	}
+}
+
+func runServeRunners(runners []func(context.Context) error) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	errorsFound := make(chan error, len(runners))
+	var group sync.WaitGroup
+	for _, runner := range runners {
+		group.Add(1)
+		go func(run func(context.Context) error) {
+			defer group.Done()
+			if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				errorsFound <- err
+				stop()
+			}
+		}(runner)
+	}
+	var runErr error
+	select {
+	case runErr = <-errorsFound:
+	case <-ctx.Done():
+	}
+	stop()
+	group.Wait()
+	if runErr == nil {
+		select {
+		case runErr = <-errorsFound:
+		default:
+		}
+	}
+	return runErr
+}
+
+func runPollService(ctx context.Context, poller *polling.Poller, interval time.Duration, out io.Writer) error {
+	fmt.Fprintf(out, "Git polling service: checking all branches every %s (up to %d repositories concurrently).\n",
+		interval, polling.DefaultConcurrency)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		stats, err := poller.Poll(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		fmt.Fprintf(out, "Polling complete: checked %d repositories; queued %d builds.\n",
+			stats.Repositories, stats.BuildsQueued)
+		if err != nil {
+			fmt.Fprintf(out, "Polling errors: %v\n", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func runWorkerService(
+	ctx context.Context,
+	store *localdata.Store,
+	workspace string,
+	hostname string,
+	concurrency int,
+	out io.Writer,
+) error {
+	service := &build.Service{
+		Workspace: workspace,
+		Store:     store,
+		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
+		Docker:    execution.DockerCLI{},
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+	}
+	fmt.Fprintf(out, "Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
+	var workers sync.WaitGroup
+	for index := 0; index < concurrency; index++ {
+		workers.Add(1)
+		go func(index int) {
+			defer workers.Done()
+			workerID := fmt.Sprintf("%s-%d-%d", hostname, os.Getpid(), index+1)
+			runner := buildworker.Worker{
+				ID:       workerID,
+				Queue:    store,
+				Executor: service,
+				OnBuildFailure: func(job localdata.BuildJob, err error) {
+					fmt.Fprintf(out, "Build queue job %d failed: %v\n", job.ID, err)
+				},
+			}
+			for ctx.Err() == nil {
+				if err := runner.Run(ctx); err != nil && ctx.Err() == nil {
+					fmt.Fprintf(out, "Build worker %s: %v\n", workerID, err)
+					timer := time.NewTimer(time.Second)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+					case <-timer.C:
+					}
+				}
+			}
+		}(index)
+	}
+	<-ctx.Done()
+	workers.Wait()
+	fmt.Fprintln(out, "Build worker stopped.")
+	return ctx.Err()
+}
+
+func validateServeInfoURLToken(options serveOptions, lookup config.LookupEnv, authToken string) error {
+	if options.apiTokenEnv == "" {
+		return nil
+	}
+	apiToken := env(lookup, options.apiTokenEnv)
+	if apiToken == "" {
+		return fmt.Errorf("upstream API token environment variable %q is not set", options.apiTokenEnv)
+	}
+	if authToken == "" {
+		return fmt.Errorf("CICD_AUTH_TOKEN must be set to protect the UI-only proxy when --api-token-env is used")
+	}
+	endpoint, _ := url.Parse(options.apiURL)
+	if endpoint.Scheme != "https" {
+		return fmt.Errorf("--api-token-env requires an https --api-url")
+	}
+	return nil
+}
