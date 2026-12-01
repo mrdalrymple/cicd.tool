@@ -281,6 +281,38 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 	return result, rows.Err()
 }
 
+func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) ([]build.Run, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,repository_id,commit_sha,status,trigger_source,
+		started_at,finished_at,error,attempts,effective_identity FROM runs
+		WHERE repository_id=? AND commit_sha=? ORDER BY started_at DESC`, repositoryID, commit)
+	if err != nil {
+		return nil, fmt.Errorf("list builds for repository %q commit %q: %w", repositoryID, commit, err)
+	}
+	defer rows.Close()
+	var result []build.Run
+	for rows.Next() {
+		var run build.Run
+		var started, finished string
+		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
+			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity); err != nil {
+			return nil, fmt.Errorf("read build for commit %q: %w", commit, err)
+		}
+		if run.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
+			return nil, fmt.Errorf("parse build start time: %w", err)
+		}
+		if finished != "" {
+			if run.FinishedAt, err = time.Parse(time.RFC3339Nano, finished); err != nil {
+				return nil, fmt.Errorf("parse build finish time: %w", err)
+			}
+		}
+		result = append(result, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate builds for commit %q: %w", commit, err)
+	}
+	return result, nil
+}
+
 func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT run_id,name,status,started_at,finished_at,error,output_hash
 		FROM stage_runs WHERE run_id=? ORDER BY started_at,name`, runID)

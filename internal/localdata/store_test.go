@@ -36,6 +36,22 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 	if err := store.SaveRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
+	otherCommit := run
+	otherCommit.ID = "run-2"
+	otherCommit.Commit = "def456"
+	if err := store.SaveRun(ctx, otherCommit); err != nil {
+		t.Fatal(err)
+	}
+	otherRepository := run
+	otherRepository.ID = "run-3"
+	otherRepository.Repository = "another-repository"
+	if err := store.SaveRun(ctx, otherRepository); err != nil {
+		t.Fatal(err)
+	}
+	commitRuns, err := store.RunsForCommit(ctx, repo.ID, run.Commit)
+	if err != nil || len(commitRuns) != 1 || commitRuns[0].ID != run.ID {
+		t.Fatalf("builds for repository commit = %#v err=%v; want only run-1", commitRuns, err)
+	}
 	if err := store.SaveStage(ctx, build.StageRun{RunID: run.ID, Name: "build", Status: "succeeded", StartedAt: run.StartedAt}); err != nil {
 		t.Fatal(err)
 	}

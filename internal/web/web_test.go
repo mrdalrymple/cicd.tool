@@ -14,7 +14,10 @@ import (
 type testStore struct{}
 
 func (testStore) Repositories(context.Context) ([]build.Repository, error) {
-	return []build.Repository{{ID: "repo-1", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}}, nil
+	return []build.Repository{{
+		ID: "repo-1", URL: "https://github.com/acme/tool.git", FullName: "acme/tool",
+		Branches: []build.Branch{{Name: "main", Head: strings.Repeat("a", 40)}},
+	}}, nil
 }
 
 type emptyRepositoryStore struct {
@@ -29,8 +32,20 @@ func (testStore) Runs(context.Context, string) ([]build.Run, error) {
 	return []build.Run{{ID: "run-1", Repository: "repo-1", Commit: strings.Repeat("a", 40), Status: "succeeded", StartedAt: time.Unix(1, 0).UTC()}}, nil
 }
 
+func (testStore) RunsForCommit(context.Context, string, string) ([]build.Run, error) {
+	return []build.Run{{ID: "run-1", Repository: "repo-1", Commit: strings.Repeat("a", 40),
+		Status: "succeeded", Trigger: "manual", StartedAt: time.Unix(1, 0).UTC(), Attempts: 1}}, nil
+}
+
 func (testStore) Stages(context.Context, string) ([]build.StageRun, error) {
 	return []build.StageRun{{RunID: "run-1", Name: "build", Status: "succeeded"}}, nil
+}
+
+type testRepositoryGit struct{}
+
+func (testRepositoryGit) Commits(context.Context, string, string) ([]build.Commit, error) {
+	return []build.Commit{{SHA: strings.Repeat("a", 40), Message: "first", Author: "Test",
+		AuthoredAt: time.Unix(1, 0).UTC()}}, nil
 }
 
 type testQueue struct {
@@ -62,13 +77,14 @@ func (q *testQueue) CancelBuilds(context.Context) (int, error) {
 
 func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	queue := &testQueue{}
-	handler := Handler{Store: testStore{}, Queue: queue}
+	handler := Handler{Store: testStore{}, Git: testRepositoryGit{}, Queue: queue}
 
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
 	if response.Code != http.StatusOK ||
 		!strings.Contains(response.Body.String(), `id="repositories"`) ||
 		!strings.Contains(response.Body.String(), "repository.FullName") ||
+		!strings.Contains(response.Body.String(), "'/repositories/' + encodeURIComponent(repository.ID)") ||
 		!strings.Contains(response.Body.String(), "navigator.clipboard.writeText(repository.URL)") ||
 		!strings.Contains(response.Body.String(), "open.target = '_blank'") ||
 		!strings.Contains(response.Body.String(), "open.rel = 'noopener noreferrer'") ||
@@ -80,6 +96,34 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/repositories", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "acme/tool") {
 		t.Fatalf("repositories response = %d %q", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/repositories/repo-1", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "loadBranch") ||
+		!strings.Contains(response.Body.String(), "loadBuilds") {
+		t.Fatalf("repository page response = %d %q", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/api/repositories/repo-1/commits?branch=main", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"message":"first"`) {
+		t.Fatalf("repository commits response = %d %q", response.Code, response.Body.String())
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/api/repositories/repo-1/commits?branch=not-a-branch", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("unknown branch response = %d %q, want 404", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/api/repositories/repo-1/commits/"+strings.Repeat("a", 40)+"/builds", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"stages"`) ||
+		!strings.Contains(response.Body.String(), `"manual"`) {
+		t.Fatalf("commit builds response = %d %q", response.Code, response.Body.String())
 	}
 
 	response = httptest.NewRecorder()

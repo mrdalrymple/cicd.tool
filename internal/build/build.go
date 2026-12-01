@@ -30,6 +30,13 @@ type Branch struct {
 	Head string
 }
 
+type Commit struct {
+	SHA        string    `json:"sha"`
+	Message    string    `json:"message"`
+	Author     string    `json:"author"`
+	AuthoredAt time.Time `json:"authored_at"`
+}
+
 type TriggerRequest struct {
 	RepositoryURL string
 	Ref           string

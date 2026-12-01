@@ -312,6 +312,7 @@ func serveMux(
 	if options.components["ui"] {
 		uiHandler = web.Handler{
 			Store: store, Queue: store, QueueLimit: queueLimit(cfg), AuthToken: authToken,
+			Git:      &source.Git{Root: filepath.Join(workspace, "repositories")},
 			ShowInfo: options.components["info"] && options.infoComponent != web.InfoComponentAPI,
 		}
 	}

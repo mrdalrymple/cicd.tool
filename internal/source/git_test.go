@@ -53,6 +53,14 @@ func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
 	if len(repository.Branches) != 1 || repository.Branches[0].Head != secondCommit {
 		t.Fatalf("refreshed branch = %#v, want head %s", repository.Branches, secondCommit)
 	}
+	commits, err := git.Commits(context.Background(), remote, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 2 || commits[0].SHA != secondCommit || commits[0].Message != "second" ||
+		commits[1].SHA != firstCommit || commits[1].Author != "Test" || commits[0].AuthoredAt.IsZero() {
+		t.Fatalf("main branch commits = %#v", commits)
+	}
 	if err := git.EnsureCommit(context.Background(), remote, firstCommit); err != nil {
 		t.Fatalf("ensure event commit after branch advanced: %v", err)
 	}

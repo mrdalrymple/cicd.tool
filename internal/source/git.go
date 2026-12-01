@@ -105,6 +105,39 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 	return nil
 }
 
+func (g *Git) Commits(ctx context.Context, repositoryURL, branch string) ([]build.Commit, error) {
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return nil, err
+	}
+	unlock := lockMirror(mirror)
+	defer unlock()
+
+	output, err := g.command(ctx, "--git-dir", mirror, "log", "--max-count=100",
+		"--format=%H%x00%s%x00%an%x00%aI", "refs/heads/"+branch)
+	if err != nil {
+		return nil, fmt.Errorf("list commits for branch %q: %w: %s", branch, err, strings.TrimSpace(string(output)))
+	}
+	commits := make([]build.Commit, 0)
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\x00")
+		if len(fields) != 4 {
+			return nil, fmt.Errorf("Git returned an invalid commit for branch %q", branch)
+		}
+		authoredAt, err := time.Parse(time.RFC3339, fields[3])
+		if err != nil {
+			return nil, fmt.Errorf("parse commit time for %q: %w", fields[0], err)
+		}
+		commits = append(commits, build.Commit{
+			SHA: fields[0], Message: fields[1], Author: fields[2], AuthoredAt: authoredAt.UTC(),
+		})
+	}
+	return commits, nil
+}
+
 func (g *Git) Checkout(ctx context.Context, repositoryURL, commit, destination string) error {
 	mirror, err := g.mirrorPath(repositoryURL)
 	if err != nil {
