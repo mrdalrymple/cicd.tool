@@ -22,7 +22,7 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "cicd [--control-repo PATH] [workspace]") ||
 		!strings.Contains(output.String(), "--control-repo") ||
-		!strings.Contains(output.String(), "cicd serve <ui|info|webhook|poll|worker>") {
+		!strings.Contains(output.String(), "cicd serve <subcommand> [arguments]") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())
 	}
 }
@@ -33,6 +33,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
+		"cicd serve <subcommand> [arguments]",
 		"cicd serve ui [workspace] [listen-address]",
 		"cicd serve info [--component both|api|ui] [--api-url URL]",
 		"cicd serve webhook [workspace] [listen-address]",

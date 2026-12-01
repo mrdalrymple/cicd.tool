@@ -437,7 +437,7 @@ func runServe(args []string, in io.Reader, out io.Writer, lookup config.LookupEn
 		printServeUsage(out)
 		return nil
 	default:
-		return fmt.Errorf("unknown serve command %q; usage: cicd serve <ui|info|webhook|poll|worker>", args[0])
+		return fmt.Errorf("unknown serve subcommand %q; run 'cicd serve --help'", args[0])
 	}
 }
 
@@ -899,7 +899,7 @@ func printUsage(out io.Writer) {
   cicd repo <add|refresh|list> [workspace] [github-url]
   cicd run [workspace] <github-url> <commit>
   cicd runs [workspace] [run-id]
-  cicd serve <ui|info|webhook|poll|worker> [workspace] [listen-address|poll-interval|concurrency]
+  cicd serve <subcommand> [arguments]
 
 Commands:
   [workspace]  Use this workspace or CICD_WORKSPACE; run first-time setup when needed
@@ -912,14 +912,16 @@ Commands:
 
 func printServeUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  cicd serve <ui|info|webhook|poll|worker> [workspace] [listen-address|poll-interval|concurrency]
+  cicd serve <subcommand> [arguments]
+
+Subcommands:
   cicd serve ui [workspace] [listen-address]
   cicd serve info [--component both|api|ui] [--api-url URL] [--api-token-env NAME] [workspace] [listen-address]
   cicd serve webhook [workspace] [listen-address]
   cicd serve poll [workspace] [poll-interval]
   cicd serve worker [workspace] [concurrency]
 
-Servers:
+Descriptions:
   ui       Start the local loopback web UI and JSON API
   info     Show operational queue and build timing information
   webhook  Listen for signed GitHub push events at /github/webhook
