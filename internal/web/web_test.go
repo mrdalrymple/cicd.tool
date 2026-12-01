@@ -157,6 +157,10 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 		Queue:             build.QueueStats{Queued: 2, Running: 1},
 		BuildStartsByHour: []build.BuildStartBucket{{Weekday: "Monday", Hour: 10, Count: 3}},
 		QueueWaitSamples:  2,
+		Events: []build.Event{{
+			Kind: "control_repo_updated", Message: "Control repository updated from old-sha to new-sha",
+			CurrentSHA: "old-sha", UpdatedSHA: "new-sha", OccurredAt: time.Unix(1, 0).UTC(),
+		}},
 	}}
 	handler := InfoHandler{Operations: reporter, QueueLimit: 50}
 
@@ -170,8 +174,18 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":2`) ||
 		!strings.Contains(response.Body.String(), `"queue_limit":50`) ||
-		!strings.Contains(response.Body.String(), `"weekday":"Monday"`) {
+		!strings.Contains(response.Body.String(), `"weekday":"Monday"`) ||
+		!strings.Contains(response.Body.String(), `"current_sha":"old-sha"`) ||
+		!strings.Contains(response.Body.String(), `"updated_sha":"new-sha"`) {
 		t.Fatalf("diagnostics response = %d %q", response.Code, response.Body.String())
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, `id="events"`) ||
+		!strings.Contains(body, "Recent events (last 10)") ||
+		!strings.Contains(body, "document.createTextNode(event.message)") {
+		t.Fatalf("dashboard does not render recent events above the queue: %d %q", response.Code, body)
 	}
 }
 

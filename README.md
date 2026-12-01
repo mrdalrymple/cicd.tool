@@ -54,7 +54,7 @@ On first startup, choose a local control-repo location. If it is not already a G
 
 The local UI/API binds to loopback by default; the build queue is stored in the workspace SQLite database. Set `CICD_AUTH_TOKEN` to require a bearer token for API access. Docker stages remain Linux-oriented unless a compatible platform/backend is configured. Kubernetes, Windows physical-worker dispatch, hosted database/storage integrations, and remote secret stores remain optional deployment integrations.
 
-Operational information is available out of the box through `serve info`: it summarizes queue state, queue wait time, and build start patterns. We favor useful built-in views with clean reporting boundaries; future integrations (for example, exporting operational data to Splunk) can build on these without delaying current features or requiring users to assemble a monitoring stack.
+Operational information is available out of the box through `serve info`: it summarizes queue state, queue wait time, build start patterns, and the ten most recent control-repo update events. Polling logs each control-repo refresh and prints the local SHA and any updated SHA; when the SHA changes, the event log records both commits. We favor useful built-in views with clean reporting boundaries; future integrations (for example, exporting operational data to Splunk) can build on these without delaying current features or requiring users to assemble a monitoring stack.
 
 ## More detail
 

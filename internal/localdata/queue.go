@@ -285,6 +285,13 @@ func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (bui
 	if result.QueueWaitSamples > 0 {
 		result.AverageQueueTimeSeconds = totalQueueTime.Seconds() / float64(result.QueueWaitSamples)
 	}
+	if err := rows.Close(); err != nil {
+		return build.OperationalStats{}, fmt.Errorf("close build queue wait sample rows: %w", err)
+	}
+	result.Events, err = s.RecentEvents(ctx, 10)
+	if err != nil {
+		return build.OperationalStats{}, err
+	}
 	return result, nil
 }
 

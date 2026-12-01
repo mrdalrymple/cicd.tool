@@ -3,6 +3,7 @@ package localdata
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -81,6 +82,36 @@ func TestStorePersistsPollingSnapshotsIndependently(t *testing.T) {
 	heads, exists, err = store.PollingHeads(ctx, repositoryURL)
 	if err != nil || !exists || len(heads) != 1 || heads["main"] != "second" {
 		t.Fatalf("replaced polling snapshot = %#v, exists=%v, err=%v; want only updated main head", heads, exists, err)
+	}
+}
+
+func TestStoreReturnsMostRecentEventsNewestFirst(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for index := 1; index <= 12; index++ {
+		event := build.Event{
+			Kind: "control_repo_updated", Message: "update " + strconv.Itoa(index),
+			CurrentSHA: "old", UpdatedSHA: "new", OccurredAt: time.Unix(int64(index), 0).UTC(),
+		}
+		if err := store.RecordEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := store.RecentEvents(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 10 || events[0].Message != "update 12" || events[9].Message != "update 3" ||
+		events[0].CurrentSHA != "old" || events[0].UpdatedSHA != "new" {
+		t.Fatalf("recent events = %#v, want the latest ten in newest-first order", events)
+	}
+	stats, err := store.BuildOperationalStats(ctx, time.Now().UTC().Add(-time.Hour))
+	if err != nil || len(stats.Events) != 10 || stats.Events[0].Message != "update 12" {
+		t.Fatalf("operational stats events = %#v, err=%v; want recent event log", stats.Events, err)
 	}
 }
 

@@ -61,6 +61,16 @@ type OperationalStats struct {
 	BuildStartsByHour       []BuildStartBucket `json:"build_starts_by_hour"`
 	AverageQueueTimeSeconds float64            `json:"average_queue_time_seconds"`
 	QueueWaitSamples        int                `json:"queue_wait_samples"`
+	Events                  []Event            `json:"events"`
+}
+
+type Event struct {
+	ID         int64     `json:"id"`
+	Kind       string    `json:"kind"`
+	Message    string    `json:"message"`
+	CurrentSHA string    `json:"current_sha,omitempty"`
+	UpdatedSHA string    `json:"updated_sha,omitempty"`
+	OccurredAt time.Time `json:"occurred_at"`
 }
 
 type Run struct {

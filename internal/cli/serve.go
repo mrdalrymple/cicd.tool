@@ -156,6 +156,7 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 			Queue:       store,
 			QueueLimit:  queueLimit(cfg),
 			Concurrency: polling.DefaultConcurrency,
+			Log:         out,
 		}
 		runners = append(runners, func(ctx context.Context) error {
 			return runPollService(ctx, &poller, options.pollInterval, out)

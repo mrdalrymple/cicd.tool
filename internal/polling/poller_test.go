@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -99,6 +100,48 @@ func TestPollSeedsNewRepositoryWithoutBuildingExistingHeads(t *testing.T) {
 	if err != nil || stats.BuildsQueued != 1 || len(queue.requests) != 1 ||
 		queue.requests[0].Commit != "second" {
 		t.Fatalf("updated poll stats=%+v requests=%+v err=%v; want changed head queued", stats, queue.requests, err)
+	}
+}
+
+func TestPollLogsAndRecordsControlRepoUpdate(t *testing.T) {
+	const repositoryURL = "https://github.com/acme/tool.git"
+	controlRepo := &fakeControlRepo{
+		registrations: []controlrepo.Registration{{URL: repositoryURL}},
+		head:          "before-sha",
+		syncHead:      "after-sha",
+	}
+	store := &memoryStore{}
+	var log strings.Builder
+	poller := Poller{
+		ControlRepo: controlRepo,
+		Store:       store,
+		Git: &fakeGit{repos: map[string]build.Repository{
+			repositoryURL: {URL: repositoryURL},
+		}},
+		Queue: &recordingQueue{},
+		Log:   &log,
+	}
+
+	if _, err := poller.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.events) != 1 {
+		t.Fatalf("recorded events = %#v, want one control-repo update", store.events)
+	}
+	event := store.events[0]
+	if event.Kind != "control_repo_updated" || event.CurrentSHA != "before-sha" ||
+		event.UpdatedSHA != "after-sha" || !strings.Contains(event.Message, "before-sha to after-sha") {
+		t.Fatalf("recorded event = %+v, want before/after control-repo SHAs", event)
+	}
+	if _, err := poller.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantLog := "Control repo SHA: before-sha.\nControl repo updated: before-sha -> after-sha.\n"
+	if log.String() != wantLog {
+		t.Fatalf("polling log = %q, want only startup SHA and update line %q", log.String(), wantLog)
+	}
+	if len(store.events) != 1 {
+		t.Fatalf("recorded events after unchanged poll = %d, want one", len(store.events))
 	}
 }
 
@@ -200,9 +243,18 @@ func TestPollBoundsRepositoryConcurrency(t *testing.T) {
 
 type fakeControlRepo struct {
 	registrations []controlrepo.Registration
+	head          string
+	syncHead      string
 }
 
-func (*fakeControlRepo) Sync(context.Context) error { return nil }
+func (r *fakeControlRepo) Head(context.Context) (string, error) { return r.head, nil }
+
+func (r *fakeControlRepo) Sync(context.Context) error {
+	if r.syncHead != "" {
+		r.head = r.syncHead
+	}
+	return nil
+}
 
 func (r *fakeControlRepo) Repositories(context.Context) ([]controlrepo.Registration, error) {
 	return r.registrations, nil
@@ -213,6 +265,14 @@ type memoryStore struct {
 	repositories map[string]build.Repository
 	heads        map[string]map[string]string
 	snapshots    map[string]bool
+	events       []build.Event
+}
+
+func (s *memoryStore) RecordEvent(_ context.Context, event build.Event) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, event)
+	return nil
 }
 
 func (s *memoryStore) SaveRepository(_ context.Context, repository build.Repository) error {

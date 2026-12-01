@@ -65,6 +65,14 @@ func (r *Repository) MatchesRemote(ctx context.Context, candidate string) (bool,
 	return normalizeRemote(remote) == normalizeRemote(candidate), nil
 }
 
+func (r *Repository) Head(ctx context.Context) (string, error) {
+	output, err := r.run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("read control repo HEAD: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
 func (r *Repository) Repositories(context.Context) ([]Registration, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

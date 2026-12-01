@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 
 	"cicd/internal/build"
@@ -15,11 +16,13 @@ import (
 const DefaultConcurrency = 4
 
 type ControlRepository interface {
+	Head(context.Context) (string, error)
 	Sync(context.Context) error
 	Repositories(context.Context) ([]controlrepo.Registration, error)
 }
 
 type RepositoryStore interface {
+	RecordEvent(context.Context, build.Event) error
 	PollingHeads(context.Context, string) (map[string]string, bool, error)
 	SavePollingHeads(context.Context, string, map[string]string) error
 	SaveRepository(context.Context, build.Repository) error
@@ -41,6 +44,10 @@ type Poller struct {
 	Queue       Queue
 	Concurrency int
 	QueueLimit  int
+	Log         io.Writer
+
+	controlRepoMu      sync.Mutex
+	startupSHAReported bool
 }
 
 type Stats struct {
@@ -52,8 +59,19 @@ func (p *Poller) Poll(ctx context.Context) (Stats, error) {
 	if p.ControlRepo == nil || p.Store == nil || p.Git == nil || p.Queue == nil {
 		return Stats{}, fmt.Errorf("poller dependencies are not configured")
 	}
-	if err := p.ControlRepo.Sync(ctx); err != nil {
-		return Stats{}, fmt.Errorf("sync control repo: %w", err)
+	currentSHA, updatedSHA, err := p.syncControlRepo(ctx)
+	if err != nil {
+		return Stats{}, err
+	}
+	if currentSHA != updatedSHA {
+		if err := p.Store.RecordEvent(ctx, build.Event{
+			Kind:       "control_repo_updated",
+			Message:    fmt.Sprintf("Control repository updated from %s to %s", currentSHA, updatedSHA),
+			CurrentSHA: currentSHA,
+			UpdatedSHA: updatedSHA,
+		}); err != nil {
+			return Stats{}, fmt.Errorf("record control repo update event: %w", err)
+		}
 	}
 	registrations, err := p.ControlRepo.Repositories(ctx)
 	if err != nil {
@@ -119,6 +137,31 @@ func (p *Poller) Poll(ctx context.Context) (Stats, error) {
 		return stats, fmt.Errorf("poll results incomplete: checked %d of %d repositories", stats.Repositories, sent)
 	}
 	return stats, errors.Join(pollErrors...)
+}
+
+func (p *Poller) syncControlRepo(ctx context.Context) (string, string, error) {
+	p.controlRepoMu.Lock()
+	defer p.controlRepoMu.Unlock()
+
+	currentSHA, err := p.ControlRepo.Head(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("read current control repo SHA: %w", err)
+	}
+	if p.Log != nil && !p.startupSHAReported {
+		fmt.Fprintf(p.Log, "Control repo SHA: %s.\n", currentSHA)
+		p.startupSHAReported = true
+	}
+	if err := p.ControlRepo.Sync(ctx); err != nil {
+		return "", "", fmt.Errorf("sync control repo: %w", err)
+	}
+	updatedSHA, err := p.ControlRepo.Head(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("read refreshed control repo SHA: %w", err)
+	}
+	if p.Log != nil && currentSHA != updatedSHA {
+		fmt.Fprintf(p.Log, "Control repo updated: %s -> %s.\n", currentSHA, updatedSHA)
+	}
+	return currentSHA, updatedSHA, nil
 }
 
 type repositoryResult struct {

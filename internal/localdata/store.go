@@ -55,6 +55,10 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			repository_url TEXT NOT NULL, branch_name TEXT NOT NULL, head_sha TEXT NOT NULL,
 			PRIMARY KEY (repository_url, branch_name)
 		)`,
+		`CREATE TABLE IF NOT EXISTS events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, message TEXT NOT NULL,
+			current_sha TEXT NOT NULL, updated_sha TEXT NOT NULL, occurred_at TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS build_queue (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
 			repository_url TEXT NOT NULL, ref TEXT NOT NULL, commit_sha TEXT NOT NULL,
@@ -377,6 +381,50 @@ func (s *Store) SavePollingHeads(ctx context.Context, repositoryURL string, head
 		return fmt.Errorf("commit polling snapshot for %q: %w", repositoryURL, err)
 	}
 	return nil
+}
+
+func (s *Store) RecordEvent(ctx context.Context, event build.Event) error {
+	if event.OccurredAt.IsZero() {
+		event.OccurredAt = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO events
+		(kind,message,current_sha,updated_sha,occurred_at) VALUES (?,?,?,?,?)`,
+		event.Kind, event.Message, event.CurrentSHA, event.UpdatedSHA,
+		event.OccurredAt.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return fmt.Errorf("record event %q: %w", event.Kind, err)
+	}
+	return nil
+}
+
+func (s *Store) RecentEvents(ctx context.Context, limit int) ([]build.Event, error) {
+	if limit < 1 {
+		return []build.Event{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,kind,message,current_sha,updated_sha,occurred_at
+		FROM events ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent events: %w", err)
+	}
+	defer rows.Close()
+	events := make([]build.Event, 0, limit)
+	for rows.Next() {
+		var event build.Event
+		var occurredAt string
+		if err := rows.Scan(&event.ID, &event.Kind, &event.Message, &event.CurrentSHA,
+			&event.UpdatedSHA, &occurredAt); err != nil {
+			return nil, fmt.Errorf("read recent event: %w", err)
+		}
+		event.OccurredAt, err = time.Parse(time.RFC3339Nano, occurredAt)
+		if err != nil {
+			return nil, fmt.Errorf("parse event time %q: %w", occurredAt, err)
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recent events: %w", err)
+	}
+	return events, nil
 }
 
 func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) {

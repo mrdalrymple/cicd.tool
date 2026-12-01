@@ -128,6 +128,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 <input id="auth-token" type="password" autocomplete="off">
 <button type="submit">Authenticate</button>
 </form>
+<section><h2>Recent events (last 10)</h2><ol id="events"></ol><p id="no-events"></p></section>
 <section><h2>Build queue</h2><dl id="queue"></dl></section>
 <section><h2>Build starts by day and hour (last 30 days)</h2>
 <table><thead><tr><th>UTC weekday</th><th>Hour</th><th>Build starts</th></tr></thead><tbody id="starts"></tbody></table>
@@ -137,6 +138,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 <script>
 const diagnosticsPath = %q;
 const error = document.getElementById('error');
+const events = document.getElementById('events');
 const queue = document.getElementById('queue');
 const starts = document.getElementById('starts');
 const authForm = document.getElementById('auth-form');
@@ -168,8 +170,19 @@ async function refresh() {
     error.textContent = '';
     authForm.hidden = true;
     authTokenInput.value = '';
+    events.replaceChildren();
     queue.replaceChildren();
     starts.replaceChildren();
+    for (const event of stats.events || []) {
+      const item = document.createElement('li');
+      const timestamp = document.createElement('time');
+      timestamp.dateTime = event.occurred_at;
+      timestamp.textContent = new Date(event.occurred_at).toISOString() + ' - ';
+      item.append(timestamp, document.createTextNode(event.message));
+      events.append(item);
+    }
+    document.getElementById('no-events').textContent =
+      events.childElementCount ? '' : 'No events recorded.';
     addMetric('Waiting', stats.queue.queued);
     addMetric('Running', stats.queue.running);
     addMetric('Queue limit', stats.queue_limit);
