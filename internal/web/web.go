@@ -71,6 +71,10 @@ func (h Handler) serveIndex(writer http.ResponseWriter) {
 <title>CI/CD</title>
 <style>
 body{font:16px system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#222}
+.repository-actions{display:inline-flex;gap:.35rem;margin-left:.35rem;vertical-align:middle}
+.repository-actions button,.repository-actions a{display:inline-flex;align-items:center;justify-content:center;padding:.2rem;border:0;background:none;color:inherit;cursor:pointer}
+.repository-actions button:hover,.repository-actions a:hover{color:#2463a6}
+.repository-actions svg{width:1rem;height:1rem}
 </style></head><body>`))
 	if h.ShowInfo {
 		writeNavigation(writer, "builds")
@@ -99,8 +103,38 @@ fetch('/api/repositories')
       name.textContent = repository.FullName || repository.URL;
       const branches = repository.Branches || [];
       const details = document.createElement('span');
-      details.textContent = ' - ' + repository.URL + ' (' + branches.length + ' branches)';
-      item.append(name, details);
+      details.textContent = ' - ' + repository.URL;
+      const actions = document.createElement('span');
+      actions.className = 'repository-actions';
+
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.title = 'Copy repository URL';
+      copy.setAttribute('aria-label', 'Copy repository URL');
+      copy.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"></rect><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"></path></svg>';
+      const copyStatus = document.createElement('span');
+      copyStatus.setAttribute('role', 'status');
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(repository.URL);
+          copyStatus.textContent = '';
+        } catch (error) {
+          copyStatus.textContent = 'Could not copy repository URL: ' + error;
+        }
+      });
+
+      const open = document.createElement('a');
+      open.href = repository.URL;
+      open.target = '_blank';
+      open.rel = 'noopener noreferrer';
+      open.title = 'Open repository in new tab';
+      open.setAttribute('aria-label', 'Open repository in new tab');
+      open.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"></path><path d="M10 14 21 3"></path><path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"></path></svg>';
+      actions.append(copy, open, copyStatus);
+
+      const branchCount = document.createElement('span');
+      branchCount.textContent = ' (' + branches.length + ' branches)';
+      item.append(name, details, actions, branchCount);
       list.append(item);
     }
   })

@@ -60,7 +60,11 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
 	if response.Code != http.StatusOK ||
 		!strings.Contains(response.Body.String(), `id="repositories"`) ||
-		!strings.Contains(response.Body.String(), "repository.FullName") {
+		!strings.Contains(response.Body.String(), "repository.FullName") ||
+		!strings.Contains(response.Body.String(), "navigator.clipboard.writeText(repository.URL)") ||
+		!strings.Contains(response.Body.String(), "open.target = '_blank'") ||
+		!strings.Contains(response.Body.String(), "open.rel = 'noopener noreferrer'") ||
+		strings.Contains(response.Body.String(), "Copied repository URL") {
 		t.Fatalf("index response does not render repositories: %d %q", response.Code, response.Body.String())
 	}
 
