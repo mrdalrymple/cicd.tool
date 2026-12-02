@@ -84,7 +84,12 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	if response.Code != http.StatusOK ||
 		!strings.Contains(response.Body.String(), `id="repositories"`) ||
 		!strings.Contains(response.Body.String(), "repository.FullName") ||
-		!strings.Contains(response.Body.String(), "'/repositories/' + encodeURIComponent(repository.ID)") ||
+		!strings.Contains(response.Body.String(), `id="repository-filter"`) ||
+		!strings.Contains(response.Body.String(), `id="branches-panel"`) ||
+		!strings.Contains(response.Body.String(), `id="commits-panel"`) ||
+		!strings.Contains(response.Body.String(), `id="builds-section"`) ||
+		!strings.Contains(response.Body.String(), "Show 20 more commits") ||
+		!strings.Contains(response.Body.String(), "function selectRepository(repository)") ||
 		!strings.Contains(response.Body.String(), "navigator.clipboard.writeText(repository.URL)") ||
 		!strings.Contains(response.Body.String(), "open.target = '_blank'") ||
 		!strings.Contains(response.Body.String(), "open.rel = 'noopener noreferrer'") ||
@@ -241,7 +246,7 @@ func TestHandlerShowsInfoNavigationWhenEnabled(t *testing.T) {
 		!strings.Contains(response.Body.String(), `href="/info/"`) ||
 		!strings.Contains(response.Body.String(), `aria-label="Primary navigation"`) ||
 		!strings.Contains(response.Body.String(), `<meta name="viewport" content="width=device-width">`) ||
-		!strings.Contains(response.Body.String(), `max-width:900px;margin:2rem auto;padding:0 1rem`) {
+		!strings.Contains(response.Body.String(), `max-width:1250px;margin:2rem auto;padding:0 1rem`) {
 		t.Fatalf("UI navigation response = %d %q", response.Code, response.Body.String())
 	}
 }
