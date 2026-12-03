@@ -160,7 +160,7 @@ func (p *Poller) warnDuplicateRegistrations(duplicates []controlrepo.DuplicateRe
 		return
 	}
 	p.warnedDuplicates[warning] = struct{}{}
-	fmt.Fprintln(p.Log, warning)
+	fmt.Fprintln(p.Log, "[poll] "+warning)
 }
 
 func (p *Poller) syncControlRepo(ctx context.Context) (string, string, error) {
@@ -172,7 +172,7 @@ func (p *Poller) syncControlRepo(ctx context.Context) (string, string, error) {
 		return "", "", fmt.Errorf("read current control repo SHA: %w", err)
 	}
 	if p.Log != nil && !p.startupSHAReported {
-		fmt.Fprintf(p.Log, "Control repo SHA: %s.\n", currentSHA)
+		fmt.Fprintf(p.Log, "[poll] Control repo SHA: %s.\n", currentSHA)
 		p.startupSHAReported = true
 	}
 	if err := p.ControlRepo.Sync(ctx); err != nil {
@@ -183,7 +183,7 @@ func (p *Poller) syncControlRepo(ctx context.Context) (string, string, error) {
 		return "", "", fmt.Errorf("read refreshed control repo SHA: %w", err)
 	}
 	if p.Log != nil && currentSHA != updatedSHA {
-		fmt.Fprintf(p.Log, "Control repo updated: %s -> %s.\n", currentSHA, updatedSHA)
+		fmt.Fprintf(p.Log, "[poll] Control repo updated: %s -> %s.\n", currentSHA, updatedSHA)
 	}
 	return currentSHA, updatedSHA, nil
 }

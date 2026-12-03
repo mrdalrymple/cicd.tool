@@ -176,7 +176,7 @@ func TestServeInfoStartsWithoutControlRepoSetup(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "CI/CD instance information: http://invalid-address/info/") ||
+	if !strings.Contains(output.String(), "[info-page] CI/CD instance information: http://invalid-address/info/") ||
 		strings.Contains(output.String(), "Control repo") {
 		t.Fatalf("serve info output = %q; want startup without control-repo setup", output.String())
 	}
@@ -243,7 +243,7 @@ func TestServeInfoAPIOnlyStartsWithoutDashboard(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "CI/CD diagnostics API: http://invalid-address/info/api/diagnostics") {
+	if !strings.Contains(output.String(), "[info-page] CI/CD diagnostics API: http://invalid-address/info/api/diagnostics") {
 		t.Fatalf("serve info API-only output = %q", output.String())
 	}
 }

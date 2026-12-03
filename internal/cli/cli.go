@@ -375,7 +375,7 @@ func refreshConfiguredRepositories(
 	registrations, duplicates := controlrepo.UniqueRegistrations(registrations)
 	if out != nil {
 		if warning := controlrepo.DuplicateRegistrationWarning(duplicates); warning != "" {
-			fmt.Fprintln(out, warning)
+			fmt.Fprintln(out, "[control-repo] "+warning)
 		}
 	}
 	repositoryURLs := make([]string, len(registrations))

@@ -129,22 +129,22 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 	}
 
 	if webhookSkipped {
-		fmt.Fprintln(out, "Warning: webhook listener disabled because CICD_WEBHOOK_SECRET is not set; polling will continue. Set CICD_WEBHOOK_SECRET to enable webhooks.")
+		fmt.Fprintln(out, "[webhook] Warning: webhook listener disabled because CICD_WEBHOOK_SECRET is not set; polling will continue. Set CICD_WEBHOOK_SECRET to enable webhooks.")
 	}
 	mux := serveMux(options, cfg, store, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
 
 	if options.components["ui"] {
-		fmt.Fprintf(out, "CI/CD local web UI: http://%s/\n", options.addr)
+		fmt.Fprintf(out, "[ui] CI/CD local web UI: http://%s/\n", options.addr)
 	}
 	if options.components["info"] {
 		if options.infoComponent == web.InfoComponentAPI {
-			fmt.Fprintf(out, "CI/CD diagnostics API: http://%s/info/api/diagnostics\n", options.addr)
+			fmt.Fprintf(out, "[info-page] CI/CD diagnostics API: http://%s/info/api/diagnostics\n", options.addr)
 		} else {
-			fmt.Fprintf(out, "CI/CD instance information: http://%s/info/\n", options.addr)
+			fmt.Fprintf(out, "[info-page] CI/CD instance information: http://%s/info/\n", options.addr)
 		}
 	}
 	if options.components["webhook"] {
-		fmt.Fprintf(out, "GitHub webhook listener: http://%s/github/webhook\n", options.addr)
+		fmt.Fprintf(out, "[webhook] GitHub webhook listener: http://%s/github/webhook\n", options.addr)
 	}
 
 	var runners []func(context.Context) error
@@ -440,7 +440,7 @@ func runServeRunners(runners []func(context.Context) error) error {
 }
 
 func runPollService(ctx context.Context, poller *polling.Poller, interval time.Duration, out io.Writer) error {
-	fmt.Fprintf(out, "Git polling service: checking all branches every %s (up to %d repositories concurrently).\n",
+	fmt.Fprintf(out, "[poll] Git polling service: checking all branches every %s (up to %d repositories concurrently).\n",
 		interval, polling.DefaultConcurrency)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -449,10 +449,10 @@ func runPollService(ctx context.Context, poller *polling.Poller, interval time.D
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		fmt.Fprintf(out, "Polling complete: checked %d repositories; queued %d builds.\n",
+		fmt.Fprintf(out, "[poll] Polling complete: checked %d repositories; queued %d builds.\n",
 			stats.Repositories, stats.BuildsQueued)
 		if err != nil {
-			fmt.Fprintf(out, "Polling errors: %v\n", err)
+			fmt.Fprintf(out, "[poll] Polling errors: %v\n", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -477,7 +477,7 @@ func runWorkerService(
 		Docker:    execution.DockerCLI{},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 	}
-	fmt.Fprintf(out, "Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
+	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup
 	for index := 0; index < concurrency; index++ {
 		workers.Add(1)
@@ -490,18 +490,18 @@ func runWorkerService(
 				Executor: service,
 				OnReadiness: func(err error) {
 					if err != nil {
-						fmt.Fprintf(out, "Build worker %s cannot run builds: %v\n", workerID, err)
+						fmt.Fprintf(out, "[worker] Build worker %s cannot run builds: %v\n", workerID, err)
 					} else {
-						fmt.Fprintf(out, "Build worker %s can run builds.\n", workerID)
+						fmt.Fprintf(out, "[worker] Build worker %s can run builds.\n", workerID)
 					}
 				},
 				OnBuildFailure: func(job localdata.BuildJob, err error) {
-					fmt.Fprintf(out, "Build queue job %d failed: %v\n", job.ID, err)
+					fmt.Fprintf(out, "[worker] Build queue job %d failed: %v\n", job.ID, err)
 				},
 			}
 			for ctx.Err() == nil {
 				if err := runner.Run(ctx); err != nil && ctx.Err() == nil {
-					fmt.Fprintf(out, "Build worker %s: %v\n", workerID, err)
+					fmt.Fprintf(out, "[worker] Build worker %s: %v\n", workerID, err)
 					timer := time.NewTimer(time.Second)
 					select {
 					case <-ctx.Done():
@@ -514,7 +514,7 @@ func runWorkerService(
 	}
 	<-ctx.Done()
 	workers.Wait()
-	fmt.Fprintln(out, "Build worker stopped.")
+	fmt.Fprintln(out, "[worker] Build worker stopped.")
 	return ctx.Err()
 }
 

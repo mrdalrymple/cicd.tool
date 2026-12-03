@@ -176,7 +176,7 @@ func TestPollLogsAndRecordsControlRepoUpdate(t *testing.T) {
 	if _, err := poller.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	wantLog := "Control repo SHA: before-sha.\nControl repo updated: before-sha -> after-sha.\n"
+	wantLog := "[poll] Control repo SHA: before-sha.\n[poll] Control repo updated: before-sha -> after-sha.\n"
 	if log.String() != wantLog {
 		t.Fatalf("polling log = %q, want only startup SHA and update line %q", log.String(), wantLog)
 	}
