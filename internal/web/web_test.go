@@ -88,6 +88,9 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		!strings.Contains(response.Body.String(), `id="branches-panel"`) ||
 		!strings.Contains(response.Body.String(), `id="commits-panel"`) ||
 		!strings.Contains(response.Body.String(), `id="builds-section"`) ||
+		!strings.Contains(response.Body.String(), `id="start-build"`) ||
+		!strings.Contains(response.Body.String(), "Build this commit") ||
+		!strings.Contains(response.Body.String(), "async function enqueueBuild") ||
 		!strings.Contains(response.Body.String(), "Show 20 more commits") ||
 		!strings.Contains(response.Body.String(), "function selectRepository(repository)") ||
 		!strings.Contains(response.Body.String(), "navigator.clipboard.writeText(repository.URL)") ||

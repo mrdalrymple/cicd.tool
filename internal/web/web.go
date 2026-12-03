@@ -105,6 +105,7 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 #error{color:#a00}
 #builds-section{margin-top:1.25rem}
 article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
+#start-build{margin:.5rem 0}
 @media(max-width:850px){.repository-explorer{grid-template-columns:1fr}.scroll-list{max-height:18rem}}
 </style></head><body>`))
 	if h.ShowInfo {
@@ -130,6 +131,7 @@ article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 
 </section>
 </div>
 <section id="builds-section" hidden><h2>Builds for <code id="selected-commit"></code></h2>
+<button id="start-build" type="button" hidden>Build this commit</button>
 <p id="builds-status" role="status"></p><div id="builds"></div></section>
 <script>
 const status = document.getElementById('repository-status');
@@ -145,8 +147,10 @@ const commitsStatus = document.getElementById('commits-status');
 const buildsSection = document.getElementById('builds-section');
 const buildsStatus = document.getElementById('builds-status');
 const builds = document.getElementById('builds');
+const startBuildButton = document.getElementById('start-build');
 let repositories = [];
 let selectedRepository;
+let selectedCommitSHA = '';
 let branchRequest = 0;
 let buildRequest = 0;
 const commitsPerPage = 20;
@@ -156,6 +160,9 @@ function clearBuilds() {
   buildRequest++;
   buildsSection.hidden = true;
   document.getElementById('selected-commit').textContent = '';
+  selectedCommitSHA = '';
+  startBuildButton.hidden = true;
+  startBuildButton.disabled = false;
   buildsStatus.textContent = '';
   builds.replaceChildren();
 }
@@ -294,6 +301,9 @@ function renderCommits(commitList) {
 }
 async function loadBuilds(sha) {
   const request = ++buildRequest;
+  selectedCommitSHA = sha;
+  startBuildButton.hidden = true;
+  startBuildButton.disabled = false;
   document.getElementById('selected-commit').textContent = shortSHA(sha);
   buildsSection.hidden = false;
   builds.replaceChildren();
@@ -307,6 +317,7 @@ async function loadBuilds(sha) {
     if (request !== buildRequest) return;
     if (!data.builds.length) {
       buildsStatus.textContent = 'No builds recorded for this commit.';
+      startBuildButton.hidden = false;
       return;
     }
     buildsStatus.textContent = '';
@@ -352,6 +363,32 @@ async function loadBuilds(sha) {
     buildsStatus.textContent = 'Could not load builds: ' + cause.message;
   }
 }
+async function enqueueBuild(sha, request) {
+  startBuildButton.disabled = true;
+  buildsStatus.textContent = 'Queueing build...';
+  try {
+    const response = await fetch('/api/builds', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({repository_url: selectedRepository.URL, commit: sha})
+    });
+    if (!response.ok) {
+      const message = (await response.text()).trim();
+      throw new Error(message || 'Request failed (' + response.status + ')');
+    }
+    if (request !== buildRequest) return;
+    buildsStatus.textContent = 'Build queued. Refresh this commit to see its run.';
+  } catch (cause) {
+    if (request !== buildRequest) return;
+    buildsStatus.textContent = 'Could not start build: ' + cause.message;
+    startBuildButton.disabled = false;
+  }
+}
+startBuildButton.addEventListener('click', () => {
+  if (selectedRepository && selectedCommitSHA) {
+    enqueueBuild(selectedCommitSHA, buildRequest);
+  }
+});
 filter.addEventListener('input', renderRepositories);
 fetch('/api/repositories')
   .then(response => {
