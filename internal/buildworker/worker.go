@@ -39,6 +39,11 @@ type Worker struct {
 	OnBuildFailure func(localdata.BuildJob, error)
 }
 
+type readinessState struct {
+	known bool
+	ready bool
+}
+
 func (w Worker) Run(ctx context.Context) error {
 	if w.ID == "" || w.Queue == nil || w.Executor == nil {
 		return fmt.Errorf("build worker dependencies are not configured")
@@ -51,11 +56,12 @@ func (w Worker) Run(ctx context.Context) error {
 	if pollInterval <= 0 {
 		pollInterval = DefaultPollInterval
 	}
-	if err := w.waitForReadiness(ctx, pollInterval); err != nil {
-		return err
-	}
+	readiness := readinessState{}
 	for {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := w.waitForReadiness(ctx, pollInterval, &readiness); err != nil {
 			return err
 		}
 		job, claimed, err := w.Queue.ClaimBuildJob(ctx, w.ID, leaseDuration)
@@ -78,23 +84,25 @@ func (w Worker) Run(ctx context.Context) error {
 	}
 }
 
-func (w Worker) waitForReadiness(ctx context.Context, interval time.Duration) error {
-	reportedUnavailable := false
+func (w Worker) waitForReadiness(ctx context.Context, interval time.Duration, state *readinessState) error {
 	for {
 		err := w.Executor.CheckBuildReadiness(ctx)
 		if err == nil {
-			if w.OnReadiness != nil {
+			if w.OnReadiness != nil && (!state.known || !state.ready) {
 				w.OnReadiness(nil)
 			}
+			state.known = true
+			state.ready = true
 			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !reportedUnavailable && w.OnReadiness != nil {
+		if w.OnReadiness != nil && (!state.known || state.ready) {
 			w.OnReadiness(err)
 		}
-		reportedUnavailable = true
+		state.known = true
+		state.ready = false
 
 		timer := time.NewTimer(interval)
 		select {

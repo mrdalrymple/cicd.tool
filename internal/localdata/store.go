@@ -62,6 +62,10 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, message TEXT NOT NULL,
 			current_sha TEXT NOT NULL, updated_sha TEXT NOT NULL, occurred_at TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS worker_health (
+			worker_id TEXT PRIMARY KEY, status TEXT NOT NULL, detail TEXT NOT NULL,
+			last_seen_at TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS build_queue (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
 			repository_url TEXT NOT NULL, ref TEXT NOT NULL, commit_sha TEXT NOT NULL,
@@ -77,6 +81,7 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`CREATE INDEX IF NOT EXISTS runs_started_julianday ON runs(julianday(started_at))`,
 		`CREATE INDEX IF NOT EXISTS build_queue_status_id ON build_queue(status,id)`,
 		`CREATE INDEX IF NOT EXISTS build_queue_running_lease ON build_queue(status,lease_until_ms)`,
+		`CREATE INDEX IF NOT EXISTS worker_health_last_seen ON worker_health(last_seen_at)`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			db.Close()

@@ -17,6 +17,17 @@ import (
 
 var ErrQueueFull = errors.New("build queue is full")
 
+const (
+	WorkerStateStarting    = "starting"
+	WorkerStateReady       = "ready"
+	WorkerStateUnavailable = "unavailable"
+	WorkerStateStopped     = "stopped"
+
+	WorkerHealthHeartbeatInterval = 15 * time.Second
+	WorkerHealthStaleAfter        = 45 * time.Second
+	WorkerHealthHistory           = 24 * time.Hour
+)
+
 type Repository struct {
 	ID        string
 	URL       string
@@ -65,10 +76,19 @@ type OperationalStats struct {
 	WindowStart             time.Time          `json:"window_start"`
 	Queue                   QueueStats         `json:"queue"`
 	QueueLimit              int                `json:"queue_limit"`
+	Workers                 []WorkerHealth     `json:"workers"`
 	BuildStartsByHour       []BuildStartBucket `json:"build_starts_by_hour"`
 	AverageQueueTimeSeconds float64            `json:"average_queue_time_seconds"`
 	QueueWaitSamples        int                `json:"queue_wait_samples"`
 	Events                  []Event            `json:"events"`
+}
+
+type WorkerHealth struct {
+	WorkerID   string    `json:"worker_id"`
+	Status     string    `json:"status"`
+	Detail     string    `json:"detail,omitempty"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	Reporting  bool      `json:"reporting"`
 }
 
 type Event struct {

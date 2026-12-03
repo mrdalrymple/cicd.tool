@@ -130,6 +130,9 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 </form>
 <section><h2>Recent events (last 10)</h2><ol id="events"></ol><p id="no-events"></p></section>
 <section><h2>Build queue</h2><dl id="queue"></dl></section>
+<section><h2>Workers</h2><p id="no-workers"></p>
+<table><thead><tr><th>Worker</th><th>Status</th><th>Diagnostic</th><th>Last report (UTC)</th></tr></thead>
+<tbody id="workers"></tbody></table></section>
 <section><h2>Build starts by day and hour (last 30 days)</h2>
 <table><thead><tr><th>UTC weekday</th><th>Hour</th><th>Build starts</th></tr></thead><tbody id="starts"></tbody></table>
 <p id="no-starts"></p></section>
@@ -140,6 +143,7 @@ const diagnosticsPath = %q;
 const error = document.getElementById('error');
 const events = document.getElementById('events');
 const queue = document.getElementById('queue');
+const workers = document.getElementById('workers');
 const starts = document.getElementById('starts');
 const authForm = document.getElementById('auth-form');
 const authTokenInput = document.getElementById('auth-token');
@@ -172,6 +176,7 @@ async function refresh() {
     authTokenInput.value = '';
     events.replaceChildren();
     queue.replaceChildren();
+    workers.replaceChildren();
     starts.replaceChildren();
     for (const event of stats.events || []) {
       const item = document.createElement('li');
@@ -189,6 +194,27 @@ async function refresh() {
     addMetric('Succeeded', stats.queue.succeeded);
     addMetric('Failed', stats.queue.failed);
     addMetric('Cancelled', stats.queue.cancelled);
+    for (const worker of stats.workers || []) {
+      const row = document.createElement('tr');
+      let status = worker.status;
+      if (worker.status === 'stopped') {
+        status = 'Stopped';
+      } else if (!worker.reporting) {
+        status = 'Not reporting (last state: ' + worker.status + ')';
+      } else {
+        status = status.charAt(0).toUpperCase() + status.slice(1);
+      }
+      const detail = worker.detail || (worker.reporting ? '' : 'No recent worker heartbeat.');
+      const values = [worker.worker_id, status, detail, new Date(worker.last_seen_at).toISOString()];
+      for (const value of values) {
+        const cell = document.createElement('td');
+        cell.textContent = value;
+        row.append(cell);
+      }
+      workers.append(row);
+    }
+    document.getElementById('no-workers').textContent =
+      workers.childElementCount ? '' : 'No workers have reported in the last 24 hours.';
     for (const bucket of stats.build_starts_by_hour) {
       const row = document.createElement('tr');
       for (const value of [bucket.weekday, String(bucket.hour).padStart(2, '0') + ':00', bucket.count]) {

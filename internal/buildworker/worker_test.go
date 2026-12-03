@@ -81,6 +81,43 @@ func TestWorkerWaitsForExecutorReadinessBeforeClaiming(t *testing.T) {
 	}
 }
 
+func TestWorkerRechecksReadinessBeforeClaimingAnotherJob(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	queue := &fakeQueue{}
+	executor := &fakeExecutor{readinessErrors: []error{nil, errors.New("Docker daemon is unavailable")}}
+	queue.onClaim = func() {
+		if queue.claimCalls == 2 {
+			if executor.readinessCalls != 3 {
+				t.Errorf("second queue claim followed %d readiness checks; want 3", executor.readinessCalls)
+			}
+			cancel()
+		}
+	}
+	readiness := make(chan error, 3)
+	worker := Worker{
+		ID: "worker", Queue: queue, Executor: executor, PollInterval: time.Millisecond,
+		OnReadiness: func(err error) { readiness <- err },
+	}
+
+	err := worker.Run(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("worker run error = %v; want context cancellation", err)
+	}
+	if executor.readinessCalls != 3 || queue.claimCalls != 2 {
+		t.Fatalf("readiness checks=%d queue claims=%d; want 3 checks and 2 claims",
+			executor.readinessCalls, queue.claimCalls)
+	}
+	if ready := <-readiness; ready != nil {
+		t.Fatalf("initial readiness error = %v; want ready", ready)
+	}
+	if unavailable := <-readiness; unavailable == nil {
+		t.Fatal("readiness callback did not report Docker unavailability")
+	}
+	if recovered := <-readiness; recovered != nil {
+		t.Fatalf("recovered readiness error = %v; want ready", recovered)
+	}
+}
+
 type fakeQueue struct {
 	completed  int
 	released   int

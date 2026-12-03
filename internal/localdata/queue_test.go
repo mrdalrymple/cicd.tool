@@ -115,6 +115,53 @@ func TestBuildOperationalStatsReportQueueAndStartTrends(t *testing.T) {
 	}
 }
 
+func TestWorkerHealthReportsAvailabilityAndStaleHeartbeats(t *testing.T) {
+	ctx := context.Background()
+	databasePath := filepath.Join(t.TempDir(), "cicd.db")
+	store, err := OpenStore(ctx, databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	observer, err := OpenStore(ctx, databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	if err := store.UpdateWorkerHealth(ctx, "worker-ready", build.WorkerStateReady, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateWorkerHealth(ctx, "worker-docker", build.WorkerStateUnavailable,
+		"Docker daemon is unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	staleAt := time.Now().UTC().Add(-build.WorkerHealthStaleAfter - time.Minute)
+	if _, err := store.db.ExecContext(ctx, `UPDATE worker_health SET last_seen_at=? WHERE worker_id=?`,
+		staleAt.Format(time.RFC3339Nano), "worker-docker"); err != nil {
+		t.Fatal(err)
+	}
+	workers, err := observer.WorkerStatuses(ctx, time.Now().UTC().Add(-build.WorkerHealthHistory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workers) != 2 || workers[0].WorkerID != "worker-docker" ||
+		workers[0].Status != build.WorkerStateUnavailable ||
+		workers[0].Detail != "Docker daemon is unavailable" || workers[0].Reporting ||
+		workers[1].WorkerID != "worker-ready" || !workers[1].Reporting {
+		t.Fatalf("worker statuses = %+v; want one stale Docker failure and one reporting ready worker", workers)
+	}
+	if err := store.UpdateWorkerHealth(ctx, "worker-ready", build.WorkerStateStopped, "Worker stopped."); err != nil {
+		t.Fatal(err)
+	}
+	workers, err = observer.WorkerStatuses(ctx, time.Now().UTC().Add(-build.WorkerHealthHistory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workers) != 2 || workers[1].Status != build.WorkerStateStopped || workers[1].Reporting {
+		t.Fatalf("stopped worker status = %+v; want stopped and not reporting", workers)
+	}
+}
+
 func TestBuildQueueReclaimsExpiredLeaseAndTracksCancellation(t *testing.T) {
 	ctx := context.Background()
 	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))

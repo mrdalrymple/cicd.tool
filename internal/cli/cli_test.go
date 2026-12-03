@@ -16,6 +16,7 @@ import (
 	"cicd/internal/build"
 	"cicd/internal/config"
 	"cicd/internal/controlrepo"
+	"cicd/internal/localdata"
 	"cicd/internal/web"
 )
 
@@ -27,6 +28,31 @@ func TestLogWorkerReadinessSeparatesUnavailableDiagnostic(t *testing.T) {
 		"[worker]   Docker daemon is unavailable\n"
 	if output.String() != want {
 		t.Fatalf("worker readiness log = %q, want %q", output.String(), want)
+	}
+}
+
+func TestWorkerHealthReporterPersistsReadiness(t *testing.T) {
+	ctx := context.Background()
+	store, err := localdata.OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	var output bytes.Buffer
+	reporter := &workerHealthReporter{store: store, workerID: "worker-1", out: &output}
+	reporter.set(build.WorkerStateUnavailable, "Docker daemon is unavailable")
+
+	stats, err := store.BuildOperationalStats(ctx, time.Now().UTC().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stats.Workers) != 1 || stats.Workers[0].WorkerID != "worker-1" ||
+		stats.Workers[0].Status != build.WorkerStateUnavailable ||
+		stats.Workers[0].Detail != "Docker daemon is unavailable" || !stats.Workers[0].Reporting {
+		t.Fatalf("worker health = %+v; want current Docker-unavailable state", stats.Workers)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("health reporter output = %q; want no reporting error", output.String())
 	}
 }
 

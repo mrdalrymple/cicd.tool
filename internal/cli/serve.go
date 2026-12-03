@@ -484,12 +484,30 @@ func runWorkerService(
 		go func(index int) {
 			defer workers.Done()
 			workerID := fmt.Sprintf("%s-%d-%d", hostname, os.Getpid(), index+1)
+			health := &workerHealthReporter{store: store, workerID: workerID, out: out}
+			health.set(build.WorkerStateStarting, "")
+			healthContext, stopHealth := context.WithCancel(ctx)
+			healthDone := make(chan struct{})
+			go func() {
+				defer close(healthDone)
+				health.heartbeat(healthContext)
+			}()
+			defer func() {
+				stopHealth()
+				<-healthDone
+				health.set(build.WorkerStateStopped, "Worker stopped.")
+			}()
 			runner := buildworker.Worker{
 				ID:       workerID,
 				Queue:    store,
 				Executor: service,
 				OnReadiness: func(err error) {
 					logWorkerReadiness(out, workerID, err)
+					if err != nil {
+						health.set(build.WorkerStateUnavailable, err.Error())
+					} else {
+						health.set(build.WorkerStateReady, "")
+					}
 				},
 				OnBuildFailure: func(job localdata.BuildJob, err error) {
 					fmt.Fprintf(out, "[worker] Build queue job %d failed: %v\n", job.ID, err)
@@ -512,6 +530,57 @@ func runWorkerService(
 	workers.Wait()
 	fmt.Fprintln(out, "[worker] Build worker stopped.")
 	return ctx.Err()
+}
+
+type workerHealthReporter struct {
+	mu            sync.Mutex
+	store         *localdata.Store
+	workerID      string
+	out           io.Writer
+	status        string
+	detail        string
+	lastReportErr string
+}
+
+func (r *workerHealthReporter) set(status, detail string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status = status
+	r.detail = detail
+	r.reportLocked()
+}
+
+func (r *workerHealthReporter) heartbeat(ctx context.Context) {
+	ticker := time.NewTicker(build.WorkerHealthHeartbeatInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.mu.Lock()
+			r.reportLocked()
+			r.mu.Unlock()
+		}
+	}
+}
+
+func (r *workerHealthReporter) reportLocked() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := r.store.UpdateWorkerHealth(ctx, r.workerID, r.status, r.detail)
+	if err != nil {
+		message := err.Error()
+		if message != r.lastReportErr {
+			fmt.Fprintf(r.out, "[worker] Could not report health for worker %s: %v\n", r.workerID, err)
+		}
+		r.lastReportErr = message
+		return
+	}
+	if r.lastReportErr != "" {
+		fmt.Fprintf(r.out, "[worker] Health reporting recovered for worker %s.\n", r.workerID)
+		r.lastReportErr = ""
+	}
 }
 
 func logWorkerReadiness(out io.Writer, workerID string, err error) {

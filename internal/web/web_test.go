@@ -267,7 +267,9 @@ func TestHandlerExposesDatabaseQueueStatsAndCancellation(t *testing.T) {
 
 func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 	reporter := testOperationalReporter{stats: build.OperationalStats{
-		Queue:             build.QueueStats{Queued: 2, Running: 1},
+		Queue: build.QueueStats{Queued: 2, Running: 1},
+		Workers: []build.WorkerHealth{{WorkerID: "worker-1", Status: build.WorkerStateUnavailable,
+			Detail: "Docker daemon is unavailable", LastSeenAt: time.Unix(1, 0).UTC()}},
 		BuildStartsByHour: []build.BuildStartBucket{{Weekday: "Monday", Hour: 10, Count: 3}},
 		QueueWaitSamples:  2,
 		Events: []build.Event{{
@@ -287,6 +289,8 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":2`) ||
 		!strings.Contains(response.Body.String(), `"queue_limit":50`) ||
+		!strings.Contains(response.Body.String(), `"worker_id":"worker-1"`) ||
+		!strings.Contains(response.Body.String(), `"detail":"Docker daemon is unavailable"`) ||
 		!strings.Contains(response.Body.String(), `"weekday":"Monday"`) ||
 		!strings.Contains(response.Body.String(), `"current_sha":"old-sha"`) ||
 		!strings.Contains(response.Body.String(), `"updated_sha":"new-sha"`) {
@@ -297,6 +301,8 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 	body := response.Body.String()
 	if response.Code != http.StatusOK || !strings.Contains(body, `id="events"`) ||
 		!strings.Contains(body, "Recent events (last 10)") ||
+		!strings.Contains(body, "<h2>Workers</h2>") ||
+		!strings.Contains(body, "stats.workers") ||
 		!strings.Contains(body, "document.createTextNode(event.message)") {
 		t.Fatalf("dashboard does not render recent events above the queue: %d %q", response.Code, body)
 	}

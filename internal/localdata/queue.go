@@ -224,6 +224,58 @@ func (s *Store) BuildQueueStats(ctx context.Context) (build.QueueStats, error) {
 	return stats, nil
 }
 
+func (s *Store) UpdateWorkerHealth(ctx context.Context, workerID, status, detail string) error {
+	if workerID == "" {
+		return fmt.Errorf("worker ID is required")
+	}
+	switch status {
+	case build.WorkerStateStarting, build.WorkerStateReady,
+		build.WorkerStateUnavailable, build.WorkerStateStopped:
+	default:
+		return fmt.Errorf("invalid worker health status %q", status)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO worker_health (worker_id,status,detail,last_seen_at)
+		VALUES (?,?,?,?)
+		ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,
+		detail=excluded.detail,last_seen_at=excluded.last_seen_at`,
+		workerID, status, detail, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return fmt.Errorf("update health for build worker %q: %w", workerID, err)
+	}
+	return nil
+}
+
+func (s *Store) WorkerStatuses(ctx context.Context, since time.Time) ([]build.WorkerHealth, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT worker_id,status,detail,last_seen_at FROM worker_health
+		WHERE julianday(last_seen_at) >= julianday(?) ORDER BY worker_id`,
+		since.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, fmt.Errorf("read build worker health: %w", err)
+	}
+	defer rows.Close()
+	workers := make([]build.WorkerHealth, 0)
+	now := time.Now().UTC()
+	for rows.Next() {
+		var worker build.WorkerHealth
+		var lastSeen string
+		if err := rows.Scan(&worker.WorkerID, &worker.Status, &worker.Detail, &lastSeen); err != nil {
+			return nil, fmt.Errorf("read build worker health: %w", err)
+		}
+		worker.LastSeenAt, err = time.Parse(time.RFC3339Nano, lastSeen)
+		if err != nil {
+			return nil, fmt.Errorf("parse worker %q health timestamp %q: %w", worker.WorkerID, lastSeen, err)
+		}
+		worker.LastSeenAt = worker.LastSeenAt.UTC()
+		worker.Reporting = worker.Status != build.WorkerStateStopped &&
+			now.Sub(worker.LastSeenAt) <= build.WorkerHealthStaleAfter
+		workers = append(workers, worker)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate build worker health: %w", err)
+	}
+	return workers, nil
+}
+
 func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (build.OperationalStats, error) {
 	stats, err := s.BuildQueueStats(ctx)
 	if err != nil {
@@ -233,6 +285,10 @@ func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (bui
 		WindowStart:       since.UTC(),
 		Queue:             stats,
 		BuildStartsByHour: []build.BuildStartBucket{},
+	}
+	result.Workers, err = s.WorkerStatuses(ctx, time.Now().UTC().Add(-build.WorkerHealthHistory))
+	if err != nil {
+		return build.OperationalStats{}, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT started_at FROM runs
 		WHERE julianday(started_at) >= julianday(?)`,
