@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -507,6 +509,124 @@ func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) 
 		return 0, fmt.Errorf("prune completed build queue jobs: %w", err)
 	}
 	return len(ids), nil
+}
+
+func (s *Store) DeleteRun(ctx context.Context, id, artifactRoot string) error {
+	if !validArtifactRunID(id) {
+		return fmt.Errorf("invalid run ID %q", id)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin run deletion: %w", err)
+	}
+	defer tx.Rollback()
+
+	var finished string
+	if err := tx.QueryRowContext(ctx, `SELECT finished_at FROM runs WHERE id=?`, id).Scan(&finished); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("run %q not found", id)
+		}
+		return fmt.Errorf("read run %q before deletion: %w", id, err)
+	}
+	if finished == "" {
+		return fmt.Errorf("cannot delete run %q while it is active", id)
+	}
+	if err := removeRunArtifacts(artifactRoot, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
+		return fmt.Errorf("delete stages for run %q: %w", id, err)
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=? AND finished_at != ''`, id)
+	if err != nil {
+		return fmt.Errorf("delete run %q: %w", id, err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check deletion of run %q: %w", id, err)
+	}
+	if deleted != 1 {
+		return fmt.Errorf("run %q was not deleted", id)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit deletion of run %q: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) ClearCompletedRuns(ctx context.Context, artifactRoot string) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin completed run cleanup: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM runs WHERE finished_at != '' ORDER BY id`)
+	if err != nil {
+		return 0, fmt.Errorf("list completed runs for cleanup: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("read completed run for cleanup: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate completed runs for cleanup: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, fmt.Errorf("close completed run cleanup query: %w", err)
+	}
+
+	for _, id := range ids {
+		if !validArtifactRunID(id) {
+			return 0, fmt.Errorf("invalid run ID %q", id)
+		}
+	}
+	for _, id := range ids {
+		if err := removeRunArtifacts(artifactRoot, id); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
+			return 0, fmt.Errorf("delete stages for run %q: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=? AND finished_at != ''`, id); err != nil {
+			return 0, fmt.Errorf("delete run %q: %w", id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit completed run cleanup: %w", err)
+	}
+	return len(ids), nil
+}
+
+func validArtifactRunID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for _, char := range id {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func removeRunArtifacts(root, id string) error {
+	if !validArtifactRunID(id) {
+		return fmt.Errorf("invalid run ID %q", id)
+	}
+	if strings.TrimSpace(root) == "" {
+		return fmt.Errorf("artifact storage root is not configured")
+	}
+	if err := os.RemoveAll(filepath.Join(root, id)); err != nil {
+		return fmt.Errorf("remove artifacts for run %q: %w", id, err)
+	}
+	return nil
 }
 
 func timeText(value time.Time) string {

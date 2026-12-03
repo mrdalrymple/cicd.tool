@@ -441,6 +441,117 @@ func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
 	}
 }
 
+func TestRunsDeleteRemovesCompletedRunAndArtifacts(t *testing.T) {
+	workspace := t.TempDir()
+	store, _, err := openStore(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	now := time.Now().UTC()
+	if err := store.SaveRun(context.Background(), build.Run{
+		ID: runID, Repository: "repo", Commit: strings.Repeat("a", 40),
+		Status: "succeeded", Trigger: "manual", StartedAt: now, FinishedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveStage(context.Background(), build.StageRun{
+		RunID: runID, Name: "build", Status: "succeeded", StartedAt: now, FinishedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	artifactPath := filepath.Join(workspace, "artifacts", runID, "artifacts", "release", "app.bin")
+	if err := os.MkdirAll(filepath.Dir(artifactPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifactPath, []byte("build output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	if err := Run([]string{"runs", "delete", workspace, runID}, strings.NewReader(""), &output, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Deleted run "+runID) {
+		t.Fatalf("delete output = %q", output.String())
+	}
+	store, _, err = openStore(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	runs, err := store.Runs(context.Background(), "")
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("runs after delete = %#v, err=%v; want none", runs, err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "artifacts", runID)); !os.IsNotExist(err) {
+		t.Fatalf("run artifacts remain after delete (stat error %v)", err)
+	}
+}
+
+func TestRunsClearConfirmsAndPreservesActiveBuilds(t *testing.T) {
+	workspace := t.TempDir()
+	store, _, err := openStore(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const completedID = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const activeID = "cccccccccccccccccccccccccccccccc"
+	now := time.Now().UTC()
+	for _, run := range []build.Run{
+		{ID: completedID, Repository: "repo", Commit: "done", Status: "succeeded", Trigger: "manual", StartedAt: now, FinishedAt: now},
+		{ID: activeID, Repository: "repo", Commit: "active", Status: "running", Trigger: "manual", StartedAt: now},
+	} {
+		if err := store.SaveRun(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	artifactPath := filepath.Join(workspace, "artifacts", completedID, "artifacts", "package", "app.bin")
+	if err := os.MkdirAll(filepath.Dir(artifactPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(artifactPath, []byte("build output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+	if err := Run([]string{"runs", "clear", workspace}, strings.NewReader("no\n"), &output, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Cleanup cancelled.") {
+		t.Fatalf("declined cleanup output = %q", output.String())
+	}
+	if _, err := os.Stat(artifactPath); err != nil {
+		t.Fatalf("declining cleanup removed artifacts: %v", err)
+	}
+
+	output.Reset()
+	if err := Run([]string{"runs", "clear", "--yes", workspace}, strings.NewReader(""), &output, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "Deleted 1 completed build") {
+		t.Fatalf("confirmed cleanup output = %q", output.String())
+	}
+	store, _, err = openStore(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	runs, err := store.Runs(context.Background(), "")
+	if err != nil || len(runs) != 1 || runs[0].ID != activeID {
+		t.Fatalf("runs after cleanup = %#v, err=%v; want only active run", runs, err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "artifacts", completedID)); !os.IsNotExist(err) {
+		t.Fatalf("confirmed cleanup left artifacts (stat error %v)", err)
+	}
+}
+
 func TestRepoListUsesWorkspaceEnvironment(t *testing.T) {
 	workspace := t.TempDir()
 	var output bytes.Buffer

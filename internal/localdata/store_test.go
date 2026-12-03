@@ -3,6 +3,7 @@ package localdata
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -190,7 +191,6 @@ func TestStorePrunesRepositoriesAndPollingSnapshotsNotInControlRepo(t *testing.T
 			t.Fatal(err)
 		}
 	}
-
 	if err := store.PruneRepositories(ctx, []string{registered.URL}); err != nil {
 		t.Fatal(err)
 	}
@@ -206,5 +206,117 @@ func TestStorePrunesRepositoriesAndPollingSnapshotsNotInControlRepo(t *testing.T
 	}
 	if heads, exists, err := store.PollingHeads(ctx, registered.URL); err != nil || !exists || heads["main"] != "head" {
 		t.Fatalf("registered repository snapshot = %#v, exists=%v, err=%v; want snapshot preserved", heads, exists, err)
+	}
+}
+
+func TestStoreDeleteRunRemovesItsStagesAndArtifactsOnly(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	const runID = "11111111111111111111111111111111"
+	const otherID = "22222222222222222222222222222222"
+	now := time.Now().UTC()
+	for _, id := range []string{runID, otherID} {
+		if err := store.SaveRun(ctx, build.Run{
+			ID: id, Repository: "repo", Commit: "commit", Status: "succeeded",
+			Trigger: "manual", StartedAt: now, FinishedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveStage(ctx, build.StageRun{
+			RunID: id, Name: "build", Status: "succeeded", StartedAt: now, FinishedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artifactRoot := t.TempDir()
+	for _, id := range []string{runID, otherID} {
+		path := filepath.Join(artifactRoot, id, "stages", "build", "output")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.DeleteRun(ctx, runID, artifactRoot); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := store.Runs(ctx, "")
+	if err != nil || len(runs) != 1 || runs[0].ID != otherID {
+		t.Fatalf("remaining runs = %#v, err=%v; want only %s", runs, err, otherID)
+	}
+	stages, err := store.Stages(ctx, runID)
+	if err != nil || len(stages) != 0 {
+		t.Fatalf("deleted run stages = %#v, err=%v; want none", stages, err)
+	}
+	if _, err := os.Stat(filepath.Join(artifactRoot, runID)); !os.IsNotExist(err) {
+		t.Fatalf("deleted run artifacts still exist (stat error %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(artifactRoot, otherID, "stages", "build", "output")); err != nil {
+		t.Fatalf("unrelated run artifacts were removed: %v", err)
+	}
+}
+
+func TestStoreClearCompletedRunsPreservesActiveRuns(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	const completedID = "33333333333333333333333333333333"
+	const activeID = "44444444444444444444444444444444"
+	now := time.Now().UTC()
+	for _, run := range []build.Run{
+		{ID: completedID, Repository: "repo", Commit: "done", Status: "succeeded", Trigger: "manual", StartedAt: now, FinishedAt: now},
+		{ID: activeID, Repository: "repo", Commit: "active", Status: "running", Trigger: "manual", StartedAt: now},
+	} {
+		if err := store.SaveRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SaveStage(ctx, build.StageRun{
+			RunID: run.ID, Name: "build", Status: run.Status, StartedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artifactRoot := t.TempDir()
+	for _, id := range []string{completedID, activeID} {
+		path := filepath.Join(artifactRoot, id, "output")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deleted, err := store.ClearCompletedRuns(ctx, artifactRoot)
+	if err != nil || deleted != 1 {
+		t.Fatalf("cleared %d runs, err=%v; want one completed run", deleted, err)
+	}
+	runs, err := store.Runs(ctx, "")
+	if err != nil || len(runs) != 1 || runs[0].ID != activeID {
+		t.Fatalf("remaining runs = %#v, err=%v; want active run %s", runs, err, activeID)
+	}
+	stages, err := store.Stages(ctx, completedID)
+	if err != nil || len(stages) != 0 {
+		t.Fatalf("cleared run stages = %#v, err=%v; want none", stages, err)
+	}
+	if _, err := os.Stat(filepath.Join(artifactRoot, completedID)); !os.IsNotExist(err) {
+		t.Fatalf("completed run artifacts still exist (stat error %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(artifactRoot, activeID, "output")); err != nil {
+		t.Fatalf("active run artifacts were removed: %v", err)
+	}
+	if err := store.DeleteRun(ctx, activeID, artifactRoot); err == nil {
+		t.Fatal("deleting an active run should fail")
 	}
 }

@@ -36,7 +36,7 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 	case "run":
 		return runBuild(args[1:], out, lookup)
 	case "runs":
-		return runRuns(args[1:], out, lookup)
+		return runRuns(args[1:], in, out, lookup)
 	case "serve":
 		return runServe(args[1:], in, out, lookup)
 	case "webhook", "ui", "info", "poll", "worker":
@@ -296,7 +296,15 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 	return nil
 }
 
-func runRuns(args []string, out io.Writer, lookup config.LookupEnv) error {
+func runRuns(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "delete":
+			return runDeleteRun(args[1:], out, lookup)
+		case "clear":
+			return runClearRuns(args[1:], in, out, lookup)
+		}
+	}
 	var workspaceArg, id string
 	switch len(args) {
 	case 0:
@@ -344,6 +352,103 @@ func runRuns(args []string, out io.Writer, lookup config.LookupEnv) error {
 			fmt.Fprintf(out, "  error: %s\n", run.Error)
 		}
 	}
+	return nil
+}
+
+func runDeleteRun(args []string, out io.Writer, lookup config.LookupEnv) error {
+	var workspaceArg, id string
+	switch len(args) {
+	case 1:
+		id = args[0]
+	case 2:
+		workspaceArg, id = args[0], args[1]
+	default:
+		return fmt.Errorf("usage: cicd runs delete [workspace] <run-id>")
+	}
+	if !isRunID(id) {
+		return fmt.Errorf("run ID must be a 32-character hexadecimal ID")
+	}
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	store, workspace, err := openStore(workspacePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	if err := store.DeleteRun(context.Background(), id, filepath.Join(workspace, "artifacts")); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Deleted run %s and its stored artifacts.\n", id)
+	return nil
+}
+
+func runClearRuns(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	flags := flag.NewFlagSet("runs clear", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Usage = func() {
+		fmt.Fprintln(out, "Usage: cicd runs clear [--yes] [workspace]")
+		flags.VisitAll(func(option *flag.Flag) {
+			fmt.Fprintf(out, "  --%s: %s\n", option.Name, option.Usage)
+		})
+	}
+	var yes bool
+	flags.BoolVar(&yes, "yes", false, "skip confirmation")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() > 1 {
+		return fmt.Errorf("usage: cicd runs clear [--yes] [workspace]")
+	}
+	workspaceArg := ""
+	if flags.NArg() == 1 {
+		workspaceArg = flags.Arg(0)
+	}
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return err
+	}
+	store, workspace, err := openStore(workspacePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	runs, err := store.Runs(context.Background(), "")
+	if err != nil {
+		return err
+	}
+	completed := 0
+	for _, run := range runs {
+		if !run.FinishedAt.IsZero() {
+			completed++
+		}
+	}
+	if completed == 0 {
+		fmt.Fprintln(out, "No completed builds to clear.")
+		return nil
+	}
+	if !yes {
+		fmt.Fprintf(out, "Delete %d completed build(s), including stages and stored artifacts? [y/N] ", completed)
+		reader := bufio.NewReader(in)
+		answer, readErr := reader.ReadString('\n')
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return fmt.Errorf("read cleanup confirmation: %w", readErr)
+		}
+		answer = strings.TrimSpace(answer)
+		if !strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes") {
+			fmt.Fprintln(out, "\nCleanup cancelled.")
+			return nil
+		}
+	}
+	deleted, err := store.ClearCompletedRuns(context.Background(), filepath.Join(workspace, "artifacts"))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Deleted %d completed build(s) and their stored artifacts.\n", deleted)
 	return nil
 }
 
@@ -546,7 +651,7 @@ Commands:
   validate     Validate pipeline stage dependencies and print one possible order
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Trigger a local Docker build for a registered repository and commit
-  runs         List run and stage outcomes
+  runs         List, delete, or clear completed run history and stored artifacts
   serve        Start all services or the selected components; use 'cicd serve --help' for details`)
 }
 
