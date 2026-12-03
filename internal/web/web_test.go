@@ -268,7 +268,7 @@ func TestInfoHandlerSupportsInfoURLPrefixAndNavigation(t *testing.T) {
 		!strings.Contains(response.Body.String(), `const diagnosticsPath = "/info/api/diagnostics"`) ||
 		!strings.Contains(response.Body.String(), `href="/">Builds</a>`) ||
 		!strings.Contains(response.Body.String(), `<meta name="viewport" content="width=device-width">`) ||
-		!strings.Contains(response.Body.String(), `max-width:900px;margin:2rem auto;padding:0 1rem`) {
+		!strings.Contains(response.Body.String(), `max-width:1250px;margin:2rem auto;padding:0 1rem`) {
 		t.Fatalf("prefixed info dashboard response = %d %q", response.Code, response.Body.String())
 	}
 

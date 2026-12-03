@@ -110,7 +110,7 @@ func serveInfoIndex(writer http.ResponseWriter, diagnosticsPath string, showNavi
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>CI/CD instance information</title>
 <style>
-body{font:16px system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#222}
+body{font:16px system-ui,sans-serif;max-width:1250px;margin:2rem auto;padding:0 1rem;color:#222}
 section{margin:1.5rem 0}dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
 dt{font-weight:600}dd{margin:0}table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
