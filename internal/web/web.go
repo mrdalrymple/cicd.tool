@@ -56,6 +56,9 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		h.cancel(writer, request)
 	case request.URL.Path == "/" && request.Method == http.MethodGet:
 		h.serveIndex(writer)
+	case (request.URL.Path == "/builds" || strings.HasPrefix(request.URL.Path, "/builds/")) &&
+		request.Method == http.MethodGet:
+		h.serveIndex(writer)
 	case strings.HasPrefix(request.URL.Path, "/repositories/") && request.Method == http.MethodGet:
 		h.serveRepository(writer, request)
 	case request.URL.Path == "/api/repositories" && request.Method == http.MethodGet:
@@ -150,12 +153,26 @@ const builds = document.getElementById('builds');
 const startBuildButton = document.getElementById('start-build');
 let repositories = [];
 let selectedRepository;
+let selectedBranch = '';
 let selectedCommitSHA = '';
 let branchRequest = 0;
 let buildRequest = 0;
 const commitsPerPage = 20;
 let visibleCommitCount = commitsPerPage;
 function shortSHA(sha) { return sha ? sha.slice(0, 12) : ''; }
+function updateSelectionURL(repositoryID, branch, commit) {
+  const url = new URL(location.href);
+  let path = '/';
+  if (repositoryID) {
+    path = '/builds/' + encodeURIComponent(repositoryID);
+    if (branch) path += '/branches/' + encodeURIComponent(branch);
+    if (commit) path += '/commits/' + encodeURIComponent(commit);
+  }
+  url.pathname = path;
+  url.search = '';
+  url.hash = '';
+  if (url.href !== location.href) history.pushState({}, '', url);
+}
 function clearBuilds() {
   buildRequest++;
   buildsSection.hidden = true;
@@ -165,6 +182,20 @@ function clearBuilds() {
   startBuildButton.disabled = false;
   buildsStatus.textContent = '';
   builds.replaceChildren();
+}
+function clearSelection() {
+  selectedRepository = undefined;
+  selectedBranch = '';
+  branchRequest++;
+  clearBuilds();
+  branchesPanel.hidden = true;
+  branches.replaceChildren();
+  branchesStatus.textContent = '';
+  commitsPanel.hidden = true;
+  commits.replaceChildren();
+  commitsStatus.textContent = '';
+  error.textContent = '';
+  renderRepositories();
 }
 function renderRepositories() {
   list.replaceChildren();
@@ -211,8 +242,10 @@ function renderRepositories() {
   if (!visible.length && repositories.length) status.textContent = 'No repositories match that filter.';
   else status.textContent = repositories.length + ' repositories';
 }
-function selectRepository(repository) {
+function selectRepository(repository, updateHistory = true) {
   selectedRepository = repository;
+  selectedBranch = '';
+  if (updateHistory) updateSelectionURL(repository.ID, '', '');
   branchRequest++;
   clearBuilds();
   commitsPanel.hidden = true;
@@ -240,8 +273,10 @@ async function getJSON(url) {
   if (!response.ok) throw new Error('Request failed (' + response.status + ')');
   return response.json();
 }
-async function loadBranch(branch) {
+async function loadBranch(branch, updateHistory = true) {
   const request = ++branchRequest;
+  selectedBranch = branch;
+  if (updateHistory) updateSelectionURL(selectedRepository.ID, branch, '');
   clearBuilds();
   commitsPanel.hidden = false;
   commits.replaceChildren();
@@ -252,16 +287,18 @@ async function loadBranch(branch) {
   try {
     const data = await getJSON('/api/repositories/' + encodeURIComponent(selectedRepository.ID) +
       '/commits?branch=' + encodeURIComponent(branch));
-    if (request !== branchRequest) return;
+    if (request !== branchRequest) return null;
     if (!data.commits.length) {
       commitsStatus.textContent = 'No commits found on this branch.';
-      return;
+      return data.commits;
     }
     visibleCommitCount = commitsPerPage;
     renderCommits(data.commits);
+    return data.commits;
   } catch (cause) {
-    if (request !== branchRequest) return;
+    if (request !== branchRequest) return null;
     commitsStatus.textContent = 'Could not load commits: ' + cause.message;
+    return null;
   }
 }
 function renderCommits(commitList) {
@@ -299,9 +336,10 @@ function renderCommits(commitList) {
     commits.append(item);
   }
 }
-async function loadBuilds(sha) {
+async function loadBuilds(sha, updateHistory = true) {
   const request = ++buildRequest;
   selectedCommitSHA = sha;
+  if (updateHistory) updateSelectionURL(selectedRepository.ID, selectedBranch, sha);
   startBuildButton.hidden = true;
   startBuildButton.disabled = false;
   document.getElementById('selected-commit').textContent = shortSHA(sha);
@@ -389,6 +427,53 @@ startBuildButton.addEventListener('click', () => {
     enqueueBuild(selectedCommitSHA, buildRequest);
   }
 });
+async function restoreSelectionFromURL() {
+  error.textContent = '';
+  let pathSegments;
+  try {
+    pathSegments = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  } catch {
+    clearSelection();
+    error.textContent = 'The URL contains an invalid path.';
+    return;
+  }
+  if (!pathSegments.length) {
+    clearSelection();
+    return;
+  }
+  const [route, repositoryID, branchesRoute, branch, commitsRoute, commit] = pathSegments;
+  if (route !== 'builds' || !repositoryID ||
+      (pathSegments.length !== 2 &&
+       !(pathSegments.length === 4 && branchesRoute === 'branches' && branch) &&
+       !(pathSegments.length === 6 && branchesRoute === 'branches' && branch &&
+         commitsRoute === 'commits' && commit))) {
+    clearSelection();
+    error.textContent = 'The URL selection is invalid.';
+    return;
+  }
+  const repository = repositories.find(candidate => candidate.ID === repositoryID);
+  if (!repository) {
+    clearSelection();
+    error.textContent = 'The repository in this URL is not available.';
+    return;
+  }
+  selectRepository(repository, false);
+  if (!branch) return;
+  if (!(repository.Branches || []).some(candidate => candidate.Name === branch)) {
+    commitsPanel.hidden = false;
+    commitsStatus.textContent = 'The branch in this URL is not available.';
+    return;
+  }
+  const branchCommits = await loadBranch(branch, false);
+  if (!branchCommits || !commit) return;
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit)) {
+    buildsSection.hidden = false;
+    buildsStatus.textContent = 'The URL contains an invalid commit SHA.';
+    return;
+  }
+  loadBuilds(commit, false);
+}
+window.addEventListener('popstate', restoreSelectionFromURL);
 filter.addEventListener('input', renderRepositories);
 fetch('/api/repositories')
   .then(response => {
@@ -401,6 +486,7 @@ fetch('/api/repositories')
       return;
     }
     renderRepositories();
+    restoreSelectionFromURL();
   })
   .catch(error => {
     status.textContent = 'Could not load repositories: ' + error.message;

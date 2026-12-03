@@ -91,8 +91,12 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		!strings.Contains(response.Body.String(), `id="start-build"`) ||
 		!strings.Contains(response.Body.String(), "Build this commit") ||
 		!strings.Contains(response.Body.String(), "async function enqueueBuild") ||
+		!strings.Contains(response.Body.String(), "function updateSelectionURL") ||
+		!strings.Contains(response.Body.String(), "'/builds/' + encodeURIComponent(repositoryID)") ||
+		!strings.Contains(response.Body.String(), "window.addEventListener('popstate', restoreSelectionFromURL)") ||
+		!strings.Contains(response.Body.String(), "async function restoreSelectionFromURL") ||
 		!strings.Contains(response.Body.String(), "Show 20 more commits") ||
-		!strings.Contains(response.Body.String(), "function selectRepository(repository)") ||
+		!strings.Contains(response.Body.String(), "function selectRepository(repository, updateHistory = true)") ||
 		!strings.Contains(response.Body.String(), "navigator.clipboard.writeText(repository.URL)") ||
 		!strings.Contains(response.Body.String(), "open.target = '_blank'") ||
 		!strings.Contains(response.Body.String(), "open.rel = 'noopener noreferrer'") ||
@@ -111,6 +115,15 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "loadBranch") ||
 		!strings.Contains(response.Body.String(), "loadBuilds") {
 		t.Fatalf("repository page response = %d %q", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/builds/repo-1/branches/main/commits/"+strings.Repeat("a", 40), nil))
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `id="repositories"`) ||
+		!strings.Contains(response.Body.String(), "async function restoreSelectionFromURL") {
+		t.Fatalf("commit route response = %d %q", response.Code, response.Body.String())
 	}
 
 	response = httptest.NewRecorder()
