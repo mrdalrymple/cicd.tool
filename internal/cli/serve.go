@@ -489,11 +489,7 @@ func runWorkerService(
 				Queue:    store,
 				Executor: service,
 				OnReadiness: func(err error) {
-					if err != nil {
-						fmt.Fprintf(out, "[worker] Build worker %s cannot run builds: %v\n", workerID, err)
-					} else {
-						fmt.Fprintf(out, "[worker] Build worker %s can run builds.\n", workerID)
-					}
+					logWorkerReadiness(out, workerID, err)
 				},
 				OnBuildFailure: func(job localdata.BuildJob, err error) {
 					fmt.Fprintf(out, "[worker] Build queue job %d failed: %v\n", job.ID, err)
@@ -516,6 +512,14 @@ func runWorkerService(
 	workers.Wait()
 	fmt.Fprintln(out, "[worker] Build worker stopped.")
 	return ctx.Err()
+}
+
+func logWorkerReadiness(out io.Writer, workerID string, err error) {
+	if err != nil {
+		fmt.Fprintf(out, "[worker] Build worker %s cannot run builds.\n[worker]   %v\n", workerID, err)
+		return
+	}
+	fmt.Fprintf(out, "[worker] Build worker %s can run builds.\n", workerID)
 }
 
 func validateServeInfoURLToken(options serveOptions, lookup config.LookupEnv, authToken string) error {

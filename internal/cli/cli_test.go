@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,17 @@ import (
 	"cicd/internal/controlrepo"
 	"cicd/internal/web"
 )
+
+func TestLogWorkerReadinessSeparatesUnavailableDiagnostic(t *testing.T) {
+	var output bytes.Buffer
+	logWorkerReadiness(&output, "worker-1", errors.New("Docker daemon is unavailable"))
+
+	const want = "[worker] Build worker worker-1 cannot run builds.\n" +
+		"[worker]   Docker daemon is unavailable\n"
+	if output.String() != want {
+		t.Fatalf("worker readiness log = %q, want %q", output.String(), want)
+	}
+}
 
 func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	var output bytes.Buffer
