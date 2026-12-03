@@ -101,6 +101,16 @@ type StageRun struct {
 	FinishedAt time.Time
 	Error      string
 	OutputHash string
+	Phases     []StagePhaseRun
+}
+
+type StagePhaseRun struct {
+	Name       string    `json:"name"`
+	Status     string    `json:"status"`
+	StartedAt  time.Time `json:"started_at,omitempty"`
+	FinishedAt time.Time `json:"finished_at,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
+	Error      string    `json:"error,omitempty"`
 }
 
 type Store interface {
@@ -122,8 +132,12 @@ type RepositoryGit interface {
 
 type Docker interface {
 	CheckBuildReadiness(context.Context) error
+	ImageExists(context.Context, string) (bool, error)
 	Build(context.Context, string, string, string) error
-	Run(context.Context, string, string, string, []string) error
+	Start(context.Context, string, string) (string, error)
+	CopyTo(context.Context, string, string, string) error
+	Exec(context.Context, string, string) error
+	Remove(context.Context, string) error
 }
 
 type ArtifactStore interface {
@@ -284,11 +298,14 @@ func (s *Service) execute(ctx context.Context, repo Repository, run *Run) (retur
 	outputs := make(map[string]string, len(spec.Stages))
 	for position, name := range order {
 		stage := spec.Stages[name]
-		stageRun := StageRun{RunID: run.ID, Name: name, Status: "running", StartedAt: s.now()}
+		stageRun := StageRun{
+			RunID: run.ID, Name: name, Status: "running", StartedAt: s.now(),
+			Phases: newStagePhases("pending"),
+		}
 		if err := s.Store.SaveStage(ctx, stageRun); err != nil {
 			return fmt.Errorf("record stage %q start: %w", name, err)
 		}
-		outputHash, stagePath, stageErr := s.executeStage(ctx, root, checkout, run.ID, name, stage, outputs)
+		outputHash, stagePath, stageErr := s.executeStage(ctx, root, checkout, run.ID, name, stage, outputs, &stageRun)
 		stageRun.FinishedAt = s.now()
 		if stageErr != nil {
 			stageRun.Status = "failed"
@@ -310,6 +327,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, run *Run) (retur
 					StartedAt:  s.now(),
 					FinishedAt: s.now(),
 					Error:      "run stopped after an earlier stage failed",
+					Phases:     newStagePhases("skipped"),
 				}
 				if err := s.Store.SaveStage(ctx, skipped); err != nil {
 					return fmt.Errorf("stage %q failed: %v; record skipped stage %q: %w", name, stageErr, skippedName, err)
@@ -318,7 +336,14 @@ func (s *Service) execute(ctx context.Context, repo Repository, run *Run) (retur
 			return fmt.Errorf("stage %q: %w", name, stageErr)
 		}
 	}
-	for name, artifact := range spec.Artifacts {
+	if err := s.stashArtifacts(ctx, root, run.ID, spec.Artifacts, outputs); err != nil {
+		return fmt.Errorf("artifact stashing: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) stashArtifacts(ctx context.Context, root, runID string, artifacts map[string]pipeline.Artifact, outputs map[string]string) error {
+	for name, artifact := range artifacts {
 		artifactRoot := filepath.Join(root, "artifact-"+safeName(name))
 		if err := os.MkdirAll(artifactRoot, 0o700); err != nil {
 			return fmt.Errorf("create artifact %q: %w", name, err)
@@ -360,100 +385,201 @@ func (s *Service) execute(ctx context.Context, repo Repository, run *Run) (retur
 				}
 			}
 		}
-		if _, _, err := s.Artifacts.Store(ctx, filepath.Join(run.ID, "artifacts", name), artifactRoot); err != nil {
+		if _, _, err := s.Artifacts.Store(ctx, filepath.Join(runID, "artifacts", name), artifactRoot); err != nil {
 			return fmt.Errorf("store artifact %q: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name string, stage pipeline.Stage, outputs map[string]string) (string, string, error) {
+func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name string, stage pipeline.Stage, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
 	stageRoot := filepath.Join(root, "stage-"+safeName(name))
-	source := filepath.Join(stageRoot, "source")
-	if err := copySourceTree(checkout, source); err != nil {
-		return "", "", fmt.Errorf("prepare isolated source: %w", err)
-	}
-	inboxRoot := filepath.Join(stageRoot, "inbox")
-	if err := os.MkdirAll(inboxRoot, 0o700); err != nil {
-		return "", "", err
-	}
-	for alias, dependency := range stage.Inbox {
-		upstream, exists := outputs[dependency]
-		if !exists {
-			return "", "", fmt.Errorf("inbox %q references unavailable stage %q", alias, dependency)
+	var source, image, containerID string
+	defer func() {
+		if containerID == "" {
+			return
 		}
-		if !safeAlias(alias) {
-			return "", "", fmt.Errorf("inbox alias %q is not a valid path name", alias)
+		cleanupContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.Docker.Remove(cleanupContext, containerID); err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("remove stage container: %w", err))
 		}
-		if err := copyPath(upstream, filepath.Join(inboxRoot, alias)); err != nil {
-			return "", "", fmt.Errorf("transfer inbox %q: %w", alias, err)
+	}()
+	if err := s.runStagePhase(ctx, stageRun, "container_setup", func() (string, error) {
+		source = filepath.Join(stageRoot, "source")
+		if err := copySourceTree(checkout, source); err != nil {
+			return "", fmt.Errorf("prepare isolated source: %w", err)
 		}
-	}
-	if err := ensureRelative(stage.Dockerfile); err != nil {
-		return "", "", fmt.Errorf("dockerfile path: %w", err)
-	}
-	if err := ensureRelative(stage.Context); err != nil {
-		return "", "", fmt.Errorf("container context path: %w", err)
-	}
-	dockerfile := filepath.Join(source, filepath.FromSlash(stage.Dockerfile))
-	contextDir := filepath.Join(source, filepath.FromSlash(stage.Context))
-	if err := ensureWithin(source, dockerfile); err != nil {
-		return "", "", fmt.Errorf("dockerfile path: %w", err)
-	}
-	if err := ensureWithin(source, contextDir); err != nil {
-		return "", "", fmt.Errorf("container context path: %w", err)
-	}
-	hash, err := hashImageInput(contextDir, dockerfile, stage.Dockerfile)
-	if err != nil {
-		return "", "", fmt.Errorf("hash container context: %w", err)
-	}
-	image := "cicd-" + hash[:24]
-	if err := s.Docker.Build(ctx, contextDir, dockerfile, image); err != nil {
-		return "", "", fmt.Errorf("build container image: %w", err)
-	}
-	commands := make([]string, len(stage.Steps))
-	for i, command := range stage.Steps {
-		commands[i] = command
-		for alias := range stage.Inbox {
-			commands[i] = strings.ReplaceAll(commands[i], "${{ inbox."+alias+" }}", "/cicd/inbox/"+alias)
+		if err := ensureRelative(stage.Dockerfile); err != nil {
+			return "", fmt.Errorf("dockerfile path: %w", err)
 		}
-	}
-	if err := s.Docker.Run(ctx, image, source, inboxRoot, commands); err != nil {
-		return "", "", fmt.Errorf("execute container: %w", err)
-	}
-	outputRoot := filepath.Join(stageRoot, "outbox")
-	if err := os.MkdirAll(outputRoot, 0o700); err != nil {
-		return "", "", err
-	}
-	for _, pattern := range stage.Outbox {
-		if err := ensureRelative(pattern); err != nil {
-			return "", "", fmt.Errorf("outbox path %q: %w", pattern, err)
+		if err := ensureRelative(stage.Context); err != nil {
+			return "", fmt.Errorf("container context path: %w", err)
 		}
-		matches, err := filepath.Glob(filepath.Join(source, filepath.FromSlash(pattern)))
+		dockerfile := filepath.Join(source, filepath.FromSlash(stage.Dockerfile))
+		contextDir := filepath.Join(source, filepath.FromSlash(stage.Context))
+		if err := ensureWithin(source, dockerfile); err != nil {
+			return "", fmt.Errorf("dockerfile path: %w", err)
+		}
+		if err := ensureWithin(source, contextDir); err != nil {
+			return "", fmt.Errorf("container context path: %w", err)
+		}
+		hash, err := hashImageInput(contextDir, dockerfile, stage.Dockerfile)
 		if err != nil {
-			return "", "", fmt.Errorf("outbox pattern %q: %w", pattern, err)
+			return "", fmt.Errorf("hash container context: %w", err)
 		}
-		if len(matches) == 0 {
-			return "", "", fmt.Errorf("outbox pattern %q matched no files", pattern)
+		image = "cicd-" + hash[:24]
+		exists, err := s.Docker.ImageExists(ctx, image)
+		if err != nil {
+			return "Could not check image " + image + ".", fmt.Errorf("check for existing container image: %w", err)
 		}
-		for _, match := range matches {
-			if err := ensureWithin(source, match); err != nil {
-				return "", "", err
+		detail := ""
+		if exists {
+			detail = "Image already exists; reusing " + image + "."
+		} else {
+			if err := s.Docker.Build(ctx, contextDir, dockerfile, image); err != nil {
+				return "Image not found; building " + image + ".", fmt.Errorf("build container image: %w", err)
 			}
-			rel, err := filepath.Rel(source, match)
-			if err != nil {
-				return "", "", err
-			}
-			if err := copyPath(match, filepath.Join(outputRoot, rel)); err != nil {
-				return "", "", fmt.Errorf("collect outbox path %q: %w", pattern, err)
-			}
+			detail = "Image not found; built " + image + "."
 		}
+		containerID, err = s.Docker.Start(ctx, image, source)
+		if err != nil {
+			return detail, fmt.Errorf("start stage container: %w", err)
+		}
+		if containerID == "" {
+			return detail, fmt.Errorf("start stage container: Docker returned an empty container ID")
+		}
+		return detail + " Container is running.", nil
+	}); err != nil {
+		return "", "", err
 	}
-	outputHash, outputPath, err := s.Artifacts.Store(ctx, filepath.Join(runID, "stages", name), outputRoot)
-	if err != nil {
-		return "", "", fmt.Errorf("store stage outputs: %w", err)
+	if err := s.runStagePhase(ctx, stageRun, "inbox_transfer", func() (string, error) {
+		if len(stage.Inbox) == 0 {
+			return "No inbox artifacts declared.", nil
+		}
+		if err := s.Docker.Exec(ctx, containerID, "mkdir -p /cicd/inbox"); err != nil {
+			return "", fmt.Errorf("prepare container inbox: %w", err)
+		}
+		for alias, dependency := range stage.Inbox {
+			upstream, exists := outputs[dependency]
+			if !exists {
+				return "", fmt.Errorf("inbox %q references unavailable stage %q", alias, dependency)
+			}
+			if !safeAlias(alias) {
+				return "", fmt.Errorf("inbox alias %q is not a valid path name", alias)
+			}
+			if err := s.Docker.CopyTo(ctx, containerID, upstream, "/cicd/inbox/"+alias); err != nil {
+				return "", fmt.Errorf("copy inbox %q into stage container: %w", alias, err)
+			}
+		}
+		if err := s.Docker.Exec(ctx, containerID, "chmod -R a-w /cicd/inbox"); err != nil {
+			return "", fmt.Errorf("make stage inbox read-only: %w", err)
+		}
+		return "Transferred declared inbox artifacts into the running container.", nil
+	}); err != nil {
+		return "", "", err
+	}
+	if err := s.runStagePhase(ctx, stageRun, "stage_run", func() (string, error) {
+		commands := make([]string, len(stage.Steps))
+		for i, command := range stage.Steps {
+			commands[i] = command
+			for alias := range stage.Inbox {
+				commands[i] = strings.ReplaceAll(commands[i], "${{ inbox."+alias+" }}", "/cicd/inbox/"+alias)
+			}
+		}
+		if err := s.Docker.Exec(ctx, containerID, strings.Join(commands, "\n")); err != nil {
+			return "", fmt.Errorf("execute container: %w", err)
+		}
+		return "Executed configured build steps.", nil
+	}); err != nil {
+		return "", "", err
+	}
+	if err := s.runStagePhase(ctx, stageRun, "output_stashing", func() (string, error) {
+		outputRoot := filepath.Join(stageRoot, "outbox")
+		if err := os.MkdirAll(outputRoot, 0o700); err != nil {
+			return "", err
+		}
+		for _, pattern := range stage.Outbox {
+			if err := ensureRelative(pattern); err != nil {
+				return "", fmt.Errorf("outbox path %q: %w", pattern, err)
+			}
+			matches, err := filepath.Glob(filepath.Join(source, filepath.FromSlash(pattern)))
+			if err != nil {
+				return "", fmt.Errorf("outbox pattern %q: %w", pattern, err)
+			}
+			if len(matches) == 0 {
+				return "", fmt.Errorf("outbox pattern %q matched no files", pattern)
+			}
+			for _, match := range matches {
+				if err := ensureWithin(source, match); err != nil {
+					return "", err
+				}
+				rel, err := filepath.Rel(source, match)
+				if err != nil {
+					return "", err
+				}
+				if err := copyPath(match, filepath.Join(outputRoot, rel)); err != nil {
+					return "", fmt.Errorf("collect outbox path %q: %w", pattern, err)
+				}
+			}
+		}
+		var err error
+		outputHash, outputPath, err = s.Artifacts.Store(ctx, filepath.Join(runID, "stages", name), outputRoot)
+		if err != nil {
+			return "", fmt.Errorf("store stage outputs: %w", err)
+		}
+		if err := s.Docker.Remove(ctx, containerID); err != nil {
+			return "", fmt.Errorf("remove stage container: %w", err)
+		}
+		containerID = ""
+		return "Stored declared stage outputs.", nil
+	}); err != nil {
+		return "", "", err
 	}
 	return outputHash, outputPath, nil
+}
+
+func newStagePhases(status string) []StagePhaseRun {
+	return []StagePhaseRun{
+		{Name: "container_setup", Status: status},
+		{Name: "inbox_transfer", Status: status},
+		{Name: "stage_run", Status: status},
+		{Name: "output_stashing", Status: status},
+	}
+}
+
+func (s *Service) runStagePhase(ctx context.Context, stage *StageRun, name string, execute func() (string, error)) error {
+	var phase *StagePhaseRun
+	for index := range stage.Phases {
+		if stage.Phases[index].Name == name {
+			phase = &stage.Phases[index]
+			break
+		}
+	}
+	if phase == nil {
+		return fmt.Errorf("stage phase %q is not configured", name)
+	}
+	phase.Status = "running"
+	phase.StartedAt = s.now()
+	if err := s.Store.SaveStage(ctx, *stage); err != nil {
+		return fmt.Errorf("record %s phase start: %w", name, err)
+	}
+	detail, phaseErr := execute()
+	phase.Detail = detail
+	phase.FinishedAt = s.now()
+	if phaseErr != nil {
+		phase.Status = "failed"
+		phase.Error = phaseErr.Error()
+	} else {
+		phase.Status = "succeeded"
+	}
+	if err := s.Store.SaveStage(ctx, *stage); err != nil {
+		return errors.Join(phaseErr, fmt.Errorf("record %s phase result: %w", name, err))
+	}
+	if phaseErr != nil {
+		return fmt.Errorf("%s: %w", strings.ReplaceAll(name, "_", " "), phaseErr)
+	}
+	return nil
 }
 
 func copySourceTree(source, destination string) error {

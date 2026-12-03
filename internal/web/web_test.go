@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,7 +39,10 @@ func (testStore) RunsForCommit(context.Context, string, string) ([]build.Run, er
 }
 
 func (testStore) Stages(context.Context, string) ([]build.StageRun, error) {
-	return []build.StageRun{{RunID: "run-1", Name: "build", Status: "succeeded"}}, nil
+	return []build.StageRun{{
+		RunID: "run-1", Name: "build", Status: "succeeded",
+		Phases: []build.StagePhaseRun{{Name: "container_setup", Status: "succeeded", Detail: "Image reused."}},
+	}}, nil
 }
 
 type testRepositoryGit struct{}
@@ -100,6 +104,8 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		!strings.Contains(response.Body.String(), "navigator.clipboard.writeText(repository.URL)") ||
 		!strings.Contains(response.Body.String(), "open.target = '_blank'") ||
 		!strings.Contains(response.Body.String(), "open.rel = 'noopener noreferrer'") ||
+		!strings.Contains(response.Body.String(), "Container setup (image/Dockerfile)") ||
+		!strings.Contains(response.Body.String(), "stage.Phases || []") ||
 		strings.Contains(response.Body.String(), "Copied repository URL") {
 		t.Fatalf("index response does not render repositories: %d %q", response.Code, response.Body.String())
 	}
@@ -113,7 +119,8 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/repositories/repo-1", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "loadBranch") ||
-		!strings.Contains(response.Body.String(), "loadBuilds") {
+		!strings.Contains(response.Body.String(), "loadBuilds") ||
+		!strings.Contains(response.Body.String(), "Container setup (image/Dockerfile)") {
 		t.Fatalf("repository page response = %d %q", response.Code, response.Body.String())
 	}
 
@@ -142,8 +149,20 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
 		"/api/repositories/repo-1/commits/"+strings.Repeat("a", 40)+"/builds", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"stages"`) ||
-		!strings.Contains(response.Body.String(), `"manual"`) {
+	var buildResponse struct {
+		Builds []struct {
+			Run    build.Run        `json:"run"`
+			Stages []build.StageRun `json:"stages"`
+		} `json:"builds"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &buildResponse); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || len(buildResponse.Builds) != 1 ||
+		buildResponse.Builds[0].Run.Trigger != "manual" ||
+		len(buildResponse.Builds[0].Stages) != 1 ||
+		len(buildResponse.Builds[0].Stages[0].Phases) != 1 ||
+		buildResponse.Builds[0].Stages[0].Phases[0].Name != "container_setup" {
 		t.Fatalf("commit builds response = %d %q", response.Code, response.Body.String())
 	}
 

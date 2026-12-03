@@ -108,6 +108,9 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 #error{color:#a00}
 #builds-section{margin-top:1.25rem}
 article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
+.stage-phases{margin:.5rem 0 0;padding-left:1.5rem}
+.stage-phase{margin:.4rem 0}
+.stage-phase-error,.build-error{color:#a00}
 #start-build{margin:.5rem 0}
 @media(max-width:850px){.repository-explorer{grid-template-columns:1fr}.scroll-list{max-height:18rem}}
 </style></head><body>`))
@@ -160,6 +163,15 @@ let buildRequest = 0;
 const commitsPerPage = 20;
 let visibleCommitCount = commitsPerPage;
 function shortSHA(sha) { return sha ? sha.slice(0, 12) : ''; }
+function phaseLabel(name) {
+  return ({
+    container_setup: 'Container setup (image/Dockerfile)',
+    inbox_transfer: 'Inbox artifact transfer',
+    stage_run: 'Build steps',
+    output_stashing: 'Stage output stashing',
+    artifact_stashing: 'Artifact stashing'
+  })[name] || name.replaceAll('_', ' ');
+}
 function updateSelectionURL(repositoryID, branch, commit) {
   const url = new URL(location.href);
   let path = '/';
@@ -371,6 +383,7 @@ async function loadBuilds(sha, updateHistory = true) {
       card.append(heading, metadata);
       if (build.run.Error) {
         const runError = document.createElement('p');
+        runError.className = 'build-error';
         runError.textContent = 'Build error: ' + build.run.Error;
         card.append(runError);
       }
@@ -382,14 +395,44 @@ async function loadBuilds(sha, updateHistory = true) {
       if (build.stages.length) {
         const stageTitle = document.createElement('h4');
         stageTitle.textContent = 'Stages';
-        const stageList = document.createElement('ul');
+        const stageList = document.createElement('div');
         for (const stage of build.stages) {
-          const item = document.createElement('li');
-          item.textContent = stage.Name + ': ' + stage.Status +
+          const item = document.createElement('details');
+          item.open = stage.Status === 'failed';
+          const summary = document.createElement('summary');
+          summary.textContent = stage.Name + ': ' + stage.Status +
             (stage.StartedAt ? ' (started ' + new Date(stage.StartedAt).toLocaleString() +
               (stage.FinishedAt ? ', finished ' + new Date(stage.FinishedAt).toLocaleString() : '') + ')' : '') +
-            (stage.OutputHash ? ' (output ' + stage.OutputHash + ')' : '') +
-            (stage.Error ? ' - ' + stage.Error : '');
+            (stage.OutputHash ? ' (output ' + stage.OutputHash + ')' : '');
+          item.append(summary);
+          const phaseList = document.createElement('ul');
+          phaseList.className = 'stage-phases';
+          for (const phase of stage.Phases || []) {
+            const phaseItem = document.createElement('li');
+            phaseItem.className = 'stage-phase stage-phase-' + phase.status;
+            const phaseTitle = document.createElement('strong');
+            phaseTitle.textContent = phaseLabel(phase.name) + ': ' + phase.status;
+            phaseItem.append(phaseTitle);
+            if (phase.detail) {
+              const detail = document.createElement('div');
+              detail.textContent = phase.detail;
+              phaseItem.append(detail);
+            }
+            if (phase.error) {
+              const phaseError = document.createElement('div');
+              phaseError.className = 'stage-phase-error';
+              phaseError.textContent = 'Error: ' + phase.error;
+              phaseItem.append(phaseError);
+            }
+            phaseList.append(phaseItem);
+          }
+          if (stage.Phases && stage.Phases.length) item.append(phaseList);
+          if (stage.Error) {
+            const stageError = document.createElement('p');
+            stageError.className = 'stage-phase-error';
+            stageError.textContent = 'Stage error: ' + stage.Error;
+            item.append(stageError);
+          }
           stageList.append(item);
         }
         card.append(stageTitle, stageList);
@@ -512,6 +555,9 @@ a{color:#2463a6}.branch-list,.commit-list,.build-list{padding-left:1.25rem}
 button.branch,button.commit{font:inherit;color:#2463a6;text-decoration:underline;border:0;background:none;padding:.2rem;cursor:pointer}
 button[aria-pressed=true]{font-weight:700}section{margin:1.5rem 0}article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
 .metadata{color:#555;font-size:.9rem}#error{color:#a00}
+.stage-phases{margin:.5rem 0 0;padding-left:1.5rem}
+.stage-phase{margin:.4rem 0}
+.stage-phase-error,.build-error{color:#a00}
 </style></head><body>`))
 	if h.ShowInfo {
 		writeNavigation(writer, "builds")
@@ -538,6 +584,15 @@ const buildsSection = document.getElementById('builds-section');
 const builds = document.getElementById('builds');
 const buildsStatus = document.getElementById('builds-status');
 function shortSHA(sha) { return sha.slice(0, 12); }
+function phaseLabel(name) {
+  return ({
+    container_setup: 'Container setup (image/Dockerfile)',
+    inbox_transfer: 'Inbox artifact transfer',
+    stage_run: 'Build steps',
+    output_stashing: 'Stage output stashing',
+    artifact_stashing: 'Artifact stashing'
+  })[name] || name.replaceAll('_', ' ');
+}
 function showError(message) { error.textContent = message; }
 async function getJSON(url) {
   const response = await fetch(url);
@@ -607,6 +662,7 @@ async function loadBuilds(sha) {
       card.append(heading, metadata);
       if (build.run.Error) {
         const runError = document.createElement('p');
+        runError.className = 'build-error';
         runError.textContent = 'Build error: ' + build.run.Error;
         card.append(runError);
       }
@@ -618,14 +674,44 @@ async function loadBuilds(sha) {
       if (build.stages.length) {
         const stageTitle = document.createElement('h4');
         stageTitle.textContent = 'Stages';
-        const stageList = document.createElement('ul');
+        const stageList = document.createElement('div');
         for (const stage of build.stages) {
-          const item = document.createElement('li');
-          item.textContent = stage.Name + ': ' + stage.Status +
+          const item = document.createElement('details');
+          item.open = stage.Status === 'failed';
+          const summary = document.createElement('summary');
+          summary.textContent = stage.Name + ': ' + stage.Status +
             (stage.StartedAt ? ' (started ' + new Date(stage.StartedAt).toLocaleString() +
               (stage.FinishedAt ? ', finished ' + new Date(stage.FinishedAt).toLocaleString() : '') + ')' : '') +
-            (stage.OutputHash ? ' (output ' + stage.OutputHash + ')' : '') +
-            (stage.Error ? ' - ' + stage.Error : '');
+            (stage.OutputHash ? ' (output ' + stage.OutputHash + ')' : '');
+          item.append(summary);
+          const phaseList = document.createElement('ul');
+          phaseList.className = 'stage-phases';
+          for (const phase of stage.Phases || []) {
+            const phaseItem = document.createElement('li');
+            phaseItem.className = 'stage-phase stage-phase-' + phase.status;
+            const phaseTitle = document.createElement('strong');
+            phaseTitle.textContent = phaseLabel(phase.name) + ': ' + phase.status;
+            phaseItem.append(phaseTitle);
+            if (phase.detail) {
+              const detail = document.createElement('div');
+              detail.textContent = phase.detail;
+              phaseItem.append(detail);
+            }
+            if (phase.error) {
+              const phaseError = document.createElement('div');
+              phaseError.className = 'stage-phase-error';
+              phaseError.textContent = 'Error: ' + phase.error;
+              phaseItem.append(phaseError);
+            }
+            phaseList.append(phaseItem);
+          }
+          if (stage.Phases && stage.Phases.length) item.append(phaseList);
+          if (stage.Error) {
+            const stageError = document.createElement('p');
+            stageError.className = 'stage-phase-error';
+            stageError.textContent = 'Stage error: ' + stage.Error;
+            item.append(stageError);
+          }
           stageList.append(item);
         }
         card.append(stageTitle, stageList);

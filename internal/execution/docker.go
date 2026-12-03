@@ -3,7 +3,6 @@ package execution
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 
@@ -24,6 +23,14 @@ func (d DockerCLI) CheckBuildReadiness(ctx context.Context) error {
 	return nil
 }
 
+func (d DockerCLI) ImageExists(ctx context.Context, image string) (bool, error) {
+	output, err := d.run(ctx, "image", "ls", "--quiet", image)
+	if err != nil {
+		return false, fmt.Errorf("check local Docker image %q: %w", image, err)
+	}
+	return strings.TrimSpace(string(output)) != "", nil
+}
+
 func (d DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string) error {
 	if err := d.CheckBuildReadiness(ctx); err != nil {
 		return err
@@ -36,21 +43,37 @@ func (d DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image stri
 	return nil
 }
 
-func (d DockerCLI) Run(ctx context.Context, image, source, inboxRoot string, steps []string) error {
-	args := []string{"run", "--rm", "--volume", source + ":/workspace", "--workdir", "/workspace"}
-	entries, err := os.ReadDir(inboxRoot)
+func (d DockerCLI) Start(ctx context.Context, image, source string) (string, error) {
+	output, err := d.run(ctx, "run", "--detach", "--rm",
+		"--volume", source+":/workspace", "--workdir", "/workspace", "--entrypoint", "sh",
+		image, "-c", "while :; do sleep 3600; done")
 	if err != nil {
-		return fmt.Errorf("read stage inbox: %w", err)
+		return "", fmt.Errorf("start stage container: %w", err)
 	}
-	for _, entry := range entries {
-		args = append(args, "--volume", entryPath(inboxRoot, entry.Name())+":/cicd/inbox/"+entry.Name()+":ro")
+	containerID := strings.TrimSpace(string(output))
+	if containerID == "" {
+		return "", fmt.Errorf("start stage container: Docker returned no container ID")
 	}
-	args = append(args, image)
-	if len(steps) > 0 {
-		args = append(args, "sh", "-ec", strings.Join(steps, "\n"))
+	return containerID, nil
+}
+
+func (d DockerCLI) CopyTo(ctx context.Context, container, source, destination string) error {
+	if _, err := d.run(ctx, "cp", source, container+":"+destination); err != nil {
+		return fmt.Errorf("copy %q into stage container: %w", source, err)
 	}
-	if _, err := d.run(ctx, args...); err != nil {
-		return fmt.Errorf("docker run: %w", err)
+	return nil
+}
+
+func (d DockerCLI) Exec(ctx context.Context, container, command string) error {
+	if _, err := d.run(ctx, "exec", container, "sh", "-ec", command); err != nil {
+		return fmt.Errorf("execute command in stage container: %w", err)
+	}
+	return nil
+}
+
+func (d DockerCLI) Remove(ctx context.Context, container string) error {
+	if _, err := d.run(ctx, "rm", "--force", container); err != nil {
+		return fmt.Errorf("remove stage container %q: %w", container, err)
 	}
 	return nil
 }
@@ -69,8 +92,4 @@ func (d DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 		return output, fmt.Errorf("%s %s: %w: %s", executable, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
 	}
 	return output, nil
-}
-
-func entryPath(root, name string) string {
-	return root + string(os.PathSeparator) + name
 }

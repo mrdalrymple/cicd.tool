@@ -2,6 +2,7 @@ package localdata
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -52,7 +53,12 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 	if err != nil || len(commitRuns) != 1 || commitRuns[0].ID != run.ID {
 		t.Fatalf("builds for repository commit = %#v err=%v; want only run-1", commitRuns, err)
 	}
-	if err := store.SaveStage(ctx, build.StageRun{RunID: run.ID, Name: "build", Status: "succeeded", StartedAt: run.StartedAt}); err != nil {
+	phases := []build.StagePhaseRun{
+		{Name: "container_setup", Status: "succeeded", Detail: "Image already exists; reusing cicd-image."},
+	}
+	if err := store.SaveStage(ctx, build.StageRun{
+		RunID: run.ID, Name: "build", Status: "succeeded", StartedAt: run.StartedAt, Phases: phases,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	runs, err := store.Runs(ctx, run.ID)
@@ -60,7 +66,8 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 		t.Fatalf("runs=%#v err=%v", runs, err)
 	}
 	stages, err := store.Stages(ctx, run.ID)
-	if err != nil || len(stages) != 1 || stages[0].Name != "build" {
+	if err != nil || len(stages) != 1 || stages[0].Name != "build" ||
+		len(stages[0].Phases) != 1 || stages[0].Phases[0] != phases[0] {
 		t.Fatalf("stages=%#v err=%v", stages, err)
 	}
 	first, err := store.ClaimDelivery(ctx, "delivery-1")
@@ -70,6 +77,40 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 	second, err := store.ClaimDelivery(ctx, "delivery-1")
 	if err != nil || second {
 		t.Fatalf("duplicate delivery claim=%v err=%v", second, err)
+	}
+}
+
+func TestStoreMigratesExistingStageRowsWithEmptyPhases(t *testing.T) {
+	ctx := context.Background()
+	databasePath := filepath.Join(t.TempDir(), "cicd.db")
+	db, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE stage_runs (
+		run_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL,
+		started_at TEXT NOT NULL, finished_at TEXT NOT NULL, error TEXT NOT NULL,
+		output_hash TEXT NOT NULL, PRIMARY KEY (run_id, name)
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO stage_runs
+		(run_id,name,status,started_at,finished_at,error,output_hash)
+		VALUES ('legacy-run','build','succeeded','2026-01-01T00:00:00Z','','','')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := OpenStore(ctx, databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	stages, err := store.Stages(ctx, "legacy-run")
+	if err != nil || len(stages) != 1 || len(stages[0].Phases) != 0 {
+		t.Fatalf("migrated stages = %#v, err=%v; want legacy stage with no phases", stages, err)
 	}
 }
 

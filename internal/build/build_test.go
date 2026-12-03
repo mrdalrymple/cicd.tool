@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,28 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 	if got := store.stages["installer"].Status; got != "succeeded" {
 		t.Fatalf("installer status = %q, want succeeded", got)
 	}
+	if docker.builds != 2 {
+		t.Fatalf("container image builds = %d, want one build per stage", docker.builds)
+	}
+	wantDockerEvents := []string{
+		"image-check", "image-build", "container-start", "stage-run", "container-remove",
+		"image-check", "image-build", "container-start", "inbox-ready", "inbox-copy",
+		"inbox-lock", "stage-run", "container-remove",
+	}
+	if !reflect.DeepEqual(docker.events, wantDockerEvents) {
+		t.Fatalf("Docker lifecycle events = %v, want %v", docker.events, wantDockerEvents)
+	}
+	for _, name := range []string{"build", "installer"} {
+		phases := store.stages[name].Phases
+		if len(phases) != 4 {
+			t.Fatalf("stage %q phases = %#v, want four execution phases", name, phases)
+		}
+		for _, phase := range phases {
+			if phase.Status != "succeeded" {
+				t.Errorf("stage %q phase %q status = %q, want succeeded", name, phase.Name, phase.Status)
+			}
+		}
+	}
 	if !reflect.DeepEqual(git.operations, []string{"refresh", "ensure", "checkout"}) {
 		t.Fatalf("Git operations = %v, want refresh, ensure commit, checkout", git.operations)
 	}
@@ -79,6 +102,67 @@ func TestTriggerRecordsFailedRunAndStage(t *testing.T) {
 	}
 	if store.stages["installer"].Status != "skipped" {
 		t.Fatalf("downstream stage status = %q, want skipped", store.stages["installer"].Status)
+	}
+	if got := store.stages["build"].Phases[2].Status; got != "failed" {
+		t.Fatalf("user build-step phase status = %q, want failed", got)
+	}
+	for _, phase := range store.stages["installer"].Phases {
+		if phase.Status != "skipped" {
+			t.Errorf("skipped stage phase %q status = %q, want skipped", phase.Name, phase.Status)
+		}
+	}
+}
+
+func TestTriggerReusesExistingImageAndReportsImageBuildFailureAsContainerPhase(t *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		docker      *fakeDocker
+		wantStatus  string
+		wantPhase   string
+		wantBuilds  int
+		wantRunCall int
+	}{
+		{name: "reuse cached image", docker: &fakeDocker{existingImage: true}, wantStatus: "succeeded", wantPhase: "succeeded", wantBuilds: 0, wantRunCall: 2},
+		{name: "image build fails", docker: &fakeDocker{failBuild: true}, wantStatus: "failed", wantPhase: "failed", wantBuilds: 1},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			repo := Repository{ID: "git:123", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}
+			store := &memoryStore{repo: repo}
+			service := Service{
+				Workspace: workspace,
+				Store:     store,
+				Git:       &fakeGit{repo: repo},
+				Docker:    testCase.docker,
+				Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+			}
+			run, err := service.Trigger(context.Background(), repo.URL, strings.Repeat("a", 40), "manual")
+			if testCase.wantStatus == "succeeded" && err != nil {
+				t.Fatal(err)
+			}
+			if testCase.wantStatus == "failed" && err == nil {
+				t.Fatal("Trigger returned no error for failed image build")
+			}
+			if run.Status != testCase.wantStatus {
+				t.Fatalf("run status = %q, want %q", run.Status, testCase.wantStatus)
+			}
+			stage := store.stages["build"]
+			if got := stage.Phases[0].Status; got != testCase.wantPhase {
+				t.Fatalf("container setup phase status = %q, want %q", got, testCase.wantPhase)
+			}
+			if testCase.docker.builds != testCase.wantBuilds {
+				t.Fatalf("image builds = %d, want %d", testCase.docker.builds, testCase.wantBuilds)
+			}
+			if len(testCase.docker.runs) != testCase.wantRunCall {
+				t.Fatalf("stage run calls = %d, want %d", len(testCase.docker.runs), testCase.wantRunCall)
+			}
+			if testCase.docker.existingImage && !strings.Contains(stage.Phases[0].Detail, "reusing") {
+				t.Fatalf("cached image detail = %q, want reuse information", stage.Phases[0].Detail)
+			}
+			if testCase.docker.failBuild && !strings.Contains(stage.Error, "container setup") {
+				t.Fatalf("stage error = %q, want container setup attribution", stage.Error)
+			}
+		})
 	}
 }
 
@@ -191,34 +275,93 @@ artifacts:
 }
 
 type fakeDocker struct {
-	runs      []string
-	failStage string
+	runs          []string
+	events        []string
+	builds        int
+	nextID        int
+	containers    map[string]*fakeDockerContainer
+	failStage     string
+	failBuild     bool
+	existingImage bool
+}
+
+type fakeDockerContainer struct {
+	source string
+	inbox  map[string]string
 }
 
 func (*fakeDocker) CheckBuildReadiness(context.Context) error { return nil }
 
-func (*fakeDocker) Build(context.Context, string, string, string) error { return nil }
+func (d *fakeDocker) ImageExists(context.Context, string) (bool, error) {
+	d.events = append(d.events, "image-check")
+	return d.existingImage, nil
+}
 
-func (d *fakeDocker) Run(_ context.Context, _, source, inboxRoot string, steps []string) error {
-	stage := strings.Join(steps, ",")
-	d.runs = append(d.runs, stage)
-	if stage == d.failStage {
+func (d *fakeDocker) Build(context.Context, string, string, string) error {
+	d.events = append(d.events, "image-build")
+	d.builds++
+	if d.failBuild {
 		return os.ErrPermission
 	}
-	if stage == "build" {
-		if _, err := os.Stat(filepath.Join(source, ".git", "HEAD")); err != nil {
+	return nil
+}
+
+func (d *fakeDocker) Start(_ context.Context, _, source string) (string, error) {
+	d.events = append(d.events, "container-start")
+	if d.containers == nil {
+		d.containers = make(map[string]*fakeDockerContainer)
+	}
+	d.nextID++
+	id := "container-" + strconv.Itoa(d.nextID)
+	d.containers[id] = &fakeDockerContainer{source: source, inbox: make(map[string]string)}
+	return id, nil
+}
+
+func (d *fakeDocker) CopyTo(_ context.Context, container, source, destination string) error {
+	d.events = append(d.events, "inbox-copy")
+	d.containers[container].inbox[filepath.Base(destination)] = source
+	return nil
+}
+
+func (d *fakeDocker) Exec(_ context.Context, container, command string) error {
+	current := d.containers[container]
+	if command == "mkdir -p /cicd/inbox" {
+		d.events = append(d.events, "inbox-ready")
+		return nil
+	}
+	if command == "chmod -R a-w /cicd/inbox" {
+		d.events = append(d.events, "inbox-lock")
+		return nil
+	}
+	d.events = append(d.events, "stage-run")
+	d.runs = append(d.runs, command)
+	if command == d.failStage {
+		return os.ErrPermission
+	}
+	if command == "build" {
+		if _, err := os.Stat(filepath.Join(current.source, ".git", "HEAD")); err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(source, "app.bin"), []byte("build output"), 0o700)
+		return os.WriteFile(filepath.Join(current.source, "app.bin"), []byte("build output"), 0o700)
 	}
-	input, err := os.ReadFile(filepath.Join(inboxRoot, "binaries", "app.bin"))
+	inputRoot, exists := current.inbox["binaries"]
+	if !exists {
+		return os.ErrNotExist
+	}
+	input, err := os.ReadFile(filepath.Join(inputRoot, "app.bin"))
 	if err != nil {
 		return err
 	}
 	if string(input) != "build output" {
 		return os.ErrInvalid
 	}
-	return os.WriteFile(filepath.Join(source, "installer.bin"), []byte("installer output"), 0o700)
+	return os.WriteFile(filepath.Join(current.source, "installer.bin"), []byte("installer output"), 0o700)
+}
+
+func (d *fakeDocker) Remove(_ context.Context, container string) error {
+	d.events = append(d.events, "container-remove")
+	delete(d.containers, container)
+	return nil
 }
 
 type memoryStore struct {
