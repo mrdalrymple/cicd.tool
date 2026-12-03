@@ -121,6 +121,7 @@ type RepositoryGit interface {
 }
 
 type Docker interface {
+	CheckBuildReadiness(context.Context) error
 	Build(context.Context, string, string, string) error
 	Run(context.Context, string, string, string, []string) error
 }
@@ -136,6 +137,13 @@ type Service struct {
 	Docker    Docker
 	Artifacts ArtifactStore
 	Now       func() time.Time
+}
+
+func (s *Service) CheckBuildReadiness(ctx context.Context) error {
+	if s.Docker == nil {
+		return fmt.Errorf("build service dependencies are not configured")
+	}
+	return s.Docker.CheckBuildReadiness(ctx)
 }
 
 func (s *Service) RefreshRepository(ctx context.Context, repositoryURL string) (Repository, error) {

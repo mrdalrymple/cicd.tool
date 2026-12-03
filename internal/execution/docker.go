@@ -17,9 +17,16 @@ type DockerCLI struct {
 
 var _ build.Docker = DockerCLI{}
 
-func (d DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string) error {
+func (d DockerCLI) CheckBuildReadiness(ctx context.Context) error {
 	if _, err := d.run(ctx, "info", "--format", "{{.ServerVersion}}"); err != nil {
 		return fmt.Errorf("Docker daemon is unavailable: %w", err)
+	}
+	return nil
+}
+
+func (d DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string) error {
+	if err := d.CheckBuildReadiness(ctx); err != nil {
+		return err
 	}
 	args := []string{"build", "--tag", image, "--file", dockerfile, contextDir}
 	_, err := d.run(ctx, args...)

@@ -488,6 +488,13 @@ func runWorkerService(
 				ID:       workerID,
 				Queue:    store,
 				Executor: service,
+				OnReadiness: func(err error) {
+					if err != nil {
+						fmt.Fprintf(out, "Build worker %s cannot run builds: %v\n", workerID, err)
+					} else {
+						fmt.Fprintf(out, "Build worker %s can run builds.\n", workerID)
+					}
+				},
 				OnBuildFailure: func(job localdata.BuildJob, err error) {
 					fmt.Fprintf(out, "Build queue job %d failed: %v\n", job.ID, err)
 				},

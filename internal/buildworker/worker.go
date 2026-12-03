@@ -25,6 +25,7 @@ type Queue interface {
 }
 
 type Executor interface {
+	CheckBuildReadiness(context.Context) error
 	TriggerRequest(context.Context, build.TriggerRequest) (build.Run, error)
 }
 
@@ -34,6 +35,7 @@ type Worker struct {
 	Executor       Executor
 	LeaseDuration  time.Duration
 	PollInterval   time.Duration
+	OnReadiness    func(error)
 	OnBuildFailure func(localdata.BuildJob, error)
 }
 
@@ -48,6 +50,9 @@ func (w Worker) Run(ctx context.Context) error {
 	pollInterval := w.PollInterval
 	if pollInterval <= 0 {
 		pollInterval = DefaultPollInterval
+	}
+	if err := w.waitForReadiness(ctx, pollInterval); err != nil {
+		return err
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -69,6 +74,34 @@ func (w Worker) Run(ctx context.Context) error {
 		}
 		if err := w.execute(ctx, job, leaseDuration); err != nil {
 			return err
+		}
+	}
+}
+
+func (w Worker) waitForReadiness(ctx context.Context, interval time.Duration) error {
+	reportedUnavailable := false
+	for {
+		err := w.Executor.CheckBuildReadiness(ctx)
+		if err == nil {
+			if w.OnReadiness != nil {
+				w.OnReadiness(nil)
+			}
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !reportedUnavailable && w.OnReadiness != nil {
+			w.OnReadiness(err)
+		}
+		reportedUnavailable = true
+
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
 		}
 	}
 }

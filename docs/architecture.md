@@ -226,7 +226,7 @@ SQLite is the default cache; PostgreSQL remains an optional deployment choice. T
 
 - **Windows image building:** Windows container images require a reachable Windows-capable Docker host. The advanced Windows-agent path must verify its Docker daemon and platform capability before accepting work; a Linux Kubernetes pool is not a substitute.
 - **Initial setup and credentials:** Keep setup progressive and local settings restart-safe, but persist secrets only through a supported credential store or external references.
-- **Local Docker availability:** The Docker executable may be installed without a reachable daemon. Detect and report this distinction clearly; keep remote builders behind the same adapter boundary.
+- **Local Docker availability:** The Docker executable may be installed without a reachable daemon. Detect and report this distinction clearly, and keep workers from claiming jobs until their selected executor is ready; keep remote builders behind the same adapter boundary.
 - **Image discoverability and collisions:** Use stable repository identity and context-derived tags/digests, not short commit tags alone, to distinguish Dockerfiles and build contexts reliably.
 - **Artifact transfer:** Remote workers and Kubernetes pods may not share local files. Choose a durable transfer mechanism that works across nodes and does not rely on controller-local paths.
 - **Scheduling overload:** Use bounded work queues and resource-aware admission so bursts of webhooks do not degrade UI/API responsiveness or overwhelm Kubernetes.

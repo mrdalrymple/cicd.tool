@@ -195,6 +195,8 @@ type fakeDocker struct {
 	failStage string
 }
 
+func (*fakeDocker) CheckBuildReadiness(context.Context) error { return nil }
+
 func (*fakeDocker) Build(context.Context, string, string, string) error { return nil }
 
 func (d *fakeDocker) Run(_ context.Context, _, source, inboxRoot string, steps []string) error {

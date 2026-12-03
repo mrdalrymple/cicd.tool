@@ -49,12 +49,50 @@ func TestWorkerReleasesClaimWhenShuttingDown(t *testing.T) {
 	}
 }
 
-type fakeQueue struct {
-	completed int
-	released  int
+func TestWorkerWaitsForExecutorReadinessBeforeClaiming(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	queue := &fakeQueue{}
+	executor := &fakeExecutor{readinessErrors: []error{errors.New("Docker daemon is unavailable")}}
+	queue.onClaim = func() {
+		if executor.readinessCalls != 2 {
+			t.Errorf("queue claimed after %d readiness checks; want 2", executor.readinessCalls)
+		}
+		cancel()
+	}
+	readiness := make(chan error, 2)
+	worker := Worker{
+		ID: "worker", Queue: queue, Executor: executor, PollInterval: time.Millisecond,
+		OnReadiness: func(err error) { readiness <- err },
+	}
+
+	err := worker.Run(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("worker run error = %v; want context cancellation", err)
+	}
+	if executor.readinessCalls != 2 || queue.claimCalls != 1 {
+		t.Fatalf("readiness checks=%d queue claims=%d; want 2 checks and 1 claim",
+			executor.readinessCalls, queue.claimCalls)
+	}
+	if unavailable := <-readiness; unavailable == nil {
+		t.Fatal("readiness callback did not report unavailable executor")
+	}
+	if ready := <-readiness; ready != nil {
+		t.Fatalf("readiness callback error = %v; want nil after executor recovers", ready)
+	}
 }
 
-func (*fakeQueue) ClaimBuildJob(context.Context, string, time.Duration) (localdata.BuildJob, bool, error) {
+type fakeQueue struct {
+	completed  int
+	released   int
+	claimCalls int
+	onClaim    func()
+}
+
+func (q *fakeQueue) ClaimBuildJob(context.Context, string, time.Duration) (localdata.BuildJob, bool, error) {
+	q.claimCalls++
+	if q.onClaim != nil {
+		q.onClaim()
+	}
 	return localdata.BuildJob{}, false, nil
 }
 
@@ -73,9 +111,19 @@ func (q *fakeQueue) ReleaseBuildJob(_ context.Context, _ localdata.BuildJob) err
 }
 
 type fakeExecutor struct {
-	calls   int
-	request build.TriggerRequest
-	started chan struct{}
+	calls           int
+	request         build.TriggerRequest
+	started         chan struct{}
+	readinessErrors []error
+	readinessCalls  int
+}
+
+func (e *fakeExecutor) CheckBuildReadiness(context.Context) error {
+	e.readinessCalls++
+	if e.readinessCalls <= len(e.readinessErrors) {
+		return e.readinessErrors[e.readinessCalls-1]
+	}
+	return nil
 }
 
 func (e *fakeExecutor) TriggerRequest(ctx context.Context, request build.TriggerRequest) (build.Run, error) {
