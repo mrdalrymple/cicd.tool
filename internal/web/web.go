@@ -24,6 +24,7 @@ type RepositoryGit interface {
 
 type Queue interface {
 	EnqueueBuild(context.Context, build.TriggerRequest, int) (bool, error)
+	HasActiveBuild(context.Context, string, string) (bool, error)
 	BuildQueueStats(context.Context) (build.QueueStats, error)
 	CancelBuilds(context.Context) (int, error)
 }
@@ -366,11 +367,17 @@ async function loadBuilds(sha, updateHistory = true) {
       '/commits/' + encodeURIComponent(sha) + '/builds');
     if (request !== buildRequest) return;
     if (!data.builds.length) {
-      buildsStatus.textContent = 'No builds recorded for this commit.';
-      startBuildButton.hidden = false;
+      if (data.active) {
+        buildsStatus.textContent = 'A build for this commit is already queued or running.';
+      } else {
+        buildsStatus.textContent = 'No builds recorded for this commit.';
+        startBuildButton.hidden = false;
+      }
       return;
     }
-    buildsStatus.textContent = '';
+    buildsStatus.textContent = data.active
+      ? 'A build for this commit is already queued or running.'
+      : '';
     for (const build of data.builds) {
       const card = document.createElement('article');
       const heading = document.createElement('h3');
@@ -454,11 +461,18 @@ async function enqueueBuild(sha, request) {
       body: JSON.stringify({repository_url: selectedRepository.URL, commit: sha})
     });
     if (!response.ok) {
+      if (response.status === 409) {
+        if (request !== buildRequest) return;
+        buildsStatus.textContent = 'A build for this commit is already queued or running.';
+        startBuildButton.hidden = true;
+        return;
+      }
       const message = (await response.text()).trim();
       throw new Error(message || 'Request failed (' + response.status + ')');
     }
     if (request !== buildRequest) return;
-    buildsStatus.textContent = 'Build queued. Refresh this commit to see its run.';
+    buildsStatus.textContent = 'Build queued.';
+    startBuildButton.hidden = true;
   } catch (cause) {
     if (request !== buildRequest) return;
     buildsStatus.textContent = 'Could not start build: ' + cause.message;
@@ -908,6 +922,14 @@ func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request,
 		http.Error(writer, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	active := false
+	if h.Queue != nil {
+		active, err = h.Queue.HasActiveBuild(request.Context(), repository.URL, commit)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	type buildDetail struct {
 		Run    build.Run        `json:"run"`
 		Stages []build.StageRun `json:"stages"`
@@ -921,7 +943,7 @@ func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request,
 		}
 		details = append(details, buildDetail{Run: run, Stages: stages})
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"builds": details})
+	writeJSON(writer, http.StatusOK, map[string]any{"builds": details, "active": active})
 }
 
 func validCommitSHA(value string) bool {
@@ -996,12 +1018,17 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 		Commit:        input.Commit,
 		Trigger:       "web",
 	}
-	if _, err := h.Queue.EnqueueBuild(request.Context(), triggerRequest, h.QueueLimit); err != nil {
+	added, err := h.Queue.EnqueueBuild(request.Context(), triggerRequest, h.QueueLimit)
+	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, build.ErrQueueFull) {
 			status = http.StatusServiceUnavailable
 		}
 		http.Error(writer, err.Error(), status)
+		return
+	}
+	if !added {
+		http.Error(writer, "build for this commit is already queued or running", http.StatusConflict)
 		return
 	}
 	writer.WriteHeader(http.StatusAccepted)

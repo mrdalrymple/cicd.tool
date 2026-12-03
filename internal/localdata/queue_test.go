@@ -21,13 +21,24 @@ func TestBuildQueuePersistsDeduplicatesAndEnforcesPendingLimit(t *testing.T) {
 		RepositoryURL: "https://github.com/acme/tool.git", Ref: "refs/heads/main",
 		Commit: "commit-a", EventID: "event-a", EventType: "push", Trigger: "poll",
 	}
+	if active, err := store.HasActiveBuild(ctx, first.RepositoryURL, first.Commit); err != nil || active {
+		t.Fatalf("active build before enqueue = %v, %v; want false", active, err)
+	}
 	added, err := store.EnqueueBuild(ctx, first, 1)
 	if err != nil || !added {
 		t.Fatalf("first enqueue = %v, %v; want inserted", added, err)
 	}
+	if active, err := store.HasActiveBuild(ctx, first.RepositoryURL, first.Commit); err != nil || !active {
+		t.Fatalf("active build after enqueue = %v, %v; want true", active, err)
+	}
 	added, err = store.EnqueueBuild(ctx, first, 1)
 	if err != nil || added {
 		t.Fatalf("duplicate enqueue = %v, %v; want deduplicated", added, err)
+	}
+	duplicate := first
+	duplicate.EventID = "event-a-duplicate"
+	if added, err := store.EnqueueBuild(ctx, duplicate, 1); err != nil || added {
+		t.Fatalf("same-commit enqueue with a new event ID = %v, %v; want deduplicated", added, err)
 	}
 	second := first
 	second.EventID = "event-b"
@@ -40,11 +51,17 @@ func TestBuildQueuePersistsDeduplicatesAndEnforcesPendingLimit(t *testing.T) {
 	if err != nil || !claimed || job.Request.EventID != "event-a" || job.Attempts != 1 {
 		t.Fatalf("claimed job = %+v, claimed=%v, err=%v", job, claimed, err)
 	}
+	if added, err := store.EnqueueBuild(ctx, duplicate, 1); err != nil || added {
+		t.Fatalf("same-commit enqueue while running = %v, %v; want deduplicated", added, err)
+	}
 	if added, err := store.EnqueueBuild(ctx, second, 1); err != nil || !added {
 		t.Fatalf("enqueue while first job is running = %v, %v; want inserted", added, err)
 	}
 	if err := store.CompleteBuildJob(ctx, job, nil); err != nil {
 		t.Fatal(err)
+	}
+	if active, err := store.HasActiveBuild(ctx, first.RepositoryURL, first.Commit); err != nil || active {
+		t.Fatalf("active build after completion = %v, %v; want false", active, err)
 	}
 	stats, err := store.BuildQueueStats(ctx)
 	if err != nil || stats.Queued != 1 || stats.Succeeded != 1 {

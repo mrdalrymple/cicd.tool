@@ -66,9 +66,21 @@ func (r testOperationalReporter) BuildOperationalStats(context.Context, time.Tim
 	return r.stats, nil
 }
 
-func (q *testQueue) EnqueueBuild(_ context.Context, request build.TriggerRequest, _ int) (bool, error) {
+func (q *testQueue) EnqueueBuild(ctx context.Context, request build.TriggerRequest, _ int) (bool, error) {
+	if active, _ := q.HasActiveBuild(ctx, request.RepositoryURL, request.Commit); active {
+		return false, nil
+	}
 	q.requests = append(q.requests, request)
 	return true, nil
+}
+
+func (q *testQueue) HasActiveBuild(_ context.Context, repositoryURL, commit string) (bool, error) {
+	for _, request := range q.requests {
+		if request.RepositoryURL == repositoryURL && request.Commit == commit {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (q *testQueue) BuildQueueStats(context.Context) (build.QueueStats, error) {
@@ -94,6 +106,8 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		!strings.Contains(response.Body.String(), `id="builds-section"`) ||
 		!strings.Contains(response.Body.String(), `id="start-build"`) ||
 		!strings.Contains(response.Body.String(), "Build this commit") ||
+		!strings.Contains(response.Body.String(), "data.active") ||
+		!strings.Contains(response.Body.String(), "A build for this commit is already queued or running.") ||
 		!strings.Contains(response.Body.String(), "async function enqueueBuild") ||
 		!strings.Contains(response.Body.String(), "function updateSelectionURL") ||
 		!strings.Contains(response.Body.String(), "'/builds/' + encodeURIComponent(repositoryID)") ||
@@ -150,6 +164,7 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
 		"/api/repositories/repo-1/commits/"+strings.Repeat("a", 40)+"/builds", nil))
 	var buildResponse struct {
+		Active bool `json:"active"`
 		Builds []struct {
 			Run    build.Run        `json:"run"`
 			Stages []build.StageRun `json:"stages"`
@@ -159,6 +174,7 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if response.Code != http.StatusOK || len(buildResponse.Builds) != 1 ||
+		buildResponse.Active ||
 		buildResponse.Builds[0].Run.Trigger != "manual" ||
 		len(buildResponse.Builds[0].Stages) != 1 ||
 		len(buildResponse.Builds[0].Stages[0].Phases) != 1 ||
@@ -175,8 +191,21 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	response = httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/builds", strings.NewReader(`{"repository_url":"https://github.com/acme/tool.git","commit":"`+strings.Repeat("a", 40)+`"}`))
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusAccepted {
+	if response.Code != http.StatusAccepted || len(queue.requests) != 1 {
 		t.Fatalf("build response = %d %q", response.Code, response.Body.String())
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/builds", strings.NewReader(
+		`{"repository_url":"https://github.com/acme/tool.git","commit":"`+strings.Repeat("a", 40)+`"}`)))
+	if response.Code != http.StatusConflict || len(queue.requests) != 1 {
+		t.Fatalf("duplicate build response = %d %q; queued requests=%d, want conflict and one queued request",
+			response.Code, response.Body.String(), len(queue.requests))
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
+		"/api/repositories/repo-1/commits/"+strings.Repeat("a", 40)+"/builds", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"active":true`) {
+		t.Fatalf("active commit builds response = %d %q; want active true", response.Code, response.Body.String())
 	}
 	if len(queue.requests) != 1 || queue.requests[0].Trigger != "web" {
 		t.Fatalf("queued requests = %#v", queue.requests)

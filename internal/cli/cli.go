@@ -298,8 +298,17 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 
 func runRuns(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) > 0 {
+		if isHelpArg(args[0]) {
+			printRunsUsage(out)
+			return nil
+		}
 		switch args[0] {
 		case "delete":
+			if len(args) == 2 && isHelpArg(args[1]) {
+				fmt.Fprintln(out, "Usage:\n  cicd runs delete [workspace] <run-id>")
+				fmt.Fprintln(out, "\nDelete one completed run and its stored stage outputs and artifacts.")
+				return nil
+			}
 			return runDeleteRun(args[1:], out, lookup)
 		case "clear":
 			return runClearRuns(args[1:], in, out, lookup)
@@ -653,6 +662,27 @@ Commands:
   run          Trigger a local Docker build for a registered repository and commit
   runs         List, delete, or clear completed run history and stored artifacts
   serve        Start all services or the selected components; use 'cicd serve --help' for details`)
+}
+
+func printRunsUsage(out io.Writer) {
+	fmt.Fprintln(out, `Usage:
+  cicd runs [workspace] [run-id]
+  cicd runs delete [workspace] <run-id>
+  cicd runs clear [--yes] [workspace]
+
+Commands:
+  runs         List run and stage outcomes
+  delete       Delete one completed run and its stored artifacts
+  clear        Delete all completed runs and their stored artifacts
+
+The clear command prompts for confirmation unless --yes is provided.
+Active runs are preserved. Omit [workspace] when CICD_WORKSPACE is set.
+
+Examples:
+  cicd runs C:\cicd-data
+  cicd runs delete C:\cicd-data <run-id>
+  cicd runs clear C:\cicd-data
+  cicd runs clear --yes C:\cicd-data`)
 }
 
 func printServeUsage(out io.Writer) {

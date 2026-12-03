@@ -441,6 +441,24 @@ func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
 	}
 }
 
+func TestRunsHelpPrintsCleanupCommandsWithoutWorkspace(t *testing.T) {
+	var output bytes.Buffer
+	if err := Run([]string{"runs", "--help"}, strings.NewReader(""), &output, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"cicd runs [workspace] [run-id]",
+		"cicd runs delete [workspace] <run-id>",
+		"cicd runs clear [--yes] [workspace]",
+		"prompts for confirmation",
+		"Active runs are preserved",
+	} {
+		if !strings.Contains(output.String(), expected) {
+			t.Errorf("runs help output %q does not include %q", output.String(), expected)
+		}
+	}
+}
+
 func TestRunsDeleteRemovesCompletedRunAndArtifacts(t *testing.T) {
 	workspace := t.TempDir()
 	store, _, err := openStore(workspace)

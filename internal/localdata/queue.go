@@ -39,9 +39,12 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 		(event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,status,created_at)
 		SELECT ?,?,?,?,?,?,?,'queued',?
 		WHERE (SELECT COUNT(*) FROM build_queue WHERE status='queued') < ?
+		AND NOT EXISTS (SELECT 1 FROM build_queue
+			WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running'))
 		ON CONFLICT(event_id) DO NOTHING`,
 		request.EventID, request.RepositoryURL, request.Ref, request.Commit, request.EventType,
-		request.Trigger, retry, time.Now().UTC().Format(time.RFC3339Nano), maxQueued)
+		request.Trigger, retry, time.Now().UTC().Format(time.RFC3339Nano), maxQueued,
+		request.RepositoryURL, request.Commit)
 	if err != nil {
 		return false, fmt.Errorf("enqueue build: %w", err)
 	}
@@ -52,6 +55,13 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 	if inserted == 1 {
 		return true, nil
 	}
+	active, err := s.HasActiveBuild(ctx, request.RepositoryURL, request.Commit)
+	if err != nil {
+		return false, err
+	}
+	if active {
+		return false, nil
+	}
 	var exists int
 	if err := s.db.QueryRowContext(ctx, `SELECT 1 FROM build_queue WHERE event_id=?`, request.EventID).Scan(&exists); err == nil {
 		return false, nil
@@ -59,6 +69,17 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 		return false, fmt.Errorf("check duplicate build event %q: %w", request.EventID, err)
 	}
 	return false, build.ErrQueueFull
+}
+
+func (s *Store) HasActiveBuild(ctx context.Context, repositoryURL, commit string) (bool, error) {
+	var active bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM build_queue
+		WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running')
+	)`, repositoryURL, commit).Scan(&active); err != nil {
+		return false, fmt.Errorf("check active build for repository %q commit %q: %w", repositoryURL, commit, err)
+	}
+	return active, nil
 }
 
 func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.Duration) (BuildJob, bool, error) {
