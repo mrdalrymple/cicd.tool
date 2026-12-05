@@ -253,6 +253,38 @@ func TestPollRetriesWhenDatabaseQueueRejectsRequest(t *testing.T) {
 	}
 }
 
+func TestPollReportsInvalidPipelineAndAdvancesSnapshot(t *testing.T) {
+	const repositoryURL = "https://github.com/acme/tool.git"
+	store := &memoryStore{
+		heads:     map[string]map[string]string{repositoryURL: {"main": "old"}},
+		snapshots: map[string]bool{repositoryURL: true},
+	}
+	git := &fakeGit{repos: map[string]build.Repository{
+		repositoryURL: {URL: repositoryURL, Branches: []build.Branch{{Name: "main", Head: "new"}}},
+	}}
+	queue := &recordingQueue{err: &build.PipelineValidationError{Err: errors.New("missing pipeline")}}
+	poller := Poller{
+		ControlRepo: &fakeControlRepo{registrations: []controlrepo.Registration{{URL: repositoryURL}}},
+		Store:       store,
+		Git:         git,
+		Queue:       queue,
+		QueueLimit:  20,
+	}
+
+	_, err := poller.Poll(context.Background())
+	var validationErr *build.PipelineValidationError
+	if !errors.As(err, &validationErr) {
+		t.Fatalf("Poll error = %v, want pipeline validation failure", err)
+	}
+	if store.heads[repositoryURL]["main"] != "new" {
+		t.Fatalf("poll snapshot = %#v, want invalid immutable commit recorded to avoid repeated validation", store.heads[repositoryURL])
+	}
+	stats, err := poller.Poll(context.Background())
+	if err != nil || stats.BuildsQueued != 0 || len(queue.requests) != 0 {
+		t.Fatalf("second poll stats=%+v requests=%+v err=%v; want no repeated validation/enqueue", stats, queue.requests, err)
+	}
+}
+
 func TestPollBoundsRepositoryConcurrency(t *testing.T) {
 	registrations := make([]controlrepo.Registration, 8)
 	repos := make(map[string]build.Repository, len(registrations))

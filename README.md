@@ -36,7 +36,7 @@ repositories:
   - url: https://github.com/owner/repository
 ```
 
-The first build expects `.cicd/pipeline.yaml` in the target repository. Its format is still provisional; see the [pipeline example](examples.md). Repository branches and commits are read through Git and cached as local mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private repositories, configure Git's credential helper or another supported Git credential mechanism.
+The first build expects `.cicd/pipeline.yaml` in the target repository. Before a build is queued, the app checks that the requested commit contains valid pipeline YAML and that its Dockerfile and build context paths exist; errors are returned with the missing file or syntax problem. The format is still provisional; see the [pipeline example](examples.md). Repository branches and commits are read through Git and cached as local mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private repositories, configure Git's credential helper or another supported Git credential mechanism.
 
 ## What it does
 

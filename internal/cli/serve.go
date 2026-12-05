@@ -116,6 +116,12 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 		}
 		defer store.Close()
 	}
+	var repositoryGit *source.Git
+	var queue *pipelineValidatingQueue
+	if store != nil {
+		repositoryGit = &source.Git{Root: filepath.Join(workspace, "repositories")}
+		queue = &pipelineValidatingQueue{Store: store, validator: repositoryGit}
+	}
 	duplicateWarningOutput := out
 	if options.components["poll"] {
 		duplicateWarningOutput = nil
@@ -131,7 +137,7 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 	if webhookSkipped {
 		fmt.Fprintln(out, "[webhook] Warning: webhook listener disabled because CICD_WEBHOOK_SECRET is not set; polling will continue. Set CICD_WEBHOOK_SECRET to enable webhooks.")
 	}
-	mux := serveMux(options, cfg, store, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
+	mux := serveMux(options, cfg, store, queue, repositoryGit, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
 
 	if options.components["ui"] {
 		fmt.Fprintf(out, "[ui] CI/CD local web UI: http://%s/\n", options.addr)
@@ -158,8 +164,8 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 		poller := polling.Poller{
 			ControlRepo: controlRepository,
 			Store:       store,
-			Git:         &source.Git{Root: filepath.Join(workspace, "repositories")},
-			Queue:       store,
+			Git:         repositoryGit,
+			Queue:       queue,
 			QueueLimit:  queueLimit(cfg),
 			Concurrency: polling.DefaultConcurrency,
 			Log:         out,
@@ -309,6 +315,8 @@ func serveMux(
 	options *serveOptions,
 	cfg config.Config,
 	store *localdata.Store,
+	queue *pipelineValidatingQueue,
+	repositoryGit *source.Git,
 	controlRepository *controlrepo.Repository,
 	workspace string,
 	lookup config.LookupEnv,
@@ -318,8 +326,8 @@ func serveMux(
 	var uiHandler http.Handler
 	if options.components["ui"] {
 		uiHandler = web.Handler{
-			Store: store, Queue: store, QueueLimit: queueLimit(cfg), AuthToken: authToken,
-			Git:      &source.Git{Root: filepath.Join(workspace, "repositories")},
+			Store: store, Queue: queue, QueueLimit: queueLimit(cfg), AuthToken: authToken,
+			Git:      repositoryGit,
 			ShowInfo: options.components["info"] && options.infoComponent != web.InfoComponentAPI,
 		}
 	}
@@ -344,7 +352,7 @@ func serveMux(
 	if options.components["webhook"] {
 		secret := env(lookup, "CICD_WEBHOOK_SECRET")
 		webhookHandler = github.WebhookHandler{
-			Secret: secret, Queue: store, QueueLimit: queueLimit(cfg), Store: store,
+			Secret: secret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
 			ControlRepo: controlRepository,
 			OnControlRepoSync: func(ctx context.Context) error {
 				return refreshConfiguredRepositories(ctx, controlRepository, store, workspace, out)

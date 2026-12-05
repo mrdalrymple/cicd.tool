@@ -1023,6 +1023,11 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 		status := http.StatusInternalServerError
 		if errors.Is(err, build.ErrQueueFull) {
 			status = http.StatusServiceUnavailable
+		} else {
+			var validationErr *build.PipelineValidationError
+			if errors.As(err, &validationErr) {
+				status = http.StatusUnprocessableEntity
+			}
 		}
 		http.Error(writer, err.Error(), status)
 		return

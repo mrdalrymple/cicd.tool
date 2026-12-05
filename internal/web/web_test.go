@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,9 +54,10 @@ func (testRepositoryGit) Commits(context.Context, string, string) ([]build.Commi
 }
 
 type testQueue struct {
-	requests  []build.TriggerRequest
-	stats     build.QueueStats
-	cancelled int
+	requests   []build.TriggerRequest
+	stats      build.QueueStats
+	cancelled  int
+	enqueueErr error
 }
 
 type testOperationalReporter struct {
@@ -67,11 +69,33 @@ func (r testOperationalReporter) BuildOperationalStats(context.Context, time.Tim
 }
 
 func (q *testQueue) EnqueueBuild(ctx context.Context, request build.TriggerRequest, _ int) (bool, error) {
+	if q.enqueueErr != nil {
+		return false, q.enqueueErr
+	}
 	if active, _ := q.HasActiveBuild(ctx, request.RepositoryURL, request.Commit); active {
 		return false, nil
 	}
 	q.requests = append(q.requests, request)
 	return true, nil
+}
+
+func TestBuildRequestReturnsPipelineValidationErrorToUser(t *testing.T) {
+	queue := &testQueue{enqueueErr: &build.PipelineValidationError{
+		Err: errors.New("required file .cicd/pipeline.yaml is missing"),
+	}}
+	handler := Handler{Store: testStore{}, Queue: queue}
+	request := httptest.NewRequest(http.MethodPost, "/api/builds", strings.NewReader(
+		`{"repository_url":"https://github.com/acme/tool.git","commit":"`+strings.Repeat("a", 40)+`"}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(response.Body.String(), "required file .cicd/pipeline.yaml is missing") {
+		t.Fatalf("build response = %d %q; want actionable pipeline validation error", response.Code, response.Body.String())
+	}
+	if len(queue.requests) != 0 {
+		t.Fatalf("queued requests = %d, want invalid pipeline rejected before enqueue", len(queue.requests))
+	}
 }
 
 func (q *testQueue) HasActiveBuild(_ context.Context, repositoryURL, commit string) (bool, error) {

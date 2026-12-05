@@ -312,17 +312,9 @@ func (s *Service) execute(ctx context.Context, repo Repository, run *Run) (retur
 	if err := s.Git.Checkout(ctx, repo.URL, run.Commit, checkout); err != nil {
 		return fmt.Errorf("checkout source: %w", err)
 	}
-	pipelineFile, err := os.Open(filepath.Join(checkout, ".cicd", "pipeline.yaml"))
+	spec, order, err := LoadPipeline(checkout)
 	if err != nil {
-		return fmt.Errorf("open .cicd/pipeline.yaml: %w", err)
-	}
-	spec, order, loadErr := pipeline.Load(pipelineFile)
-	closeErr := pipelineFile.Close()
-	if loadErr != nil {
-		return fmt.Errorf("load pipeline: %w", loadErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close pipeline file: %w", closeErr)
+		return err
 	}
 	outputs := make(map[string]string, len(spec.Stages))
 	for position, name := range order {

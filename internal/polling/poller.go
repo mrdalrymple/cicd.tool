@@ -217,6 +217,7 @@ func (p *Poller) pollRepository(ctx context.Context, repositoryURL string) repos
 	}
 
 	queued := 0
+	var validationErrors []error
 	for _, branch := range current.Branches {
 		if branch.Head == "" || previousHeads[branch.Name] == branch.Head {
 			continue
@@ -231,6 +232,12 @@ func (p *Poller) pollRepository(ctx context.Context, repositoryURL string) repos
 			Trigger:       "poll",
 		}, p.QueueLimit)
 		if err != nil {
+			var validationErr *build.PipelineValidationError
+			if errors.As(err, &validationErr) {
+				validationErrors = append(validationErrors,
+					fmt.Errorf("skip poll build for %q branch %q: %w", repositoryURL, branch.Name, err))
+				continue
+			}
 			return repositoryResult{buildsQueued: queued, err: fmt.Errorf("queue poll build for %q %s: %w", repositoryURL, branch.Name, err)}
 		}
 		if added {
@@ -240,7 +247,7 @@ func (p *Poller) pollRepository(ctx context.Context, repositoryURL string) repos
 	if err := p.Store.SavePollingHeads(ctx, repositoryURL, currentHeads); err != nil {
 		return repositoryResult{buildsQueued: queued, err: fmt.Errorf("save refreshed polling snapshot %q: %w", repositoryURL, err)}
 	}
-	return repositoryResult{buildsQueued: queued}
+	return repositoryResult{buildsQueued: queued, err: errors.Join(validationErrors...)}
 }
 
 func pollEventID(repositoryURL, branch, commit string) string {

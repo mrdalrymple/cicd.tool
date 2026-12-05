@@ -2,11 +2,14 @@ package source
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"cicd/internal/build"
 )
 
 func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
@@ -94,6 +97,58 @@ func TestGitRejectsEmbeddedRepositoryCredentials(t *testing.T) {
 	}
 	if _, err := git.mirrorPath("ssh://git@example.com/owner/repo.git"); err != nil {
 		t.Fatalf("standard SSH Git URL rejected: %v", err)
+	}
+}
+
+func TestValidatePipelineChecksTheRequestedCommit(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	working := filepath.Join(root, "working")
+	runGit(t, "", "init", "--bare", remote)
+	runGit(t, "", "init", "-b", "main", working)
+	runGit(t, working, "config", "user.email", "test@example.com")
+	runGit(t, working, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(working, "version.txt"), []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, working, "add", "version.txt")
+	runGit(t, working, "commit", "-m", "missing pipeline")
+	missingPipelineCommit := strings.TrimSpace(runGit(t, working, "rev-parse", "HEAD"))
+	runGit(t, working, "remote", "add", "origin", remote)
+	runGit(t, working, "push", "-u", "origin", "main")
+
+	git := &Git{Root: filepath.Join(root, "cache")}
+	if _, err := git.Refresh(context.Background(), remote); err != nil {
+		t.Fatal(err)
+	}
+	err := git.ValidatePipeline(context.Background(), remote, missingPipelineCommit)
+	var validationErr *build.PipelineValidationError
+	if !errors.As(err, &validationErr) || !strings.Contains(err.Error(), "required file .cicd/pipeline.yaml is missing") {
+		t.Fatalf("ValidatePipeline error = %v, want actionable missing-file validation error", err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(working, ".cicd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(working, ".cicd", "pipeline.yaml"), []byte(`stages:
+  build:
+    container:
+      dockerfile: Dockerfile
+    steps:
+      - echo ok
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(working, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, working, "add", ".cicd/pipeline.yaml", "Dockerfile")
+	runGit(t, working, "commit", "-m", "add valid pipeline")
+	validPipelineCommit := strings.TrimSpace(runGit(t, working, "rev-parse", "HEAD"))
+	runGit(t, working, "push", "origin", "main")
+
+	if err := git.ValidatePipeline(context.Background(), remote, validPipelineCommit); err != nil {
+		t.Fatalf("ValidatePipeline for valid commit = %v", err)
 	}
 }
 

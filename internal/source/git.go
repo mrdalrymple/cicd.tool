@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -150,6 +151,33 @@ func (g *Git) Checkout(ctx context.Context, repositoryURL, commit, destination s
 	}
 	if output, err := g.command(ctx, "-C", destination, "checkout", "--quiet", "--detach", commit); err != nil {
 		return fmt.Errorf("checkout commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+func (g *Git) ValidatePipeline(ctx context.Context, repositoryURL, commit string) (returnErr error) {
+	if err := g.EnsureCommit(ctx, repositoryURL, commit); err != nil {
+		return fmt.Errorf("ensure pipeline commit %q is available: %w", commit, err)
+	}
+	root, err := os.MkdirTemp("", "cicd-pipeline-")
+	if err != nil {
+		return fmt.Errorf("create temporary pipeline checkout: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(root); err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("remove temporary pipeline checkout: %w", err))
+		}
+	}()
+	checkout := filepath.Join(root, "checkout")
+	if err := g.Checkout(ctx, repositoryURL, commit, checkout); err != nil {
+		return fmt.Errorf("checkout pipeline commit %q: %w", commit, err)
+	}
+	if _, _, err := build.LoadPipeline(checkout); err != nil {
+		var validationErr *build.PipelineValidationError
+		if errors.As(err, &validationErr) {
+			return fmt.Errorf("repository commit %s: %w", commit, err)
+		}
+		return err
 	}
 	return nil
 }

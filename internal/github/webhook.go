@@ -131,7 +131,12 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		if errors.Is(err, build.ErrQueueFull) {
 			http.Error(writer, err.Error(), http.StatusServiceUnavailable)
 		} else {
-			http.Error(writer, fmt.Sprintf("enqueue webhook build: %v", err), http.StatusInternalServerError)
+			status := http.StatusInternalServerError
+			var validationErr *build.PipelineValidationError
+			if errors.As(err, &validationErr) {
+				status = http.StatusUnprocessableEntity
+			}
+			http.Error(writer, fmt.Sprintf("enqueue webhook build: %v", err), status)
 		}
 		return
 	}

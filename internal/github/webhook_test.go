@@ -141,6 +141,30 @@ func TestWebhookReturnsServiceUnavailableWhenDatabaseQueueIsFull(t *testing.T) {
 	}
 }
 
+func TestWebhookReturnsPipelineValidationFailure(t *testing.T) {
+	body := `{"ref":"refs/heads/main","after":"` + strings.Repeat("a", 40) +
+		`","repository":{"clone_url":"https://github.com/acme/tool.git"}}`
+	handler := WebhookHandler{
+		Secret: "secret",
+		Queue: &recordingQueue{err: &build.PipelineValidationError{
+			Err: errors.New("required file .cicd/pipeline.yaml is missing"),
+		}},
+		QueueLimit: 1,
+		Store:      &deliveryStore{seen: map[string]bool{}},
+	}
+	request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body))
+	request.Header.Set("X-GitHub-Event", "push")
+	request.Header.Set("X-GitHub-Delivery", "invalid-pipeline")
+	request.Header.Set("X-Hub-Signature-256", sign("secret", []byte(body)))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+
+	if response.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(response.Body.String(), "required file .cicd/pipeline.yaml is missing") {
+		t.Fatalf("webhook response = %d %q; want pipeline validation failure", response.Code, response.Body.String())
+	}
+}
+
 func sign(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write(body)
