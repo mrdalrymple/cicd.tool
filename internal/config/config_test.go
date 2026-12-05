@@ -10,12 +10,16 @@ import (
 func TestLoadUsesCLIThenEnvironmentThenWorkspaceConfig(t *testing.T) {
 	workspace := t.TempDir()
 	configPath := filepath.Join(workspace, "config.yaml")
-	if err := os.WriteFile(configPath, []byte("control_repo: file-repo\n"), 0o600); err != nil {
+	configData := "control_repo: file-repo\ndocker:\n  contexts:\n    linux: linux-file\n    windows: windows-file\n"
+	if err := os.WriteFile(configPath, []byte(configData), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	lookup := func(key string) (string, bool) {
-		if key == "CICD_CONTROL_REPO" {
+		switch key {
+		case "CICD_CONTROL_REPO":
 			return "environment-repo", true
+		case "CICD_DOCKER_LINUX_CONTEXT":
+			return "linux-environment", true
 		}
 		return "", false
 	}
@@ -26,6 +30,10 @@ func TestLoadUsesCLIThenEnvironmentThenWorkspaceConfig(t *testing.T) {
 	}
 	if cfg.ControlRepo != "cli-repo" {
 		t.Errorf("ControlRepo = %q, want CLI value", cfg.ControlRepo)
+	}
+	if cfg.Docker.Contexts["linux"] != "linux-environment" ||
+		cfg.Docker.Contexts["windows"] != "windows-file" {
+		t.Errorf("Docker.Contexts = %#v, want environment Linux and file Windows contexts", cfg.Docker.Contexts)
 	}
 	cfg, err = Load(workspace, "", lookup)
 	if err != nil {
@@ -41,11 +49,17 @@ func TestLoadUsesCLIThenEnvironmentThenWorkspaceConfig(t *testing.T) {
 	if cfg.ControlRepo != "file-repo" {
 		t.Errorf("ControlRepo = %q, want workspace config value", cfg.ControlRepo)
 	}
+	if cfg.Docker.Contexts["linux"] != "linux-file" || cfg.Docker.Contexts["windows"] != "windows-file" {
+		t.Errorf("Docker.Contexts = %#v, want workspace contexts", cfg.Docker.Contexts)
+	}
 }
 
 func TestSaveKeepsConfigurationInsideWorkspaceAndPersistsNoOtherFields(t *testing.T) {
 	workspace := t.TempDir()
-	if err := Save(Config{Workspace: workspace, ControlRepo: "C:\\repos\\control", QueueSize: 2500}); err != nil {
+	if err := Save(Config{
+		Workspace: workspace, ControlRepo: "C:\\repos\\control", QueueSize: 2500,
+		Docker: DockerConfig{Contexts: map[string]string{"linux": "linux-engine"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(workspace, "config.yaml"))
@@ -66,6 +80,9 @@ func TestSaveKeepsConfigurationInsideWorkspaceAndPersistsNoOtherFields(t *testin
 	}
 	if cfg.QueueSize != 2500 {
 		t.Fatalf("QueueSize = %d, want 2500", cfg.QueueSize)
+	}
+	if cfg.Docker.Contexts["linux"] != "linux-engine" {
+		t.Fatalf("Docker.Contexts = %#v, want persisted Linux context", cfg.Docker.Contexts)
 	}
 }
 

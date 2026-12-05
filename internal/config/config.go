@@ -11,16 +11,21 @@ import (
 )
 
 type Config struct {
-	Workspace         string `yaml:"-"`
-	ControlRepo       string `yaml:"control_repo,omitempty"`
-	BaseURL           string `yaml:"base_url,omitempty"`
-	AuthTokenRef      string `yaml:"auth_token_ref,omitempty"`
-	WebhookSecretRef  string `yaml:"webhook_secret_ref,omitempty"`
-	DatabaseURL       string `yaml:"database_url,omitempty"`
-	ArtifactBackend   string `yaml:"artifact_backend,omitempty"`
-	ArtifactRetention int    `yaml:"artifact_retention_days,omitempty"`
-	BuildConcurrency  int    `yaml:"build_concurrency,omitempty"`
-	QueueSize         int    `yaml:"queue_size,omitempty"`
+	Workspace         string       `yaml:"-"`
+	ControlRepo       string       `yaml:"control_repo,omitempty"`
+	BaseURL           string       `yaml:"base_url,omitempty"`
+	AuthTokenRef      string       `yaml:"auth_token_ref,omitempty"`
+	WebhookSecretRef  string       `yaml:"webhook_secret_ref,omitempty"`
+	DatabaseURL       string       `yaml:"database_url,omitempty"`
+	ArtifactBackend   string       `yaml:"artifact_backend,omitempty"`
+	ArtifactRetention int          `yaml:"artifact_retention_days,omitempty"`
+	BuildConcurrency  int          `yaml:"build_concurrency,omitempty"`
+	QueueSize         int          `yaml:"queue_size,omitempty"`
+	Docker            DockerConfig `yaml:"docker,omitempty"`
+}
+
+type DockerConfig struct {
+	Contexts map[string]string `yaml:"contexts,omitempty"`
 }
 
 type LookupEnv func(string) (string, bool)
@@ -56,6 +61,26 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	if value := environment(lookup, "CICD_ARTIFACT_BACKEND"); value != "" {
 		cfg.ArtifactBackend = value
 	}
+	if value := environment(lookup, "CICD_DOCKER_LINUX_CONTEXT"); value != "" {
+		if cfg.Docker.Contexts == nil {
+			cfg.Docker.Contexts = make(map[string]string)
+		}
+		cfg.Docker.Contexts["linux"] = value
+	}
+	if value := environment(lookup, "CICD_DOCKER_WINDOWS_CONTEXT"); value != "" {
+		if cfg.Docker.Contexts == nil {
+			cfg.Docker.Contexts = make(map[string]string)
+		}
+		cfg.Docker.Contexts["windows"] = value
+	}
+	for platform, contextName := range cfg.Docker.Contexts {
+		if platform != "linux" && platform != "windows" {
+			return Config{}, fmt.Errorf("docker.contexts key %q is unsupported; use linux or windows", platform)
+		}
+		if strings.TrimSpace(contextName) == "" {
+			return Config{}, fmt.Errorf("docker.contexts.%s must name a Docker context", platform)
+		}
+	}
 	return cfg, nil
 }
 
@@ -65,21 +90,22 @@ func Save(cfg Config) error {
 	}
 	configPath := filepath.Join(cfg.Workspace, "config.yaml")
 	data, err := yaml.Marshal(struct {
-		ControlRepo       string `yaml:"control_repo,omitempty"`
-		BaseURL           string `yaml:"base_url,omitempty"`
-		AuthTokenRef      string `yaml:"auth_token_ref,omitempty"`
-		WebhookSecretRef  string `yaml:"webhook_secret_ref,omitempty"`
-		DatabaseURL       string `yaml:"database_url,omitempty"`
-		ArtifactBackend   string `yaml:"artifact_backend,omitempty"`
-		ArtifactRetention int    `yaml:"artifact_retention_days,omitempty"`
-		BuildConcurrency  int    `yaml:"build_concurrency,omitempty"`
-		QueueSize         int    `yaml:"queue_size,omitempty"`
+		ControlRepo       string       `yaml:"control_repo,omitempty"`
+		BaseURL           string       `yaml:"base_url,omitempty"`
+		AuthTokenRef      string       `yaml:"auth_token_ref,omitempty"`
+		WebhookSecretRef  string       `yaml:"webhook_secret_ref,omitempty"`
+		DatabaseURL       string       `yaml:"database_url,omitempty"`
+		ArtifactBackend   string       `yaml:"artifact_backend,omitempty"`
+		ArtifactRetention int          `yaml:"artifact_retention_days,omitempty"`
+		BuildConcurrency  int          `yaml:"build_concurrency,omitempty"`
+		QueueSize         int          `yaml:"queue_size,omitempty"`
+		Docker            DockerConfig `yaml:"docker,omitempty"`
 	}{
 		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef, WebhookSecretRef: cfg.WebhookSecretRef,
 		DatabaseURL: cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
-		QueueSize: cfg.QueueSize,
+		QueueSize: cfg.QueueSize, Docker: cfg.Docker,
 	})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)

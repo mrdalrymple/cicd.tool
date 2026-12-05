@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -40,12 +41,21 @@ func TestDockerReadinessAttemptsStartupOnceAndWaitsForDaemon(t *testing.T) {
 	startCalls := 0
 	startMessages := 0
 	docker := &DockerCLI{
-		OnStart: func() { startMessages++ },
+		Contexts: map[string]string{"linux": "linux-engine"},
+		OnStart:  func() { startMessages++ },
 		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			switch strings.Join(args, " ") {
-			case "info --format {{.ServerVersion}}":
+			case "context inspect linux-engine":
+				host := "unix:///home/test/.docker/desktop/docker.sock"
+				if runtime.GOOS == "windows" {
+					host = "npipe:////./pipe/docker_engine"
+				} else if runtime.GOOS == "darwin" {
+					host = "unix:///Users/test/.docker/desktop/docker.sock"
+				}
+				return []byte(`[{"Endpoints":{"docker":{"Host":"` + host + `"}}}]`), nil
+			case "--context linux-engine info --format {{.OSType}}":
 				if daemonReady {
-					return []byte("28.0"), nil
+					return []byte("linux"), nil
 				}
 				return nil, errors.New("daemon unavailable")
 			case "desktop start --detach":
@@ -59,7 +69,8 @@ func TestDockerReadinessAttemptsStartupOnceAndWaitsForDaemon(t *testing.T) {
 		},
 	}
 
-	if err := docker.CheckBuildReadiness(context.Background()); err != nil {
+	linuxDocker := docker.ForPlatform("linux/amd64")
+	if err := linuxDocker.CheckBuildReadiness(context.Background()); err != nil {
 		t.Fatalf("readiness after automatic start = %v; want success", err)
 	}
 	if startCalls != 1 || startMessages != 1 {
@@ -67,11 +78,128 @@ func TestDockerReadinessAttemptsStartupOnceAndWaitsForDaemon(t *testing.T) {
 	}
 
 	daemonReady = false
-	err := docker.CheckBuildReadiness(context.Background())
+	err := linuxDocker.CheckBuildReadiness(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "Automatic startup was already attempted") {
 		t.Fatalf("readiness after daemon stopped again = %v; want actionable failure", err)
 	}
 	if startCalls != 1 {
 		t.Fatalf("start calls after retry = %d; want only one attempt", startCalls)
 	}
+}
+
+func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testing.T) {
+	var commands []string
+	docker := &DockerCLI{
+		Contexts: map[string]string{"windows": "windows-engine"},
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			commands = append(commands, strings.Join(args, " "))
+			switch {
+			case strings.Join(args, " ") == "context inspect windows-engine":
+				return []byte(`[{"Endpoints":{"docker":{"Host":"npipe:////./pipe/windows-engine"}}}]`), nil
+			case strings.Contains(strings.Join(args, " "), "info --format {{.OSType}}"):
+				return []byte("windows"), nil
+			case strings.Contains(strings.Join(args, " "), "run --detach"):
+				return []byte("windows-container"), nil
+			case strings.Contains(strings.Join(args, " "), "build --platform windows/amd64"):
+				return nil, nil
+			case strings.Contains(strings.Join(args, " "), "powershell.exe"):
+				return nil, nil
+			case strings.Contains(strings.Join(args, " "), " cp "):
+				return nil, nil
+			default:
+				t.Fatalf("unexpected Docker command: %v", args)
+				return nil, nil
+			}
+		},
+	}
+	windowsDocker := docker.ForPlatform("windows/amd64")
+	if err := windowsDocker.CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image"); err != nil {
+		t.Fatal(err)
+	}
+	container, err := windowsDocker.Start(context.Background(), "image", "source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transfer, ok := windowsDocker.(interface {
+		CopyWorkspaceTo(context.Context, string, string) error
+		CopyWorkspaceFrom(context.Context, string, string) error
+	})
+	if !ok {
+		t.Fatal("Windows Docker adapter does not support workspace transfer")
+	}
+	if err := transfer.CopyWorkspaceTo(context.Background(), container, "source"); err != nil {
+		t.Fatal(err)
+	}
+	if err := transfer.CopyWorkspaceFrom(context.Background(), container, "source"); err != nil {
+		t.Fatal(err)
+	}
+	if err := windowsDocker.Exec(context.Background(), container, "Write-Output 'ok'"); err != nil {
+		t.Fatal(err)
+	}
+
+	hostSeparator := string(filepath.Separator)
+	for _, want := range []string{
+		"--context windows-engine build --platform windows/amd64",
+		"--context windows-engine run --detach --rm --workdir C:\\workspace --entrypoint cmd.exe",
+		"--context windows-engine exec --workdir C:\\workspace windows-container powershell.exe -NoProfile -NonInteractive -Command",
+		"--context windows-engine cp source" + hostSeparator + ". windows-container:C:\\workspace",
+		"--context windows-engine cp windows-container:C:\\workspace" + hostSeparator + ". source",
+	} {
+		found := false
+		for _, command := range commands {
+			if strings.Contains(command, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("Docker commands %q do not include %q", commands, want)
+		}
+	}
+}
+
+func TestDockerPlatformAutoDiscoversContextByServerOS(t *testing.T) {
+	var commands []string
+	docker := &DockerCLI{
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			joined := strings.Join(args, " ")
+			commands = append(commands, joined)
+			switch joined {
+			case "context ls --format {{.Name}}":
+				return []byte("linux-engine\nwindows-engine\n"), nil
+			case "context show":
+				return []byte("linux-engine\n"), nil
+			case "context inspect linux-engine":
+				return []byte(`[{"Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]`), nil
+			case "context inspect windows-engine":
+				return []byte(`[{"Endpoints":{"docker":{"Host":"npipe:////./pipe/windows-engine"}}}]`), nil
+			case "--context linux-engine info --format {{.OSType}}":
+				return []byte("linux"), nil
+			case "--context windows-engine info --format {{.OSType}}":
+				return []byte("windows"), nil
+			default:
+				t.Fatalf("unexpected Docker command: %v", args)
+				return nil, nil
+			}
+		},
+	}
+
+	if err := docker.ForPlatform("windows/amd64").CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !containsCommand(commands, "--context windows-engine info --format {{.OSType}}") {
+		t.Fatalf("Docker context discovery commands = %q; want Windows engine probe", commands)
+	}
+}
+
+func containsCommand(commands []string, want string) bool {
+	for _, command := range commands {
+		if command == want {
+			return true
+		}
+	}
+	return false
 }

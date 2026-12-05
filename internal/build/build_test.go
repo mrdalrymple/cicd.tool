@@ -200,6 +200,17 @@ func TestImageInputIdentityIncludesDockerfileSelectionAndContent(t *testing.T) {
 	if first == second {
 		t.Fatal("image identity did not include Dockerfile selection")
 	}
+	linuxImage, err := hashImageInput(contextDir, dockerfile, "Dockerfile", "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	windowsImage, err := hashImageInput(contextDir, dockerfile, "Dockerfile", "windows/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if linuxImage == windowsImage {
+		t.Fatal("image identity did not include the target platform")
+	}
 	if err := os.WriteFile(dockerfile, []byte("FROM alpine\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

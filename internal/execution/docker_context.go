@@ -1,0 +1,592 @@
+package execution
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"cicd/internal/build"
+)
+
+const (
+	dockerStartupTimeout  = time.Minute
+	dockerStartupInterval = time.Second
+	dockerContextTimeout  = 5 * time.Second
+)
+
+type dockerEngineContext struct {
+	name string
+	host string
+}
+
+type dockerStartAttempt struct {
+	once sync.Once
+	err  error
+}
+
+type dockerPlatform struct {
+	cli      *DockerCLI
+	platform string
+}
+
+var _ build.Docker = dockerPlatform{}
+
+func (d *DockerCLI) ForPlatform(platform string) build.Docker {
+	return dockerPlatform{cli: d, platform: platform}
+}
+
+func (d dockerPlatform) CheckBuildReadiness(ctx context.Context) error {
+	return d.cli.checkPlatformReady(ctx, d.platform)
+}
+
+func (d dockerPlatform) ImageExists(ctx context.Context, image string) (bool, error) {
+	output, err := d.cli.runForPlatform(ctx, d.platform, "image", "ls", "--quiet", image)
+	if err != nil {
+		return false, fmt.Errorf("check local Docker image %q: %w", image, err)
+	}
+	return strings.TrimSpace(string(output)) != "", nil
+}
+
+func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string) error {
+	if err := d.CheckBuildReadiness(ctx); err != nil {
+		return err
+	}
+	args := []string{"build"}
+	if d.platform != "" {
+		args = append(args, "--platform", d.platform)
+	}
+	args = append(args, "--tag", image, "--file", dockerfile, contextDir)
+	if _, err := d.cli.runForPlatform(ctx, d.platform, args...); err != nil {
+		return fmt.Errorf("docker build: %w", err)
+	}
+	return nil
+}
+
+func (d dockerPlatform) Start(ctx context.Context, image, source string) (string, error) {
+	var output []byte
+	var err error
+	if strings.HasPrefix(d.platform, "windows/") {
+		output, err = d.cli.runForPlatform(ctx, d.platform, "run", "--detach", "--rm",
+			"--workdir", `C:\workspace`, "--entrypoint", "cmd.exe",
+			image, "/S", "/C", "ping -t 127.0.0.1 >NUL")
+	} else {
+		output, err = d.cli.runForPlatform(ctx, d.platform, "run", "--detach", "--rm",
+			"--workdir", "/workspace", "--entrypoint", "sh",
+			image, "-c", "while :; do sleep 3600; done")
+	}
+	if err != nil {
+		return "", fmt.Errorf("start stage container: %w", err)
+	}
+	containerID := strings.TrimSpace(string(output))
+	if containerID == "" {
+		return "", fmt.Errorf("start stage container: Docker returned no container ID")
+	}
+	return containerID, nil
+}
+
+func (d dockerPlatform) CopyWorkspaceTo(ctx context.Context, container, source string) error {
+	sourceContents := strings.TrimRight(source, `/\`) + string(filepath.Separator) + "."
+	destination := container + ":" + dockerWorkspacePath(d.platform)
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", sourceContents, destination); err != nil {
+		return fmt.Errorf("copy workspace into stage container: %w", err)
+	}
+	return nil
+}
+
+func (d dockerPlatform) CopyWorkspaceFrom(ctx context.Context, container, destination string) error {
+	separator := "/"
+	if strings.HasPrefix(d.platform, "windows/") {
+		separator = `\`
+	}
+	source := container + ":" + dockerWorkspacePath(d.platform) + separator + "."
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", source, destination); err != nil {
+		return fmt.Errorf("copy workspace from stage container: %w", err)
+	}
+	return nil
+}
+
+func (d dockerPlatform) CopyTo(ctx context.Context, container, source, destination string) error {
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", source, container+":"+destination); err != nil {
+		return fmt.Errorf("copy %q into stage container: %w", source, err)
+	}
+	return nil
+}
+
+func (d dockerPlatform) Exec(ctx context.Context, container, command string) error {
+	args := []string{"exec", "--workdir", dockerWorkspacePath(d.platform), container}
+	if strings.HasPrefix(d.platform, "windows/") {
+		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
+	} else {
+		args = append(args, "sh", "-ec", command)
+	}
+	if _, err := d.cli.runForPlatform(ctx, d.platform, args...); err != nil {
+		return fmt.Errorf("execute command in stage container: %w", err)
+	}
+	return nil
+}
+
+func (d dockerPlatform) Remove(ctx context.Context, container string) error {
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "rm", "--force", container); err != nil {
+		return fmt.Errorf("remove stage container %q: %w", container, err)
+	}
+	return nil
+}
+
+func (d *DockerCLI) checkPlatformReady(ctx context.Context, platform string) error {
+	targetOS, err := dockerPlatformOS(platform)
+	if err != nil {
+		return err
+	}
+	engine, err := d.contextForPlatform(ctx, targetOS)
+	if err != nil {
+		return err
+	}
+	serverOS, err := d.serverOS(ctx, engine)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		started, startErr := d.startEngine(ctx, engine)
+		if startErr != nil {
+			return fmt.Errorf("Docker daemon for %s is unavailable: %w\n%s",
+				targetOS, errors.Join(err, startErr), dockerPlatformInstructions(targetOS, engine.name))
+		}
+		if !started {
+			return fmt.Errorf("Docker daemon for %s is unavailable: %w\nAutomatic startup was already attempted; %s",
+				targetOS, err, dockerPlatformInstructions(targetOS, engine.name))
+		}
+		serverOS, err = d.waitForEngine(ctx, engine)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("Docker daemon for %s did not become ready: %w\n%s",
+				targetOS, err, dockerPlatformInstructions(targetOS, engine.name))
+		}
+	}
+	if serverOS != targetOS {
+		d.forgetResolvedContext(targetOS)
+		return fmt.Errorf("Docker context %q serves %s containers, but this stage requires %s; %s",
+			engine.name, serverOS, targetOS, dockerPlatformInstructions(targetOS, engine.name))
+	}
+	return nil
+}
+
+func dockerPlatformOS(platform string) (string, error) {
+	if strings.TrimSpace(platform) == "" {
+		return "linux", nil
+	}
+	parsed, err := ParsePlatform(platform)
+	if err != nil {
+		return "", fmt.Errorf("unsupported Docker target platform %q", platform)
+	}
+	if !parsed.Supported() {
+		return "", fmt.Errorf("unsupported Docker target platform %q", platform)
+	}
+	return parsed.OS, nil
+}
+
+func dockerWorkspacePath(platform string) string {
+	if strings.HasPrefix(platform, "windows/") {
+		return `C:\workspace`
+	}
+	return "/workspace"
+}
+
+func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (dockerEngineContext, error) {
+	if name := strings.TrimSpace(d.Contexts[targetOS]); name != "" {
+		engine, err := d.inspectContext(ctx, name)
+		if err != nil {
+			return dockerEngineContext{}, fmt.Errorf("configured Docker context %q for %s: %w", name, targetOS, err)
+		}
+		return engine, nil
+	}
+
+	d.contextsMu.Lock()
+	cached, ok := d.resolved[targetOS]
+	d.contextsMu.Unlock()
+	if ok {
+		return cached, nil
+	}
+
+	output, err := d.run(ctx, "context", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return dockerEngineContext{}, fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH", err)
+		}
+		return dockerEngineContext{}, fmt.Errorf("list Docker contexts: %w", err)
+	}
+	current, currentErr := d.currentContext(ctx)
+	names := strings.Fields(string(output))
+	sort.Strings(names)
+	if currentErr == nil {
+		ordered := []string{current}
+		for _, name := range names {
+			if name != current {
+				ordered = append(ordered, name)
+			}
+		}
+		names = ordered
+	}
+
+	var matches []dockerEngineContext
+	var currentUnavailable *dockerEngineContext
+	var currentOS string
+	for _, name := range names {
+		engine, inspectErr := d.inspectContext(ctx, name)
+		if inspectErr != nil {
+			continue
+		}
+		probeContext, cancel := context.WithTimeout(ctx, dockerContextTimeout)
+		serverOS, probeErr := d.serverOS(probeContext, engine)
+		cancel()
+		if name == current {
+			if probeErr != nil {
+				currentUnavailable = &engine
+			} else {
+				currentOS = serverOS
+			}
+		}
+		if probeErr == nil && serverOS == targetOS {
+			matches = append(matches, engine)
+		}
+	}
+
+	if len(matches) > 1 {
+		for _, match := range matches {
+			if match.name == current {
+				return d.cacheResolvedContext(targetOS, match), nil
+			}
+		}
+		return dockerEngineContext{}, fmt.Errorf("multiple Docker contexts serve %s containers; set docker.contexts.%s to the context name or use CICD_DOCKER_%s_CONTEXT",
+			targetOS, targetOS, strings.ToUpper(targetOS))
+	}
+	if len(matches) == 1 {
+		return d.cacheResolvedContext(targetOS, matches[0]), nil
+	}
+	if currentUnavailable != nil {
+		return *currentUnavailable, nil
+	}
+	if currentOS != "" {
+		return dockerEngineContext{}, fmt.Errorf("no reachable Docker context serves %s containers; current context %q serves %s; configure docker.contexts.%s or start a separate %s daemon",
+			targetOS, current, currentOS, targetOS, targetOS)
+	}
+	return dockerEngineContext{}, fmt.Errorf("no reachable Docker context serves %s containers; configure docker.contexts.%s or start a local %s daemon",
+		targetOS, targetOS, targetOS)
+}
+
+func (d *DockerCLI) cacheResolvedContext(targetOS string, engine dockerEngineContext) dockerEngineContext {
+	d.contextsMu.Lock()
+	defer d.contextsMu.Unlock()
+	if d.resolved == nil {
+		d.resolved = make(map[string]dockerEngineContext)
+	}
+	d.resolved[targetOS] = engine
+	return engine
+}
+
+func (d *DockerCLI) forgetResolvedContext(targetOS string) {
+	d.contextsMu.Lock()
+	defer d.contextsMu.Unlock()
+	delete(d.resolved, targetOS)
+}
+
+func (d *DockerCLI) currentContext(ctx context.Context) (string, error) {
+	output, err := d.run(ctx, "context", "show")
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimSpace(string(output))
+	if name == "" {
+		return "", fmt.Errorf("Docker CLI returned an empty current context")
+	}
+	return name, nil
+}
+
+func (d *DockerCLI) inspectContext(ctx context.Context, name string) (dockerEngineContext, error) {
+	output, err := d.run(ctx, "context", "inspect", name)
+	if err != nil {
+		return dockerEngineContext{}, err
+	}
+	var result []struct {
+		Endpoints map[string]struct {
+			Host string
+		} `json:"Endpoints"`
+	}
+	if err := json.Unmarshal(output, &result); err != nil {
+		return dockerEngineContext{}, fmt.Errorf("parse Docker context inspection: %w", err)
+	}
+	if len(result) != 1 {
+		return dockerEngineContext{}, fmt.Errorf("Docker context inspection returned %d results", len(result))
+	}
+	host := result[0].Endpoints["docker"].Host
+	if host == "" {
+		return dockerEngineContext{}, fmt.Errorf("Docker context %q has no Docker endpoint", name)
+	}
+	return dockerEngineContext{name: name, host: host}, nil
+}
+
+func (d *DockerCLI) runForPlatform(ctx context.Context, platform string, args ...string) ([]byte, error) {
+	targetOS, err := dockerPlatformOS(platform)
+	if err != nil {
+		return nil, err
+	}
+	engine, err := d.contextForPlatform(ctx, targetOS)
+	if err != nil {
+		return nil, err
+	}
+	return d.runInContext(ctx, engine.name, args...)
+}
+
+func (d *DockerCLI) runInContext(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "" {
+		return d.run(ctx, args...)
+	}
+	contextArgs := append([]string{"--context", name}, args...)
+	return d.run(ctx, contextArgs...)
+}
+
+func (d *DockerCLI) serverOS(ctx context.Context, engine dockerEngineContext) (string, error) {
+	output, err := d.runInContext(ctx, engine.name, "info", "--format", "{{.OSType}}")
+	if err != nil {
+		return "", err
+	}
+	serverOS := strings.TrimSpace(string(output))
+	if serverOS != "linux" && serverOS != "windows" {
+		return "", fmt.Errorf("Docker context %q reported unsupported server OS %q", engine.name, serverOS)
+	}
+	return serverOS, nil
+}
+
+func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
+	if _, err := d.run(ctx, "info", "--format", "{{.OSType}}"); err == nil {
+		return nil
+	} else if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH", err)
+	}
+
+	engines, err := d.configuredContexts(ctx)
+	if err != nil {
+		return err
+	}
+	if len(engines) == 0 {
+		current, err := d.currentContext(ctx)
+		if err != nil {
+			return fmt.Errorf("find a local Docker context: %w", err)
+		}
+		engine, err := d.inspectContext(ctx, current)
+		if err != nil {
+			return fmt.Errorf("inspect Docker context %q: %w", current, err)
+		}
+		engines = append(engines, engine)
+	}
+
+	var failures []error
+	for _, engine := range engines {
+		if _, err := d.serverOS(ctx, engine); err == nil {
+			return nil
+		} else {
+			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
+		}
+	}
+	for _, engine := range engines {
+		started, err := d.startEngine(ctx, engine)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
+			continue
+		}
+		if !started {
+			failures = append(failures, fmt.Errorf("Docker context %q: automatic startup was already attempted", engine.name))
+			continue
+		}
+		if _, err := d.waitForEngine(ctx, engine); err == nil {
+			return nil
+		} else if ctx.Err() != nil {
+			return ctx.Err()
+		} else {
+			failures = append(failures, fmt.Errorf("Docker context %q did not become ready: %w", engine.name, err))
+		}
+	}
+	return fmt.Errorf("no Docker daemon is ready; %w", errors.Join(failures...))
+}
+
+func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineContext, error) {
+	var contexts []dockerEngineContext
+	seen := make(map[string]bool)
+	for _, targetOS := range []string{"linux", "windows"} {
+		name := strings.TrimSpace(d.Contexts[targetOS])
+		if name == "" {
+			continue
+		}
+		engine, err := d.inspectContext(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("inspect configured Docker context %q for %s: %w", name, targetOS, err)
+		}
+		if !seen[engine.host] {
+			contexts = append(contexts, engine)
+			seen[engine.host] = true
+		}
+	}
+	if len(contexts) > 0 {
+		return contexts, nil
+	}
+
+	output, err := d.run(ctx, "context", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH", err)
+		}
+		return nil, fmt.Errorf("list Docker contexts: %w", err)
+	}
+	current, currentErr := d.currentContext(ctx)
+	names := strings.Fields(string(output))
+	sort.Strings(names)
+	if currentErr == nil {
+		ordered := []string{current}
+		for _, name := range names {
+			if name != current {
+				ordered = append(ordered, name)
+			}
+		}
+		names = ordered
+	}
+	for _, name := range names {
+		engine, err := d.inspectContext(ctx, name)
+		if err != nil {
+			continue
+		}
+		if !seen[engine.host] {
+			contexts = append(contexts, engine)
+			seen[engine.host] = true
+		}
+	}
+	return contexts, nil
+}
+
+func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext) (bool, error) {
+	if !isLocalDockerEndpoint(engine.host) {
+		return false, fmt.Errorf("context endpoint %q is not local; start the Docker daemon on its host, then retry", engine.host)
+	}
+	d.startsMu.Lock()
+	if d.starts == nil {
+		d.starts = make(map[string]*dockerStartAttempt)
+	}
+	attempt, ok := d.starts[engine.host]
+	if !ok {
+		attempt = &dockerStartAttempt{}
+		d.starts[engine.host] = attempt
+	}
+	d.startsMu.Unlock()
+
+	started := false
+	attempt.once.Do(func() {
+		started = true
+		if d.OnStart != nil {
+			d.OnStart()
+		}
+		attempt.err = d.startLocalEngine(ctx, engine)
+	})
+	if attempt.err != nil {
+		return started, fmt.Errorf("automatic startup failed: %w", attempt.err)
+	}
+	return started, nil
+}
+
+func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineContext) error {
+	startContext, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	switch runtime.GOOS {
+	case "windows":
+		if _, err := d.run(startContext, "desktop", "start", "--detach"); err == nil {
+			return nil
+		} else if startContext.Err() != nil {
+			return startContext.Err()
+		} else if launchErr := launchDockerDesktopWindows(); launchErr != nil {
+			return fmt.Errorf("`docker desktop start` failed: %v; launching Docker Desktop failed: %w", err, launchErr)
+		}
+		return nil
+	case "darwin":
+		if _, err := d.run(startContext, "desktop", "start", "--detach"); err == nil {
+			return nil
+		} else if startContext.Err() != nil {
+			return startContext.Err()
+		} else if launchErr := runStartCommand(startContext, "open", "-a", "Docker"); launchErr != nil {
+			return fmt.Errorf("`docker desktop start` failed: %v; opening Docker Desktop failed: %w", err, launchErr)
+		}
+		return nil
+	case "linux":
+		if strings.Contains(strings.ToLower(engine.host), "desktop") {
+			if _, err := d.run(startContext, "desktop", "start", "--detach"); err == nil {
+				return nil
+			} else if startContext.Err() != nil {
+				return startContext.Err()
+			}
+		}
+		if strings.EqualFold(engine.host, "unix:///var/run/docker.sock") {
+			return runStartCommand(startContext, "systemctl", "start", "docker")
+		}
+		return fmt.Errorf("no safe automatic start command is known for endpoint %q", engine.host)
+	default:
+		return fmt.Errorf("automatic Docker startup is not supported on %s", runtime.GOOS)
+	}
+}
+
+func (d *DockerCLI) waitForEngine(ctx context.Context, engine dockerEngineContext) (string, error) {
+	startupContext, cancel := context.WithTimeout(ctx, dockerStartupTimeout)
+	defer cancel()
+	ticker := time.NewTicker(dockerStartupInterval)
+	defer ticker.Stop()
+	for {
+		serverOS, err := d.serverOS(startupContext, engine)
+		if err == nil {
+			return serverOS, nil
+		}
+		if err := startupContext.Err(); err != nil {
+			return "", err
+		}
+		select {
+		case <-startupContext.Done():
+			return "", startupContext.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func isLocalDockerEndpoint(host string) bool {
+	endpoint, err := url.Parse(host)
+	if err != nil {
+		return false
+	}
+	switch endpoint.Scheme {
+	case "unix":
+		return runtime.GOOS != "windows"
+	case "npipe":
+		return runtime.GOOS == "windows"
+	case "tcp":
+		address := endpoint.Hostname()
+		ip := net.ParseIP(address)
+		return strings.EqualFold(address, "localhost") || (ip != nil && ip.IsLoopback())
+	default:
+		return false
+	}
+}
+
+func dockerPlatformInstructions(targetOS, contextName string) string {
+	contextSetting := fmt.Sprintf("Set `docker.contexts.%s: %s` in workspace config or `CICD_DOCKER_%s_CONTEXT` to a named Docker context.",
+		targetOS, contextName, strings.ToUpper(targetOS))
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("Start Docker Desktop with its %s engine, or use an independently running Docker context. Docker Desktop exposes only one engine mode at a time. %s",
+			targetOS, contextSetting)
+	}
+	return fmt.Sprintf("Start the local %s Docker daemon or make its configured context reachable. %s", targetOS, contextSetting)
+}

@@ -149,7 +149,7 @@ func hashDirectory(root string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func hashImageInput(contextDir, dockerfile, dockerfilePath string) (string, error) {
+func hashImageInput(contextDir, dockerfile, dockerfilePath string, platform ...string) (string, error) {
 	contextHash, err := hashDirectory(contextDir)
 	if err != nil {
 		return "", err
@@ -164,6 +164,11 @@ func hashImageInput(contextDir, dockerfile, dockerfilePath string) (string, erro
 	}
 	if _, err := hash.Write(content); err != nil {
 		return "", err
+	}
+	if len(platform) > 0 && platform[0] != "" {
+		if _, err := fmt.Fprintf(hash, "\x00%s", platform[0]); err != nil {
+			return "", err
+		}
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }

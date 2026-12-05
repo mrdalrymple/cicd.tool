@@ -274,6 +274,10 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 	if err != nil {
 		return err
 	}
+	cfg, err := config.Load(workspacePath, "", lookup)
+	if err != nil {
+		return err
+	}
 	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
@@ -283,7 +287,7 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 		Workspace: workspace,
 		Store:     store,
 		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
-		Docker: &execution.DockerCLI{OnStart: func() {
+		Docker: &execution.DockerCLI{Contexts: cfg.Docker.Contexts, OnStart: func() {
 			fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.")
 		}},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
