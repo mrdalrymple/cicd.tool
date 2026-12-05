@@ -283,7 +283,9 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 		Workspace: workspace,
 		Store:     store,
 		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
-		Docker:    execution.DockerCLI{},
+		Docker: &execution.DockerCLI{OnStart: func() {
+			fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.")
+		}},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 	}
 	run, err := service.Trigger(context.Background(), repositoryURL, commit, "manual")

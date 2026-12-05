@@ -97,7 +97,7 @@ Keep the version function deterministic and auditable: same immutable context an
 
 ## Container image building
 
-Keep image construction behind an `ImageBuilder` boundary, distinct from the stage execution scheduler. The first implementation should detect the Docker executable and use the Docker CLI to build into the local Docker image store. Finding the executable is not enough: verify that the Docker daemon is reachable and report a clear error if it is not. Do not silently switch to another builder. Future adapters can submit work to a worker pool, remote build service, or another compatible technique without changing pipeline planning or image identity.
+Keep image construction behind an `ImageBuilder` boundary, distinct from the stage execution scheduler. The first implementation should detect the Docker executable and use the Docker CLI to build into the local Docker image store. Finding the executable is not enough: verify that the Docker daemon is reachable, make one bounded best-effort attempt to start Docker Desktop or the Docker service, then report a clear, actionable error with platform-specific recovery steps if it remains unavailable. Do not silently switch to another builder or container mode. Future adapters can submit work to a worker pool, remote build service, or another compatible technique without changing pipeline planning or image identity.
 
 Use the Dockerfile and complete relevant build context/options to calculate an immutable image build-context digest. A proposed local naming convention is:
 
@@ -120,6 +120,8 @@ The local Docker backend produces images only in the local daemon's store. A rem
 ## Target operating system and architecture
 
 Represent a stage's target platform (at least OS and CPU architecture) separately from the controller's host OS. The resolved platform is an input to image building and a scheduling constraint for the selected execution backend. Local Docker is the default and should build/run Linux containers on supported Windows or Linux hosts. Windows container builds require a Windows-capable Docker host; a Linux-hosted controller or Linux Kubernetes worker cannot build Windows container images.
+
+Docker Desktop for Windows switches its active daemon between Linux and Windows containers; it does not provide both engines concurrently. Never switch modes automatically while scheduling work. Concurrent mixed-platform execution on one Windows machine requires two independently running, addressable engines or another compatible worker/backend for each platform.
 
 Recommend an optional explicit pipeline field such as `platform: linux/amd64`. If omitted, autodetect only when Dockerfile parsing and resolved base-image metadata establish exactly one compatible target. Do not infer solely from the controller OS or assume a base-image tag names a single platform: `ARG`-based `FROM`, mutable tags, multi-stage builds, and multi-platform manifests can make static text ambiguous. Fail validation with a clear request for an explicit platform when resolution is ambiguous. Verify the selected builder and execution backend support the platform; include the resolved platform in image cache identity and provenance.
 
