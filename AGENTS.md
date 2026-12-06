@@ -35,4 +35,4 @@ When the user provides new product information or changes a decision:
 - Run broader tests only when the change affects shared behavior or targeted results indicate a need. Report what was run and any known gaps.
 - Add focused tests for new behavior and edge cases, not tests that merely restate constants or trivial accessors.
 - Keep documentation updated for changes that affect configuration, operation, or user-visible behavior.
-- After implementing a feature or bug fix, include a concise Conventional Commit title and message in the final response as a suggested baseline; aim for a subject of about 50 characters and wrap body lines at 72 characters. Exceed these targets only when shortening would significantly harm clarity. Do not create the commit unless asked.
+- Commit completed work using Conventional Commit messages: a subject of about 50 characters and body lines wrapped at 72. Exceed these targets only when shortening would significantly harm clarity. Do not push unless asked.

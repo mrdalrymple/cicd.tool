@@ -37,4 +37,4 @@ A target repository defines its build in `.cicd/pipeline.yaml`. The format is st
 - [Architecture and delivery plan](docs/architecture.md)
 - [Requirements and open decisions](requirements.md)
 - [Implementation status](docs/implementation-status.md)
-- [Guidance for coding agents](agents.md)
+- [Guidance for coding agents](AGENTS.md)
