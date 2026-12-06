@@ -99,6 +99,38 @@ func TestDockerReadinessAttemptsStartupOnceAndWaitsForDaemon(t *testing.T) {
 	}
 }
 
+func TestWSLDistroIsHeldWhileLinuxEngineIsInUse(t *testing.T) {
+	var holds []chan struct{}
+	docker := &DockerCLI{
+		Contexts:  map[string]string{"linux": "wsl-engine"},
+		WSLDistro: "Ubuntu",
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] == "context" {
+				return []byte(`[{"Endpoints":{"docker":{"Host":"tcp://127.0.0.1:2375"}}}]`), nil
+			}
+			return []byte("linux"), nil
+		},
+		holdDistro: func(string) (<-chan struct{}, error) {
+			held := make(chan struct{})
+			holds = append(holds, held)
+			return held, nil
+		},
+	}
+	check := func(want int) {
+		t.Helper()
+		if err := docker.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(holds) != want {
+			t.Fatalf("WSL holders started = %d, want %d", len(holds), want)
+		}
+	}
+	check(1)
+	check(1)
+	close(holds[0])
+	check(2)
+}
+
 func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testing.T) {
 	var commands []string
 	docker := &DockerCLI{

@@ -27,6 +27,9 @@ type DockerCLI struct {
 	startsMu   sync.Mutex
 	starts     map[string]*dockerStartAttempt
 	now        func() time.Time
+	holdMu     sync.Mutex
+	held       <-chan struct{} // closed when the WSL holder process exits
+	holdDistro func(distro string) (<-chan struct{}, error)
 }
 
 var _ build.Docker = (*DockerCLI)(nil)

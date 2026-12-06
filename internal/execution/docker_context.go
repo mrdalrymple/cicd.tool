@@ -155,6 +155,9 @@ func (d *DockerCLI) checkPlatformReady(ctx context.Context, platform string) err
 	if err != nil {
 		return err
 	}
+	if err := d.keepWSLRunning(engine); err != nil {
+		return err
+	}
 	serverOS, err := d.serverOS(ctx, engine)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -184,6 +187,56 @@ func (d *DockerCLI) checkPlatformReady(ctx context.Context, platform string) err
 			engine.name, serverOS, targetOS, dockerPlatformInstructions(targetOS, engine.name))
 	}
 	return nil
+}
+
+// keepWSLRunning holds one process open in the distro that hosts the engine.
+// WSL stops an idle distro even while Docker is serving it over TCP, which would
+// take the engine away between, or during, builds.
+func (d *DockerCLI) keepWSLRunning(engine dockerEngineContext) error {
+	if d.WSLDistro == "" || engine.name == "" || engine.name != d.Contexts["linux"] {
+		return nil
+	}
+	d.holdMu.Lock()
+	defer d.holdMu.Unlock()
+	if d.held != nil {
+		select {
+		case <-d.held:
+		default:
+			return nil
+		}
+	}
+	hold := d.holdDistro
+	if hold == nil {
+		hold = holdWSLDistro
+	}
+	held, err := hold(d.WSLDistro)
+	if err != nil {
+		return fmt.Errorf("keep WSL distro %q running: %w", d.WSLDistro, err)
+	}
+	d.held = held
+	return nil
+}
+
+func holdWSLDistro(distro string) (<-chan struct{}, error) {
+	command := exec.Command("wsl.exe", "-d", distro, "--exec", "cat")
+	// cat runs until its input closes, which happens however this process ends,
+	// so the distro is never held after the service is gone.
+	input, err := command.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := command.Start(); err != nil {
+		input.Close()
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The exit status does not matter: the next readiness check probes the
+		// engine and starts a new holder.
+		_ = command.Wait()
+	}()
+	return done, nil
 }
 
 func dockerPlatformOS(platform string) (string, error) {
