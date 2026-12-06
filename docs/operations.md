@@ -147,6 +147,8 @@ cicd -w <workspace> runs clear --yes         # same, without the prompt
 
 Active runs are preserved and cannot be deleted individually.
 
+For local development, `.\clean.ps1` clears the dev workspace (`.dev\workspace`) with no prompt. It currently clears all completed runs; `.\clean.ps1 builds` selects just that target and `.\clean.ps1 -Prompt` asks for confirmation first. Run `.\build.ps1` beforehand so `.dev\bin\cicd.exe` exists.
+
 ## Operational information
 
 `serve info` gives an out-of-the-box view of the running instance:
