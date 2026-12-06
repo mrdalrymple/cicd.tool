@@ -5,7 +5,7 @@ A small, Git-focused CI/CD tool. Describe build stages in your repository, and t
 ## Prerequisites
 
 - Git
-- Docker with a reachable daemon (the tool tries once to start Docker Desktop if it is stopped)
+- Docker with a reachable daemon (the tool tries once to start Docker Desktop if it is stopped). To build Linux and Windows stages together on Windows, run `cicd docker setup` once
 - Go, only if you build from source
 
 ## Quickstart
