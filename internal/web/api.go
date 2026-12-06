@@ -1,0 +1,249 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	"cicd/internal/build"
+)
+
+func (h Handler) status(writer http.ResponseWriter, request *http.Request) {
+	status := map[string]any{"status": "ok"}
+	if h.Queue != nil {
+		stats, err := h.Queue.BuildQueueStats(request.Context())
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		status["build_queue"] = stats
+	}
+	writeJSON(writer, http.StatusOK, status)
+}
+
+func (h Handler) cancel(writer http.ResponseWriter, request *http.Request) {
+	if h.Queue == nil {
+		http.Error(writer, "build queue is not configured", http.StatusNotImplemented)
+		return
+	}
+	count, err := h.Queue.CancelBuilds(request.Context())
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(writer, http.StatusAccepted, map[string]any{"status": "cancellation_requested", "jobs": count})
+}
+
+func (h Handler) repositories(writer http.ResponseWriter, request *http.Request) {
+	repositories, err := h.Store.Repositories(request.Context())
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if repositories == nil {
+		repositories = []build.Repository{}
+	}
+	writeJSON(writer, http.StatusOK, repositories)
+}
+
+func (h Handler) repositoryAPI(writer http.ResponseWriter, request *http.Request) {
+	path := strings.TrimPrefix(request.URL.Path, "/api/repositories/")
+	parts := strings.Split(path, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(writer, request)
+		return
+	}
+	repositories, err := h.Store.Repositories(request.Context())
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var repository build.Repository
+	for _, candidate := range repositories {
+		if candidate.ID == parts[0] {
+			repository = candidate
+			break
+		}
+	}
+	if repository.ID == "" {
+		http.NotFound(writer, request)
+		return
+	}
+
+	switch {
+	case len(parts) == 1:
+		writeJSON(writer, http.StatusOK, repository)
+	case len(parts) == 2 && parts[1] == "commits":
+		h.repositoryCommits(writer, request, repository)
+	case len(parts) == 4 && parts[1] == "commits" && parts[3] == "builds":
+		h.commitBuilds(writer, request, repository, parts[2])
+	default:
+		http.NotFound(writer, request)
+	}
+}
+
+func (h Handler) repositoryCommits(writer http.ResponseWriter, request *http.Request, repository build.Repository) {
+	branchName := request.URL.Query().Get("branch")
+	if branchName == "" {
+		http.Error(writer, "branch is required", http.StatusBadRequest)
+		return
+	}
+	found := false
+	for _, branch := range repository.Branches {
+		if branch.Name == branchName {
+			found = true
+			break
+		}
+	}
+	if !found {
+		http.NotFound(writer, request)
+		return
+	}
+	if h.Git == nil {
+		http.Error(writer, "repository history is not configured", http.StatusNotImplemented)
+		return
+	}
+	commits, err := h.Git.Commits(request.Context(), repository.URL, branchName)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if commits == nil {
+		commits = []build.Commit{}
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"commits": commits})
+}
+
+func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request, repository build.Repository, commit string) {
+	if !validCommitSHA(commit) {
+		http.Error(writer, "invalid commit SHA", http.StatusBadRequest)
+		return
+	}
+	runs, err := h.Store.RunsForCommit(request.Context(), repository.ID, commit)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	active := false
+	if h.Queue != nil {
+		active, err = h.Queue.HasActiveBuild(request.Context(), repository.URL, commit)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	type buildDetail struct {
+		Run    build.Run        `json:"run"`
+		Stages []build.StageRun `json:"stages"`
+	}
+	details := make([]buildDetail, 0, len(runs))
+	for _, run := range runs {
+		stages, err := h.Store.Stages(request.Context(), run.ID)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		details = append(details, buildDetail{Run: run, Stages: stages})
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"builds": details, "active": active})
+}
+
+func validCommitSHA(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, char := range value {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') ||
+			(char >= 'A' && char <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h Handler) runs(writer http.ResponseWriter, request *http.Request) {
+	runs, err := h.Store.Runs(request.Context(), "")
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(writer, http.StatusOK, runs)
+}
+
+func (h Handler) runDetail(writer http.ResponseWriter, request *http.Request) {
+	id := strings.TrimPrefix(request.URL.Path, "/api/runs/")
+	if id == "" {
+		http.NotFound(writer, request)
+		return
+	}
+	runs, err := h.Store.Runs(request.Context(), id)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if len(runs) == 0 {
+		http.NotFound(writer, request)
+		return
+	}
+	stages, err := h.Store.Stages(request.Context(), id)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(writer, http.StatusOK, struct {
+		Run    build.Run        `json:"run"`
+		Stages []build.StageRun `json:"stages"`
+	}{Run: runs[0], Stages: stages})
+}
+
+func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
+	if h.Queue == nil {
+		http.Error(writer, "build trigger is not configured", http.StatusInternalServerError)
+		return
+	}
+	var input struct {
+		RepositoryURL string `json:"repository_url"`
+		Commit        string `json:"commit"`
+	}
+	if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+		http.Error(writer, "invalid JSON request", http.StatusBadRequest)
+		return
+	}
+	input.RepositoryURL = strings.TrimSpace(input.RepositoryURL)
+	input.Commit = strings.TrimSpace(input.Commit)
+	if input.RepositoryURL == "" || input.Commit == "" {
+		http.Error(writer, "repository_url and commit are required", http.StatusBadRequest)
+		return
+	}
+	triggerRequest := build.TriggerRequest{
+		RepositoryURL: input.RepositoryURL,
+		Commit:        input.Commit,
+		Trigger:       "web",
+	}
+	added, err := h.Queue.EnqueueBuild(request.Context(), triggerRequest, h.QueueLimit)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, build.ErrQueueFull) {
+			status = http.StatusServiceUnavailable
+		} else {
+			var validationErr *build.PipelineValidationError
+			if errors.As(err, &validationErr) {
+				status = http.StatusUnprocessableEntity
+			}
+		}
+		http.Error(writer, err.Error(), status)
+		return
+	}
+	if !added {
+		http.Error(writer, "build for this commit is already queued or running", http.StatusConflict)
+		return
+	}
+	writer.WriteHeader(http.StatusAccepted)
+}
+
+func writeJSON(writer http.ResponseWriter, status int, value any) {
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(status)
+	_ = json.NewEncoder(writer).Encode(value)
+}

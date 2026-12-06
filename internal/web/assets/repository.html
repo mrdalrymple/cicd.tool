@@ -1,0 +1,205 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Repository - CI/CD</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;color:#222}
+a{color:#2463a6}.branch-list,.commit-list,.build-list{padding-left:1.25rem}
+button.branch,button.commit{font:inherit;color:#2463a6;text-decoration:underline;border:0;background:none;padding:.2rem;cursor:pointer}
+button[aria-pressed=true]{font-weight:700}section{margin:1.5rem 0}article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
+.metadata{color:#555;font-size:.9rem}#error{color:#a00}
+.stage-phases{margin:.5rem 0 0;padding-left:1.5rem}
+.stage-phase{margin:.4rem 0}
+.stage-phase-error,.build-error{color:#a00}
+</style></head><body><!--nav--><main><a href="/">All repositories</a><h1 id="repository-name">Loading repository...</h1>
+<p id="repository-meta" class="metadata"></p><p id="error" role="status"></p>
+<section><h2>Branches</h2><p id="branches-status">Loading branches...</p><ul id="branches" class="branch-list"></ul></section>
+<section id="commits-section" hidden><h2>Commits on <span id="selected-branch"></span></h2>
+<p id="commits-status"></p><ul id="commits" class="commit-list"></ul></section>
+<section id="builds-section" hidden><h2>Builds for <code id="selected-commit"></code></h2>
+<p id="builds-status"></p><div id="builds" class="build-list"></div></section>
+<script>
+const pathParts = location.pathname.split('/').filter(Boolean);
+const repositoryId = decodeURIComponent(pathParts[1] || '');
+const repositoryName = document.getElementById('repository-name');
+const repositoryMeta = document.getElementById('repository-meta');
+const error = document.getElementById('error');
+const branches = document.getElementById('branches');
+const branchStatus = document.getElementById('branches-status');
+const commitsSection = document.getElementById('commits-section');
+const commits = document.getElementById('commits');
+const commitsStatus = document.getElementById('commits-status');
+const buildsSection = document.getElementById('builds-section');
+const builds = document.getElementById('builds');
+const buildsStatus = document.getElementById('builds-status');
+function shortSHA(sha) { return sha.slice(0, 12); }
+function phaseLabel(name) {
+  return ({
+    container_setup: 'Container setup (image/Dockerfile)',
+    inbox_transfer: 'Inbox artifact transfer',
+    stage_run: 'Build steps',
+    output_stashing: 'Stage output stashing',
+    artifact_stashing: 'Artifact stashing'
+  })[name] || name.replaceAll('_', ' ');
+}
+function showError(message) { error.textContent = message; }
+async function getJSON(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('Request failed (' + response.status + ')');
+  return response.json();
+}
+async function loadBranch(branch) {
+  error.textContent = '';
+  commitsSection.hidden = false;
+  document.getElementById('selected-branch').textContent = branch;
+  document.getElementById('selected-commit').textContent = '';
+  buildsSection.hidden = true;
+  commits.replaceChildren();
+  commitsStatus.textContent = 'Loading commits...';
+  for (const button of branches.querySelectorAll('button.branch')) {
+    button.setAttribute('aria-pressed', String(button.dataset.branch === branch));
+  }
+  try {
+    const data = await getJSON('/api/repositories/' + encodeURIComponent(repositoryId) +
+      '/commits?branch=' + encodeURIComponent(branch));
+    if (!data.commits.length) {
+      commitsStatus.textContent = 'No commits found on this branch.';
+      return;
+    }
+    commitsStatus.textContent = 'Showing the latest 100 commits. Select a commit to view its builds.';
+    for (const commit of data.commits) {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'commit';
+      button.textContent = shortSHA(commit.sha) + ' - ' + commit.message;
+      button.addEventListener('click', () => loadBuilds(commit.sha));
+      const detail = document.createElement('span');
+      detail.className = 'metadata';
+      detail.textContent = ' (' + commit.author + ', ' + new Date(commit.authored_at).toLocaleString() + ')';
+      item.append(button, detail);
+      commits.append(item);
+    }
+  } catch (cause) {
+    commitsStatus.textContent = '';
+    showError('Could not load commits: ' + cause.message);
+  }
+}
+async function loadBuilds(sha) {
+  error.textContent = '';
+  buildsSection.hidden = false;
+  document.getElementById('selected-commit').textContent = sha;
+  builds.replaceChildren();
+  buildsStatus.textContent = 'Loading builds...';
+  try {
+    const data = await getJSON('/api/repositories/' + encodeURIComponent(repositoryId) +
+      '/commits/' + encodeURIComponent(sha) + '/builds');
+    if (!data.builds.length) {
+      buildsStatus.textContent = 'No builds recorded for this commit.';
+      return;
+    }
+    buildsStatus.textContent = '';
+    for (const build of data.builds) {
+      const card = document.createElement('article');
+      const heading = document.createElement('h3');
+      heading.textContent = build.run.Status + ' build - ' + build.run.ID;
+      const metadata = document.createElement('p');
+      metadata.className = 'metadata';
+      metadata.textContent = 'Trigger: ' + build.run.Trigger + ' | Attempts: ' + build.run.Attempts +
+        ' | Started: ' + new Date(build.run.StartedAt).toLocaleString() +
+        (build.run.FinishedAt ? ' | Finished: ' + new Date(build.run.FinishedAt).toLocaleString() : '');
+      card.append(heading, metadata);
+      if (build.run.Error) {
+        const runError = document.createElement('p');
+        runError.className = 'build-error';
+        runError.textContent = 'Build error: ' + build.run.Error;
+        card.append(runError);
+      }
+      if (build.run.EffectiveIdentity) {
+        const identity = document.createElement('p');
+        identity.textContent = 'Effective identity: ' + build.run.EffectiveIdentity;
+        card.append(identity);
+      }
+      if (build.stages.length) {
+        const stageTitle = document.createElement('h4');
+        stageTitle.textContent = 'Stages';
+        const stageList = document.createElement('div');
+        for (const stage of build.stages) {
+          const item = document.createElement('details');
+          item.open = stage.Status === 'failed';
+          const summary = document.createElement('summary');
+          summary.textContent = stage.Name + ': ' + stage.Status +
+            (stage.StartedAt ? ' (started ' + new Date(stage.StartedAt).toLocaleString() +
+              (stage.FinishedAt ? ', finished ' + new Date(stage.FinishedAt).toLocaleString() : '') + ')' : '') +
+            (stage.OutputHash ? ' (output ' + stage.OutputHash + ')' : '');
+          item.append(summary);
+          const phaseList = document.createElement('ul');
+          phaseList.className = 'stage-phases';
+          for (const phase of stage.Phases || []) {
+            const phaseItem = document.createElement('li');
+            phaseItem.className = 'stage-phase stage-phase-' + phase.status;
+            const phaseTitle = document.createElement('strong');
+            phaseTitle.textContent = phaseLabel(phase.name) + ': ' + phase.status;
+            phaseItem.append(phaseTitle);
+            if (phase.detail) {
+              const detail = document.createElement('div');
+              detail.textContent = phase.detail;
+              phaseItem.append(detail);
+            }
+            if (phase.error) {
+              const phaseError = document.createElement('div');
+              phaseError.className = 'stage-phase-error';
+              phaseError.textContent = 'Error: ' + phase.error;
+              phaseItem.append(phaseError);
+            }
+            phaseList.append(phaseItem);
+          }
+          if (stage.Phases && stage.Phases.length) item.append(phaseList);
+          if (stage.Error) {
+            const stageError = document.createElement('p');
+            stageError.className = 'stage-phase-error';
+            stageError.textContent = 'Stage error: ' + stage.Error;
+            item.append(stageError);
+          }
+          stageList.append(item);
+        }
+        card.append(stageTitle, stageList);
+      }
+      builds.append(card);
+    }
+  } catch (cause) {
+    buildsStatus.textContent = '';
+    showError('Could not load builds: ' + cause.message);
+  }
+}
+async function loadRepository() {
+  error.textContent = '';
+  try {
+    const repository = await getJSON('/api/repositories/' + encodeURIComponent(repositoryId));
+    repositoryName.textContent = repository.FullName || repository.URL;
+    document.title = repositoryName.textContent + ' - CI/CD';
+    repositoryMeta.textContent = repository.URL;
+    branches.replaceChildren();
+    const branchList = repository.Branches || [];
+    if (!branchList.length) branchStatus.textContent = 'No branches found.';
+    else {
+      branchStatus.textContent = branchList.length + ' branches';
+      for (const branch of branchList) {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'branch';
+        button.dataset.branch = branch.Name;
+        button.textContent = branch.Name + ' (' + shortSHA(branch.Head) + ')';
+        button.addEventListener('click', () => loadBranch(branch.Name));
+        item.append(button);
+        branches.append(item);
+      }
+    }
+  } catch (cause) {
+    repositoryName.textContent = 'Repository unavailable';
+    branchStatus.textContent = '';
+    showError('Could not load repository: ' + cause.message);
+  }
+}
+loadRepository();
+</script></main></body></html>
