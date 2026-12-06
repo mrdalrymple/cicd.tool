@@ -494,7 +494,9 @@ func runWorkerService(
 		workers.Add(1)
 		go func(index int) {
 			defer workers.Done()
-			workerID := fmt.Sprintf("%s-%d-%d", hostname, os.Getpid(), index+1)
+			// The ID must be stable across restarts so each worker slot keeps a
+			// single health row instead of adding new ones on every launch.
+			workerID := fmt.Sprintf("%s-%d", hostname, index+1)
 			health := &workerHealthReporter{store: store, workerID: workerID, out: out}
 			health.set(build.WorkerStateStarting, "")
 			healthContext, stopHealth := context.WithCancel(ctx)
