@@ -16,16 +16,17 @@ Download the executable for your platform from the project's GitHub releases, or
 .\build.ps1
 ```
 
-Run it from the build output as `.\.dev\bin\cicd.exe` (called `cicd` below), then set up, register a repository, and build a branch:
+Choose a folder for local data (the workspace) and set `CICD_WORKSPACE` to it once, so later commands can omit it. Then, with the executable (`.\.dev\bin\cicd.exe` after building; called `cicd` below), set up, register a repository, and build a branch:
 
 ```text
+$env:CICD_WORKSPACE = "C:\cicd-data"
 cicd
 cicd repo add https://github.com/owner/repository
 cicd run https://github.com/owner/repository main
 cicd runs
 ```
 
-The first command asks you to choose a control repo, either an existing checkout or a remote to clone. Local data lives in a per-user workspace (`%LOCALAPPDATA%\cicd` on Windows, `~/.local/share/cicd` on Linux, `~/Library/Application Support/cicd` on macOS). To use another location, pass it as the first argument of any command (for example `cicd C:\cicd-data`) or set `CICD_WORKSPACE`. `run` accepts a branch, tag, `HEAD`, or commit SHA.
+The first `cicd` command asks you to choose a control repo, either an existing checkout or a remote to clone. You can also pass the workspace as the first argument of any command instead of setting the variable. `run` accepts a branch, tag, `HEAD`, or commit SHA.
 
 Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener.
 

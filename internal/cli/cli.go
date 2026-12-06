@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -534,33 +533,7 @@ func resolveWorkspace(explicit string, lookup config.LookupEnv) (string, error) 
 	if workspace := strings.TrimSpace(env(lookup, "CICD_WORKSPACE")); workspace != "" {
 		return workspace, nil
 	}
-	if workspace := defaultWorkspace(lookup); workspace != "" {
-		return workspace, nil
-	}
 	return "", fmt.Errorf("workspace is required; provide it or set CICD_WORKSPACE")
-}
-
-// defaultWorkspace returns the per-user data directory used when no workspace
-// is given, or "" when the user's home cannot be determined from the environment.
-func defaultWorkspace(lookup config.LookupEnv) string {
-	switch runtime.GOOS {
-	case "windows":
-		if dir := strings.TrimSpace(env(lookup, "LOCALAPPDATA")); dir != "" {
-			return filepath.Join(dir, "cicd")
-		}
-	case "darwin":
-		if home := strings.TrimSpace(env(lookup, "HOME")); home != "" {
-			return filepath.Join(home, "Library", "Application Support", "cicd")
-		}
-	default:
-		if dir := strings.TrimSpace(env(lookup, "XDG_DATA_HOME")); dir != "" {
-			return filepath.Join(dir, "cicd")
-		}
-		if home := strings.TrimSpace(env(lookup, "HOME")); home != "" {
-			return filepath.Join(home, ".local", "share", "cicd")
-		}
-	}
-	return ""
 }
 
 func isFullCommitSHA(value string) bool {

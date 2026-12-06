@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -812,33 +811,6 @@ func TestRunCommandReportsUnknownRef(t *testing.T) {
 		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir()}))
 	if err == nil || !strings.Contains(err.Error(), "no-such-branch") {
 		t.Fatalf("Run error = %v, want an unknown-ref error", err)
-	}
-}
-
-func TestDefaultWorkspaceUsesPerUserDataDirectory(t *testing.T) {
-	env := testEnv(map[string]string{
-		"LOCALAPPDATA":  filepath.Join("local", "app"),
-		"XDG_DATA_HOME": filepath.Join("xdg", "data"),
-		"HOME":          "home",
-	})
-	got, err := resolveWorkspace("", env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var want string
-	switch runtime.GOOS {
-	case "windows":
-		want = filepath.Join("local", "app", "cicd")
-	case "darwin":
-		want = filepath.Join("home", "Library", "Application Support", "cicd")
-	default:
-		want = filepath.Join("xdg", "data", "cicd")
-	}
-	if got != want {
-		t.Fatalf("default workspace = %q, want %q", got, want)
-	}
-	if got, _ := resolveWorkspace("", testEnv(map[string]string{"CICD_WORKSPACE": "chosen"})); got != "chosen" {
-		t.Fatalf("CICD_WORKSPACE should beat the default, got %q", got)
 	}
 }
 
