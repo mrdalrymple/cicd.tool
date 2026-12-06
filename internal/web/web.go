@@ -14,6 +14,7 @@ type Store interface {
 	Runs(context.Context, string) ([]build.Run, error)
 	RunsForCommit(context.Context, string, string) ([]build.Run, error)
 	Stages(context.Context, string) ([]build.StageRun, error)
+	StageLogs(context.Context, string, string) (map[string]string, bool, error)
 }
 
 type RepositoryGit interface {

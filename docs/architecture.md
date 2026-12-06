@@ -91,6 +91,8 @@ Model the pipeline as a directed acyclic graph. Validate missing dependencies, c
 
 Record each stage as four ordered phases: **container setup** prepares the isolated source, checks for the context-derived image, builds only when it is absent, and starts the container; **inbox transfer** copies declared upstream artifacts into the running container as read-only inputs; **stage run** executes user-configured steps in that container; and **output stashing** collects and stores declared outbox files before removing the container. Persist phase status, timing, useful detail, and any error with the stage result. Present failures under their owning phase so image lookup/build errors (including invalid Dockerfiles) are not confused with user build-step failures. Final pipeline artifact/package collection is reported separately as artifact stashing.
 
+Collected output is stored per phase on the stage row: image build output, inbox and outbox file listings, and build-step output. It is written when its phase finishes (there is no live streaming yet), keeps at most the last 1 MiB of each phase with a visible truncation notice, and is removed with its run. Run listings omit it; clients read one stage's logs at a time.
+
 ## Version resolution
 
 The control-repo workflow orchestrator computes the build version before starting the target pipeline. Treat version generation as a deterministic function of an immutable build context (such as the triggering ref, commit, and resolved package inputs), rather than hard-coding branch policy into each target repository. Expose the result as `build.version` to build steps and package metadata.

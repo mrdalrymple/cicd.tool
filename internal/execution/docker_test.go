@@ -160,7 +160,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	if err := windowsDocker.CheckBuildReadiness(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image"); err != nil {
+	if _, err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image"); err != nil {
 		t.Fatal(err)
 	}
 	container, err := windowsDocker.Start(context.Background(), "image", "source")
@@ -180,7 +180,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	if err := transfer.CopyWorkspaceFrom(context.Background(), container, "source"); err != nil {
 		t.Fatal(err)
 	}
-	if err := windowsDocker.Exec(context.Background(), container, "Write-Output 'ok'"); err != nil {
+	if _, err := windowsDocker.Exec(context.Background(), container, "Write-Output 'ok'"); err != nil {
 		t.Fatal(err)
 	}
 

@@ -148,6 +148,22 @@
         }
       }
     },
+    "/api/runs/{runId}/stages/{stageName}/logs": {
+      "get": {
+        "tags": ["Builds"], "summary": "Get a stage's collected logs", "operationId": "getStageLogs",
+        "description": "Output keyed by phase name (container_setup, inbox_transfer, stage_run, output_stashing). Phases without output are omitted.",
+        "x-used-by-ui": true,
+        "parameters": [
+          {"name": "runId", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "stageName", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "The stage's logs.", "content": {"application/json": {"schema": {"type": "object", "properties": {"logs": {"type": "object", "additionalProperties": {"type": "string"}}}}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/api/builds": {
       "post": {
         "tags": ["Builds"], "summary": "Enqueue a build for a commit", "operationId": "enqueueBuild",

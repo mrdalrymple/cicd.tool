@@ -46,6 +46,18 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 	if got := store.stages["installer"].Status; got != "succeeded" {
 		t.Fatalf("installer status = %q, want succeeded", got)
 	}
+	wantLogs := map[string]string{
+		"container_setup": "image build output\n",
+		"inbox_transfer":  "binaries (from stage build):\n  app.bin (12 bytes)\n",
+		"stage_run":       "$ installer\noutput of installer\n",
+		"output_stashing": "  installer.bin (16 bytes)\n",
+	}
+	if got := store.stages["installer"].Logs; !reflect.DeepEqual(got, wantLogs) {
+		t.Fatalf("installer logs = %#v, want %#v", got, wantLogs)
+	}
+	if first, second := store.stages["build"].Position, store.stages["installer"].Position; first != 1 || second != 2 {
+		t.Fatalf("stage positions = %d, %d, want 1, 2", first, second)
+	}
 	if docker.builds != 2 {
 		t.Fatalf("container image builds = %d, want one build per stage", docker.builds)
 	}
@@ -339,13 +351,13 @@ func (d *fakeDocker) ImageExists(context.Context, string) (bool, error) {
 	return d.existingImage, nil
 }
 
-func (d *fakeDocker) Build(context.Context, string, string, string) error {
+func (d *fakeDocker) Build(context.Context, string, string, string) (string, error) {
 	d.events = append(d.events, "image-build")
 	d.builds++
 	if d.failBuild {
-		return os.ErrPermission
+		return "image build output", os.ErrPermission
 	}
-	return nil
+	return "image build output", nil
 }
 
 func (d *fakeDocker) Start(_ context.Context, _, source string) (string, error) {
@@ -365,7 +377,14 @@ func (d *fakeDocker) CopyTo(_ context.Context, container, source, destination st
 	return nil
 }
 
-func (d *fakeDocker) Exec(_ context.Context, container, command string) error {
+func (d *fakeDocker) Exec(_ context.Context, container, command string) (string, error) {
+	if strings.Contains(command, "/cicd/inbox") {
+		return "", d.exec(container, command)
+	}
+	return "output of " + command, d.exec(container, command)
+}
+
+func (d *fakeDocker) exec(container, command string) error {
 	current := d.containers[container]
 	if command == "mkdir -p /cicd/inbox" {
 		d.events = append(d.events, "inbox-ready")
@@ -444,3 +463,14 @@ func (*memoryStore) Stages(context.Context, string) ([]StageRun, error) {
 	return nil, nil
 }
 func (*memoryStore) ClaimDelivery(context.Context, string) (bool, error) { return true, nil }
+
+func TestAppendLogKeepsTheEndAndMarksTruncation(t *testing.T) {
+	var stage StageRun
+	stage.appendLog("stage_run", strings.Repeat("a", maxPhaseLog))
+	stage.appendLog("stage_run", "last line")
+	log := stage.Logs["stage_run"]
+	if len(log) > maxPhaseLog || !strings.HasPrefix(log, "[earlier output truncated]\n") ||
+		!strings.HasSuffix(log, "last line\n") {
+		t.Fatalf("log length %d, head %q, tail %q", len(log), log[:40], log[len(log)-20:])
+	}
+}

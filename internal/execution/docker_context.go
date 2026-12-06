@@ -61,19 +61,20 @@ func (d dockerPlatform) ImageExists(ctx context.Context, image string) (bool, er
 	return strings.TrimSpace(string(output)) != "", nil
 }
 
-func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string) error {
+func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string) (string, error) {
 	if err := d.CheckBuildReadiness(ctx); err != nil {
-		return err
+		return "", err
 	}
 	args := []string{"build"}
 	if d.platform != "" {
 		args = append(args, "--platform", d.platform)
 	}
 	args = append(args, "--tag", image, "--file", dockerfile, contextDir)
-	if _, err := d.cli.runForPlatform(ctx, d.platform, args...); err != nil {
-		return fmt.Errorf("docker build: %w", err)
+	output, err := d.cli.runForPlatform(ctx, d.platform, args...)
+	if err != nil {
+		return string(output), fmt.Errorf("docker build: %w", err)
 	}
-	return nil
+	return string(output), nil
 }
 
 func (d dockerPlatform) Start(ctx context.Context, image, source string) (string, error) {
@@ -126,17 +127,18 @@ func (d dockerPlatform) CopyTo(ctx context.Context, container, source, destinati
 	return nil
 }
 
-func (d dockerPlatform) Exec(ctx context.Context, container, command string) error {
+func (d dockerPlatform) Exec(ctx context.Context, container, command string) (string, error) {
 	args := []string{"exec", "-i", "--workdir", dockerWorkspacePath(d.platform), container}
 	if strings.HasPrefix(d.platform, "windows/") {
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
 	} else {
 		args = append(args, "sh", "-ec", command)
 	}
-	if _, err := d.cli.runForPlatform(ctx, d.platform, args...); err != nil {
-		return fmt.Errorf("execute command in stage container: %w", err)
+	output, err := d.cli.runForPlatform(ctx, d.platform, args...)
+	if err != nil {
+		return string(output), fmt.Errorf("execute command in stage container: %w", err)
 	}
-	return nil
+	return string(output), nil
 }
 
 func (d dockerPlatform) Remove(ctx context.Context, container string) error {

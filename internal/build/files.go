@@ -96,6 +96,33 @@ func copyPath(source, destination string) error {
 	return closeErr
 }
 
+// listFiles describes the files under root, one "path (size)" line each.
+func listFiles(root string) (string, error) {
+	var listing strings.Builder
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&listing, "  %s (%d bytes)\n", filepath.ToSlash(rel), info.Size())
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if listing.Len() == 0 {
+		return "  (no files)", nil
+	}
+	return listing.String(), nil
+}
+
 func hashDirectory(root string) (string, error) {
 	var paths []string
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {

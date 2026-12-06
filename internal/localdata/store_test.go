@@ -320,3 +320,39 @@ func TestStoreClearCompletedRunsPreservesActiveRuns(t *testing.T) {
 		t.Fatal("deleting an active run should fail")
 	}
 }
+
+func TestStoreReturnsStageLogsAndExecutionOrder(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Unix(1, 0).UTC()
+	for _, stage := range []build.StageRun{
+		{RunID: "run", Name: "alpha", Status: "skipped", StartedAt: now, Position: 2},
+		{RunID: "run", Name: "zulu", Status: "failed", StartedAt: now, Position: 1,
+			Logs: map[string]string{"stage_run": "boom\n"}},
+	} {
+		if err := store.SaveStage(ctx, stage); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stages, err := store.Stages(ctx, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stages) != 2 || stages[0].Name != "zulu" || stages[1].Name != "alpha" {
+		t.Fatalf("stages = %#v, want execution order", stages)
+	}
+	logs, found, err := store.StageLogs(ctx, "run", "zulu")
+	if err != nil || !found || logs["stage_run"] != "boom\n" {
+		t.Fatalf("logs = %v, %v, %v", logs, found, err)
+	}
+	if logs, found, err := store.StageLogs(ctx, "run", "alpha"); err != nil || !found || len(logs) != 0 {
+		t.Fatalf("logs of skipped stage = %v, %v, %v", logs, found, err)
+	}
+	if _, found, err := store.StageLogs(ctx, "run", "missing"); err != nil || found {
+		t.Fatalf("unknown stage found = %v, err = %v", found, err)
+	}
+}

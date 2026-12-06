@@ -104,8 +104,10 @@ Producers (the UI/API, webhook, and polling) add jobs to a queue in the workspac
 The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a bearer token for API access.
 
 - The Builds page has searchable, scrollable columns: choose a repository, then a branch, then a commit. It shows 20 commits at a time (up to 100 loaded).
-- Selecting a commit shows its recorded builds with stage outcomes, timings, errors, and output hashes.
-- Each stage expands into four phases: container setup and image selection, inbox transfer into the running container, user build steps, and output stashing. Errors appear under the phase that failed.
+- Selecting a commit shows its recorded builds. Each has its overall details across the top, then its stages in execution order on the left.
+- Selecting a stage shows four sections beside the list: **Agent** (image selection or build output, and container start), **Inbox** (files received from upstream stages), **Logs** (build steps and their output), and **Outbox** (stored files and output hash). Errors appear under the phase that failed. A failed stage is selected first.
+- Logs appear once their phase finishes; they do not stream while it runs. Select the commit again to refresh. Builds recorded by earlier versions have no logs.
+- Pipeline commands and their output are stored as written, so steps must not print secrets.
 - The URL follows the selection (for example `/builds/<repository>/branches/<branch>/commits/<sha>`), so refreshing or sharing a link keeps it, and Back and Forward work.
 - A commit with no recorded build and no queued or running job offers **Build this commit**. The UI and API reject another request for that repository and commit while a job is queued, running, or blocked.
 - Repository rows keep copy-URL and open-repository actions.

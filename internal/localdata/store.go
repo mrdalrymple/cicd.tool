@@ -46,6 +46,7 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			run_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL,
 			started_at TEXT NOT NULL, finished_at TEXT NOT NULL, error TEXT NOT NULL,
 			output_hash TEXT NOT NULL, phases_json TEXT NOT NULL DEFAULT '[]',
+			position INTEGER NOT NULL DEFAULT 0, logs_json TEXT NOT NULL DEFAULT '{}',
 			PRIMARY KEY (run_id, name)
 		)`,
 		`CREATE TABLE IF NOT EXISTS webhook_deliveries (
@@ -92,6 +93,8 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE runs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE runs ADD COLUMN effective_identity TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE stage_runs ADD COLUMN phases_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,
 	} {
 		if _, err := db.ExecContext(ctx, migration); err != nil {
 			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
@@ -249,12 +252,19 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 	if err != nil {
 		return fmt.Errorf("encode phases for stage %q: %w", stage.Name, err)
 	}
+	logs, err := json.Marshal(stage.Logs)
+	if err != nil {
+		return fmt.Errorf("encode logs for stage %q: %w", stage.Name, err)
+	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO stage_runs
-		(run_id,name,status,started_at,finished_at,error,output_hash,phases_json) VALUES (?,?,?,?,?,?,?,?)
+		(run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,logs_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(run_id,name) DO UPDATE SET status=excluded.status,finished_at=excluded.finished_at,
-		error=excluded.error,output_hash=excluded.output_hash,phases_json=excluded.phases_json`,
+		error=excluded.error,output_hash=excluded.output_hash,phases_json=excluded.phases_json,
+		logs_json=excluded.logs_json`,
 		stage.RunID, stage.Name, stage.Status, stage.StartedAt.UTC().Format(time.RFC3339Nano),
-		timeText(stage.FinishedAt), stage.Error, stage.OutputHash, string(phases))
+		timeText(stage.FinishedAt), stage.Error, stage.OutputHash, string(phases),
+		stage.Position, string(logs))
 	if err != nil {
 		return fmt.Errorf("save stage %q for run %q: %w", stage.Name, stage.RunID, err)
 	}
@@ -326,9 +336,28 @@ func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) 
 	return result, nil
 }
 
+// StageLogs returns a stage's collected output by phase name. The boolean is
+// false when the run has no such stage.
+func (s *Store) StageLogs(ctx context.Context, runID, name string) (map[string]string, bool, error) {
+	var encoded string
+	err := s.db.QueryRowContext(ctx, `SELECT logs_json FROM stage_runs WHERE run_id=? AND name=?`,
+		runID, name).Scan(&encoded)
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read logs for stage %q of run %q: %w", name, runID, err)
+	}
+	var logs map[string]string
+	if err := json.Unmarshal([]byte(encoded), &logs); err != nil {
+		return nil, false, fmt.Errorf("decode logs for stage %q: %w", name, err)
+	}
+	return logs, true, nil
+}
+
 func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id,name,status,started_at,finished_at,error,output_hash,phases_json
-		FROM stage_runs WHERE run_id=? ORDER BY started_at,name`, runID)
+	rows, err := s.db.QueryContext(ctx, `SELECT run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position
+		FROM stage_runs WHERE run_id=? ORDER BY position,started_at,name`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list stages for run %q: %w", runID, err)
 	}
@@ -338,7 +367,7 @@ func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, err
 		var stage build.StageRun
 		var started, finished, phases string
 		if err := rows.Scan(&stage.RunID, &stage.Name, &stage.Status, &started, &finished,
-			&stage.Error, &stage.OutputHash, &phases); err != nil {
+			&stage.Error, &stage.OutputHash, &phases, &stage.Position); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(phases), &stage.Phases); err != nil {

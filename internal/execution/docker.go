@@ -86,7 +86,7 @@ func (d *DockerCLI) ImageExists(ctx context.Context, image string) (bool, error)
 	return d.ForPlatform("").ImageExists(ctx, image)
 }
 
-func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string) error {
+func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string) (string, error) {
 	return d.ForPlatform("").Build(ctx, contextDir, dockerfile, image)
 }
 
@@ -98,7 +98,7 @@ func (d *DockerCLI) CopyTo(ctx context.Context, container, source, destination s
 	return d.ForPlatform("").CopyTo(ctx, container, source, destination)
 }
 
-func (d *DockerCLI) Exec(ctx context.Context, container, command string) error {
+func (d *DockerCLI) Exec(ctx context.Context, container, command string) (string, error) {
 	return d.ForPlatform("").Exec(ctx, container, command)
 }
 

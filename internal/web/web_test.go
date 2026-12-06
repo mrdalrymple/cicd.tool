@@ -39,6 +39,13 @@ func (testStore) RunsForCommit(context.Context, string, string) ([]build.Run, er
 		Status: "succeeded", Trigger: "manual", StartedAt: time.Unix(1, 0).UTC(), Attempts: 1}}, nil
 }
 
+func (testStore) StageLogs(_ context.Context, runID, name string) (map[string]string, bool, error) {
+	if runID != "run-1" || name != "build" {
+		return nil, false, nil
+	}
+	return map[string]string{"stage_run": "compiled"}, true, nil
+}
+
 func (testStore) Stages(context.Context, string) ([]build.StageRun, error) {
 	return []build.StageRun{{
 		RunID: "run-1", Name: "build", Status: "succeeded",
@@ -145,7 +152,7 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		!strings.Contains(response.Body.String(), "open.target = '_blank'") ||
 		!strings.Contains(response.Body.String(), "open.rel = 'noopener noreferrer'") ||
 		!strings.Contains(response.Body.String(), "Container setup (image/Dockerfile)") ||
-		!strings.Contains(response.Body.String(), "stage.Phases || []") ||
+		!strings.Contains(response.Body.String(), "function stageBrowser") ||
 		strings.Contains(response.Body.String(), "Copied repository URL") {
 		t.Fatalf("index response does not render repositories: %d %q", response.Code, response.Body.String())
 	}
@@ -537,5 +544,28 @@ func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 	body := response.Body.String()
 	if strings.Count(body, "max-width:1250px") != 1 {
 		t.Error("info page should get its width only from the shared layout")
+	}
+}
+
+func TestHandlerServesStageLogs(t *testing.T) {
+	handler := Handler{Store: testStore{}, AuthToken: "secret"}
+	get := func(path, token string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	response := get("/api/runs/run-1/stages/build/logs", "secret")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"stage_run":"compiled"`) {
+		t.Fatalf("stage logs = %d %s", response.Code, response.Body.String())
+	}
+	if response := get("/api/runs/run-1/stages/missing/logs", "secret"); response.Code != http.StatusNotFound {
+		t.Fatalf("unknown stage status = %d, want 404", response.Code)
+	}
+	if response := get("/api/runs/run-1/stages/build/logs", ""); response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", response.Code)
 	}
 }

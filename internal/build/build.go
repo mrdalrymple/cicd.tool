@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -135,6 +136,11 @@ type StageRun struct {
 	Error      string
 	OutputHash string
 	Phases     []StagePhaseRun
+	// Position is the stage's 1-based place in the run's execution order.
+	Position int
+	// Logs holds collected output by phase name. It is kept out of run
+	// listings and read on demand, one stage at a time.
+	Logs map[string]string `json:"-"`
 }
 
 type StagePhaseRun struct {
@@ -166,10 +172,11 @@ type RepositoryGit interface {
 type Docker interface {
 	CheckBuildReadiness(context.Context) error
 	ImageExists(context.Context, string) (bool, error)
-	Build(context.Context, string, string, string) error
+	// Build and Exec return the combined command output, also when they fail.
+	Build(context.Context, string, string, string) (string, error)
 	Start(context.Context, string, string) (string, error)
 	CopyTo(context.Context, string, string, string) error
-	Exec(context.Context, string, string) error
+	Exec(context.Context, string, string) (string, error)
 	Remove(context.Context, string) error
 }
 
@@ -389,7 +396,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		stage := spec.Stages[name]
 		stageRun := StageRun{
 			RunID: run.ID, Name: name, Status: "running", StartedAt: s.now(),
-			Phases: newStagePhases("pending"),
+			Phases: newStagePhases("pending"), Position: position + 1,
 		}
 		if err := s.Store.SaveStage(ctx, stageRun); err != nil {
 			return fmt.Errorf("record stage %q start: %w", name, err)
@@ -408,7 +415,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 			return fmt.Errorf("record stage %q result: %w", name, err)
 		}
 		if stageErr != nil {
-			for _, skippedName := range order[position+1:] {
+			for offset, skippedName := range order[position+1:] {
 				skipped := StageRun{
 					RunID:      run.ID,
 					Name:       skippedName,
@@ -417,6 +424,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 					FinishedAt: s.now(),
 					Error:      "run stopped after an earlier stage failed",
 					Phases:     newStagePhases("skipped"),
+					Position:   position + offset + 2,
 				}
 				if err := s.Store.SaveStage(ctx, skipped); err != nil {
 					return fmt.Errorf("stage %q failed: %v; record skipped stage %q: %w", name, stageErr, skippedName, err)
@@ -531,7 +539,9 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		if exists {
 			detail = "Image already exists; reusing " + image + "."
 		} else {
-			if err := stageDocker.Build(ctx, contextDir, dockerfile, image); err != nil {
+			output, err := stageDocker.Build(ctx, contextDir, dockerfile, image)
+			stageRun.appendLog("container_setup", output)
+			if err != nil {
 				return "Image not found; building " + image + ".", fmt.Errorf("build container image: %w", err)
 			}
 			detail = "Image not found; built " + image + "."
@@ -548,6 +558,9 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 				return detail, fmt.Errorf("copy stage source into container: %w", err)
 			}
 		}
+		if stage.Platform != "" {
+			detail += " Platform " + stage.Platform + "."
+		}
 		return detail + " Container is running.", nil
 	}); err != nil {
 		return "", "", err
@@ -556,10 +569,18 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		if len(stage.Inbox) == 0 {
 			return "No inbox artifacts declared.", nil
 		}
-		if err := stageDocker.Exec(ctx, containerID, makeInboxDirectoryCommand(stage.Platform)); err != nil {
+		output, err := stageDocker.Exec(ctx, containerID, makeInboxDirectoryCommand(stage.Platform))
+		stageRun.appendLog("inbox_transfer", output)
+		if err != nil {
 			return "", fmt.Errorf("prepare container inbox: %w", err)
 		}
-		for alias, dependency := range stage.Inbox {
+		aliases := make([]string, 0, len(stage.Inbox))
+		for alias := range stage.Inbox {
+			aliases = append(aliases, alias)
+		}
+		sort.Strings(aliases)
+		for _, alias := range aliases {
+			dependency := stage.Inbox[alias]
 			upstream, exists := outputs[dependency]
 			if !exists {
 				return "", fmt.Errorf("inbox %q references unavailable stage %q", alias, dependency)
@@ -570,8 +591,15 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 			if err := stageDocker.CopyTo(ctx, containerID, upstream, stageInboxPath(stage.Platform, alias)); err != nil {
 				return "", fmt.Errorf("copy inbox %q into stage container: %w", alias, err)
 			}
+			listing, err := listFiles(upstream)
+			if err != nil {
+				return "", fmt.Errorf("list inbox %q: %w", alias, err)
+			}
+			stageRun.appendLog("inbox_transfer", fmt.Sprintf("%s (from stage %s):\n%s", alias, dependency, listing))
 		}
-		if err := stageDocker.Exec(ctx, containerID, lockInboxCommand(stage.Platform)); err != nil {
+		output, err = stageDocker.Exec(ctx, containerID, lockInboxCommand(stage.Platform))
+		stageRun.appendLog("inbox_transfer", output)
+		if err != nil {
 			return "", fmt.Errorf("make stage inbox read-only: %w", err)
 		}
 		return "Transferred declared inbox artifacts into the running container.", nil
@@ -586,7 +614,12 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 				commands[i] = strings.ReplaceAll(commands[i], "${{ inbox."+alias+" }}", stageInboxPath(stage.Platform, alias))
 			}
 		}
-		if err := stageDocker.Exec(ctx, containerID, strings.Join(commands, "\n")); err != nil {
+		for _, command := range commands {
+			stageRun.appendLog("stage_run", "$ "+command)
+		}
+		output, err := stageDocker.Exec(ctx, containerID, strings.Join(commands, "\n"))
+		stageRun.appendLog("stage_run", output)
+		if err != nil {
 			return "", fmt.Errorf("execute container: %w", err)
 		}
 		return "Executed configured build steps.", nil
@@ -632,6 +665,11 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		if err != nil {
 			return "", fmt.Errorf("store stage outputs: %w", err)
 		}
+		listing, err := listFiles(outputRoot)
+		if err != nil {
+			return "", fmt.Errorf("list stage outputs: %w", err)
+		}
+		stageRun.appendLog("output_stashing", listing)
 		if err := stageDocker.Remove(ctx, containerID); err != nil {
 			return "", fmt.Errorf("remove stage container: %w", err)
 		}
@@ -641,6 +679,27 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		return "", "", err
 	}
 	return outputHash, outputPath, nil
+}
+
+// maxPhaseLog bounds the stored output of one phase. The end is kept because
+// that is where failures are reported.
+const maxPhaseLog = 1 << 20
+
+func (stage *StageRun) appendLog(phase, text string) {
+	text = strings.TrimRight(text, "\r\n")
+	if text == "" {
+		return
+	}
+	if stage.Logs == nil {
+		stage.Logs = make(map[string]string)
+	}
+	log := stage.Logs[phase] + text + "\n"
+	if len(log) > maxPhaseLog {
+		const notice = "[earlier output truncated]\n"
+		tail := log[len(log)-maxPhaseLog+len(notice):]
+		log = notice + strings.ToValidUTF8(tail, "")
+	}
+	stage.Logs[phase] = log
 }
 
 func newStagePhases(status string) []StagePhaseRun {

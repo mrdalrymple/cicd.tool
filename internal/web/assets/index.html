@@ -27,14 +27,26 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 #error{color:#a00}
 #builds-section{margin-top:1.25rem}
 article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
-.stage-phases{margin:.5rem 0 0;padding-left:1.5rem}
-.stage-phase{margin:.4rem 0}
 .stage-phase-error,.build-error{color:#a00}
+.build-stages{display:grid;grid-template-columns:14rem minmax(0,1fr);gap:1rem;border-top:1px solid #ddd;padding-top:.75rem}
+.stage-list{display:flex;flex-direction:column;gap:.35rem;margin:0;padding:0;list-style:none}
+.stage-select{width:100%;padding:.5rem;text-align:left;overflow-wrap:anywhere;border:1px solid transparent;border-radius:.25rem;background:none;cursor:pointer}
+.stage-select:hover{background:#f2f6fb}
+.stage-status{display:block;color:#555;font-size:.85rem}
+.stage-status-failed{color:#a00}
+.stage-status-succeeded{color:#1a7f37}
+.stage-detail{min-width:0}
+.stage-detail h4{margin:.25rem 0}
+.stage-section{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;margin:.5rem 0}
+.stage-section summary{cursor:pointer;font-weight:600}
+.stage-section p{margin:.5rem 0;overflow-wrap:anywhere}
+.stage-section pre{max-height:24rem;overflow:auto;margin:.5rem 0 0;padding:.5rem;background:#f6f8fa;border-radius:.25rem;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
+.stage-section pre.stage-phase-error{max-height:10rem}
 #start-build{margin:.5rem 0}
 #blocked article{border-color:#d9a400;background:#fffaeb}
 #blocked button{margin-right:.5rem}
 #blocked pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
-@media(max-width:850px){.repository-explorer{grid-template-columns:1fr}.scroll-list{max-height:18rem}}
+@media(max-width:850px){.repository-explorer,.build-stages{grid-template-columns:1fr}.scroll-list{max-height:18rem}}
 </style></head><body><!--nav--><main><h1>CI/CD</h1>
 <p id="error" role="status"></p>
 <section id="blocked" aria-label="Blocked builds"></section>
@@ -90,6 +102,91 @@ function phaseLabel(name) {
     output_stashing: 'Stage output stashing',
     artifact_stashing: 'Artifact stashing'
   })[name] || name.replaceAll('_', ' ');
+}
+// Remembers the chosen stage of each run, so reloading builds keeps it.
+const selectedStages = new Map();
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+function timing(started, finished) {
+  // Unset times arrive as the year-one zero value.
+  const isSet = value => value && !value.startsWith('0001-');
+  if (!isSet(started)) return '';
+  return 'Started ' + new Date(started).toLocaleString() +
+    (isSet(finished) ? ' | Finished ' + new Date(finished).toLocaleString() : '');
+}
+function stageSection(title, stage, phaseName) {
+  const phase = (stage.Phases || []).find(candidate => candidate.name === phaseName);
+  const section = element('details', 'stage-section');
+  const status = phase ? phase.status : 'not recorded';
+  section.append(element('summary', '', title + ': ' + status));
+  section.open = phaseName === 'stage_run' || status === 'failed';
+  if (!phase) return section;
+  section.append(element('p', 'metadata', phaseLabel(phase.name) +
+    (timing(phase.started_at, phase.finished_at) ? ' | ' + timing(phase.started_at, phase.finished_at) : '')));
+  if (phase.detail) section.append(element('p', '', phase.detail));
+  if (phase.error) section.append(element('pre', 'stage-phase-error', 'Error: ' + phase.error));
+  return section;
+}
+async function showStage(detail, runID, stage) {
+  const sections = {
+    container_setup: stageSection('Agent', stage, 'container_setup'),
+    inbox_transfer: stageSection('Inbox', stage, 'inbox_transfer'),
+    stage_run: stageSection('Logs', stage, 'stage_run'),
+    output_stashing: stageSection('Outbox', stage, 'output_stashing')
+  };
+  detail.replaceChildren(element('h4', '', stage.Name + ': ' + stage.Status));
+  const times = timing(stage.StartedAt, stage.FinishedAt);
+  if (times) detail.append(element('p', 'metadata', times));
+  if (stage.Error) detail.append(element('p', 'stage-phase-error', 'Stage error: ' + stage.Error.split('\n')[0]));
+  if (stage.OutputHash) sections.output_stashing.append(element('p', 'metadata', 'Output ' + stage.OutputHash));
+  detail.append(...Object.values(sections));
+  const loading = element('p', 'metadata', 'Loading logs...');
+  sections.stage_run.append(loading);
+  try {
+    const data = await getJSON('/api/runs/' + encodeURIComponent(runID) +
+      '/stages/' + encodeURIComponent(stage.Name) + '/logs');
+    // Another stage may have been selected meanwhile; these nodes are then detached.
+    loading.remove();
+    for (const [name, section] of Object.entries(sections)) {
+      // Strip terminal color codes, which would otherwise show as noise.
+      const text = (data.logs[name] || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+      if (text) section.append(element('pre', '', text));
+      else if (name === 'stage_run') section.append(element('p', 'metadata', 'No log output recorded.'));
+    }
+  } catch (cause) {
+    loading.className = 'stage-phase-error';
+    loading.textContent = 'Could not load logs: ' + cause.message;
+  }
+}
+function stageBrowser(runID, stages) {
+  const container = element('div', 'build-stages');
+  const list = element('ol', 'stage-list');
+  list.setAttribute('aria-label', 'Stages');
+  const detail = element('section', 'stage-detail');
+  const buttons = new Map();
+  const select = stage => {
+    selectedStages.set(runID, stage.Name);
+    for (const [name, button] of buttons) button.setAttribute('aria-pressed', String(name === stage.Name));
+    showStage(detail, runID, stage);
+  };
+  stages.forEach((stage, index) => {
+    const item = element('li');
+    const button = element('button', 'stage-select', (index + 1) + '. ' + stage.Name);
+    button.type = 'button';
+    button.append(element('span', 'stage-status stage-status-' + stage.Status, stage.Status));
+    button.addEventListener('click', () => select(stage));
+    buttons.set(stage.Name, button);
+    item.append(button);
+    list.append(item);
+  });
+  container.append(list, detail);
+  select(stages.find(stage => stage.Name === selectedStages.get(runID)) ||
+    stages.find(stage => stage.Status === 'failed') || stages[0]);
+  return container;
 }
 function updateSelectionURL(repositoryID, branch, commit) {
   const url = new URL(location.href);
@@ -319,51 +416,7 @@ async function loadBuilds(sha, updateHistory = true) {
         identity.textContent = 'Effective identity: ' + build.run.EffectiveIdentity;
         card.append(identity);
       }
-      if (build.stages.length) {
-        const stageTitle = document.createElement('h4');
-        stageTitle.textContent = 'Stages';
-        const stageList = document.createElement('div');
-        for (const stage of build.stages) {
-          const item = document.createElement('details');
-          item.open = stage.Status === 'failed';
-          const summary = document.createElement('summary');
-          summary.textContent = stage.Name + ': ' + stage.Status +
-            (stage.StartedAt ? ' (started ' + new Date(stage.StartedAt).toLocaleString() +
-              (stage.FinishedAt ? ', finished ' + new Date(stage.FinishedAt).toLocaleString() : '') + ')' : '') +
-            (stage.OutputHash ? ' (output ' + stage.OutputHash + ')' : '');
-          item.append(summary);
-          const phaseList = document.createElement('ul');
-          phaseList.className = 'stage-phases';
-          for (const phase of stage.Phases || []) {
-            const phaseItem = document.createElement('li');
-            phaseItem.className = 'stage-phase stage-phase-' + phase.status;
-            const phaseTitle = document.createElement('strong');
-            phaseTitle.textContent = phaseLabel(phase.name) + ': ' + phase.status;
-            phaseItem.append(phaseTitle);
-            if (phase.detail) {
-              const detail = document.createElement('div');
-              detail.textContent = phase.detail;
-              phaseItem.append(detail);
-            }
-            if (phase.error) {
-              const phaseError = document.createElement('div');
-              phaseError.className = 'stage-phase-error';
-              phaseError.textContent = 'Error: ' + phase.error;
-              phaseItem.append(phaseError);
-            }
-            phaseList.append(phaseItem);
-          }
-          if (stage.Phases && stage.Phases.length) item.append(phaseList);
-          if (stage.Error) {
-            const stageError = document.createElement('p');
-            stageError.className = 'stage-phase-error';
-            stageError.textContent = 'Stage error: ' + stage.Error;
-            item.append(stageError);
-          }
-          stageList.append(item);
-        }
-        card.append(stageTitle, stageList);
-      }
+      if (build.stages.length) card.append(stageBrowser(build.run.ID, build.stages));
       builds.append(card);
     }
   } catch (cause) {

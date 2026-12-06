@@ -186,6 +186,10 @@ func (h Handler) runs(writer http.ResponseWriter, request *http.Request) {
 
 func (h Handler) runDetail(writer http.ResponseWriter, request *http.Request) {
 	id := strings.TrimPrefix(request.URL.Path, "/api/runs/")
+	if parts := strings.Split(id, "/"); len(parts) == 4 && parts[1] == "stages" && parts[3] == "logs" {
+		h.stageLogs(writer, request, parts[0], parts[2])
+		return
+	}
 	if id == "" {
 		http.NotFound(writer, request)
 		return
@@ -208,6 +212,22 @@ func (h Handler) runDetail(writer http.ResponseWriter, request *http.Request) {
 		Run    build.Run        `json:"run"`
 		Stages []build.StageRun `json:"stages"`
 	}{Run: runs[0], Stages: stages})
+}
+
+func (h Handler) stageLogs(writer http.ResponseWriter, request *http.Request, runID, stage string) {
+	logs, found, err := h.Store.StageLogs(request.Context(), runID, stage)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(writer, request)
+		return
+	}
+	if logs == nil {
+		logs = map[string]string{}
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"logs": logs})
 }
 
 func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
