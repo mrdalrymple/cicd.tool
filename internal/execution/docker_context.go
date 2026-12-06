@@ -123,7 +123,7 @@ func (d dockerPlatform) CopyTo(ctx context.Context, container, source, destinati
 }
 
 func (d dockerPlatform) Exec(ctx context.Context, container, command string) error {
-	args := []string{"exec", "--workdir", dockerWorkspacePath(d.platform), container}
+	args := []string{"exec", "-i", "--workdir", dockerWorkspacePath(d.platform), container}
 	if strings.HasPrefix(d.platform, "windows/") {
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
 	} else {

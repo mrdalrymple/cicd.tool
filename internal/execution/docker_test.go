@@ -3,10 +3,14 @@ package execution
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDockerCLIReadinessReportsMissingExecutable(t *testing.T) {
@@ -144,7 +148,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	for _, want := range []string{
 		"--context windows-engine build --platform windows/amd64",
 		"--context windows-engine run --detach --rm --workdir C:\\workspace --entrypoint cmd.exe",
-		"--context windows-engine exec --workdir C:\\workspace windows-container powershell.exe -NoProfile -NonInteractive -Command",
+		"--context windows-engine exec -i --workdir C:\\workspace windows-container powershell.exe -NoProfile -NonInteractive -Command",
 		"--context windows-engine cp source" + hostSeparator + ". windows-container:C:\\workspace",
 		"--context windows-engine cp windows-container:C:\\workspace" + hostSeparator + ". source",
 	} {
@@ -202,4 +206,31 @@ func containsCommand(commands []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestDockerCLIHoldsStdinOpenUntilCommandExits(t *testing.T) {
+	if os.Getenv("CICD_STDIN_HELPER") == "1" {
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			close(done)
+		}()
+		select {
+		case <-done:
+			fmt.Print("stdin closed early")
+			os.Exit(3)
+		case <-time.After(300 * time.Millisecond):
+			fmt.Print("stdin held open")
+			os.Exit(0)
+		}
+	}
+	t.Setenv("CICD_STDIN_HELPER", "1")
+	docker := DockerCLI{Executable: os.Args[0]}
+	output, err := docker.run(context.Background(), "-test.run=TestDockerCLIHoldsStdinOpenUntilCommandExits")
+	if err != nil {
+		t.Fatalf("stdin was not held open: %v", err)
+	}
+	if !strings.Contains(string(output), "stdin held open") {
+		t.Fatalf("unexpected output %q", output)
+	}
 }

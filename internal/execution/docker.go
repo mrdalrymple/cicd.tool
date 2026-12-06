@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -110,8 +111,7 @@ func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	if d.runCommand != nil {
 		output, err = d.runCommand(ctx, executable, args...)
 	} else {
-		cmd := exec.CommandContext(ctx, executable, args...)
-		output, err = cmd.CombinedOutput()
+		output, err = runHoldingStdin(ctx, executable, args...)
 	}
 	if d.Output != nil && len(output) > 0 {
 		d.Output(string(output))
@@ -120,4 +120,22 @@ func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 		return output, fmt.Errorf("%s %s: %w: %s", executable, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
 	}
 	return output, nil
+}
+
+// runHoldingStdin runs a command and returns its combined output, keeping the
+// child's standard input open until it exits. `docker exec -i` half-closes its
+// connection to the engine as soon as stdin reaches EOF; through the WSL relay
+// that tears the stream down while the command is still running, so the CLI
+// returns early with exit code 0 and no output. Holding stdin open makes the
+// CLI wait for the real exit status. Go closes the pipe after Wait.
+func runHoldingStdin(ctx context.Context, executable string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, executable, args...)
+	if _, err := cmd.StdinPipe(); err != nil {
+		return nil, err
+	}
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	err := cmd.Run()
+	return output.Bytes(), err
 }
