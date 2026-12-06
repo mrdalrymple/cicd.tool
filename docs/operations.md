@@ -93,10 +93,11 @@ If webhooks are inconvenient, run `.\dev.bat serve poll` alone or combined with 
 Producers (the UI/API, webhook, and polling) add jobs to a queue in the workspace SQLite database. A worker claims and runs them; the default is two concurrent builds (set `build_concurrency` or pass `--worker-concurrency`). Start one alone with `.\dev.bat serve worker`, or combine it with producers.
 
 - **Shared database:** the worker and producers must use the same workspace database.
-- **Queue limit:** up to 1,000 waiting builds by default. Set `queue_size` in the workspace `config.yaml` (for example `queue_size: 5000`) to change it. Only waiting jobs count, not running ones.
+- **Queue limit:** up to 1,000 waiting (queued or blocked) builds by default. Set `queue_size` in the workspace `config.yaml` (for example `queue_size: 5000`) to change it. Running jobs do not count.
 - **When full:** webhook requests receive HTTP 503. GitHub does not redeliver failed deliveries automatically, so raise the limit or reconcile deliveries if a missed webhook build is unacceptable.
 - **Crashes:** a worker crash leaves its claimed job leased, and another worker retries it after the lease expires, so a partly executed pipeline may run again. Keep pipeline side effects safe to repeat.
 - **Failures:** a failed pipeline is recorded as a failed job and is not retried automatically.
+- **Blocked builds:** if a Docker engine the pipeline needs is unreachable, the job is held as `blocked` instead: no run is recorded and no stage runs. The Builds page lists blocked builds with the error and **Retry** and **Dismiss** buttons. Fix Docker, then retry; there is no need to restart the service. Blocked builds are never started automatically, including at startup. They count toward the queue limit. Ordinary queued jobs, and jobs interrupted by a shutdown, still resume at startup. An engine lost after stages have started is recorded as a failed run.
 
 ## Web UI
 
@@ -106,7 +107,7 @@ The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a b
 - Selecting a commit shows its recorded builds with stage outcomes, timings, errors, and output hashes.
 - Each stage expands into four phases: container setup and image selection, inbox transfer into the running container, user build steps, and output stashing. Errors appear under the phase that failed.
 - The URL follows the selection (for example `/builds/<repository>/branches/<branch>/commits/<sha>`), so refreshing or sharing a link keeps it, and Back and Forward work.
-- A commit with no recorded build and no queued or running job offers **Build this commit**. The UI and API reject another request for that repository and commit while a job is queued or running.
+- A commit with no recorded build and no queued or running job offers **Build this commit**. The UI and API reject another request for that repository and commit while a job is queued, running, or blocked.
 - Repository rows keep copy-URL and open-repository actions.
 
 ## Docker contexts
@@ -130,7 +131,7 @@ Environment overrides: `CICD_DOCKER_LINUX_CONTEXT` and `CICD_DOCKER_WINDOWS_CONT
 
 - **No contexts configured:** the runner probes available Docker contexts and picks a reachable engine reporting the requested OS. It errors if the match is ambiguous.
 - **Never switches modes:** it does not switch Docker Desktop between Linux and Windows containers. Docker Desktop on Windows runs one container OS at a time, so concurrent mixed-platform builds need two independently running, addressable engines (or compatible workers).
-- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints. Remote engines must be started by their administrator.
+- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints: once while idle, and again when a build needs the engine (at most once a minute). Remote engines must be started by their administrator.
 - **Windows stages:** they use PowerShell. Workspace transfers use Docker copy operations, so they work across separate daemon endpoints without host bind mounts.
 
 Kubernetes, Windows physical-worker dispatch, hosted database and storage integrations, and remote secret stores remain optional deployment integrations.

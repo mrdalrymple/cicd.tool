@@ -516,6 +516,9 @@ func runWorkerService(
 				OnBuildFailure: func(job localdata.BuildJob, err error) {
 					fmt.Fprintf(out, "[worker] Build queue job %d failed: %v\n", job.ID, err)
 				},
+				OnBuildBlocked: func(job localdata.BuildJob, err error) {
+					fmt.Fprintf(out, "[worker] Build queue job %d is blocked; retry it from the Builds page.\n[worker]   %v\n", job.ID, err)
+				},
 			}
 			for ctx.Err() == nil {
 				if err := runner.Run(ctx); err != nil && ctx.Err() == nil {

@@ -31,9 +31,13 @@ article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 
 .stage-phase{margin:.4rem 0}
 .stage-phase-error,.build-error{color:#a00}
 #start-build{margin:.5rem 0}
+#blocked article{border-color:#d9a400;background:#fffaeb}
+#blocked button{margin-right:.5rem}
+#blocked pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
 @media(max-width:850px){.repository-explorer{grid-template-columns:1fr}.scroll-list{max-height:18rem}}
 </style></head><body><!--nav--><main><h1>CI/CD</h1>
 <p id="error" role="status"></p>
+<section id="blocked" aria-label="Blocked builds"></section>
 <div class="repository-explorer">
 <section class="explorer-panel" aria-labelledby="repositories-heading">
 <h2 id="repositories-heading">Repositories</h2>
@@ -281,7 +285,9 @@ async function loadBuilds(sha, updateHistory = true) {
       '/commits/' + encodeURIComponent(sha) + '/builds');
     if (request !== buildRequest) return;
     if (!data.builds.length) {
-      if (data.active) {
+      if (data.blocked) {
+        buildsStatus.textContent = 'This build is blocked. Retry or dismiss it at the top of the page.';
+      } else if (data.active) {
         buildsStatus.textContent = 'A build for this commit is already queued or running.';
       } else {
         buildsStatus.textContent = 'No builds recorded for this commit.';
@@ -289,9 +295,9 @@ async function loadBuilds(sha, updateHistory = true) {
       }
       return;
     }
-    buildsStatus.textContent = data.active
-      ? 'A build for this commit is already queued or running.'
-      : '';
+    buildsStatus.textContent = data.blocked
+      ? 'A new build of this commit is blocked. Retry or dismiss it at the top of the page.'
+      : data.active ? 'A build for this commit is already queued or running.' : '';
     for (const build of data.builds) {
       const card = document.createElement('article');
       const heading = document.createElement('h3');
@@ -398,6 +404,65 @@ startBuildButton.addEventListener('click', () => {
     enqueueBuild(selectedCommitSHA, buildRequest);
   }
 });
+const blockedSection = document.getElementById('blocked');
+let blockedSnapshot = '';
+async function resolveBlocked(action, item) {
+  try {
+    const response = await fetch('/api/builds/blocked/' + action, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({repository_url: item.repository_url, commit: item.commit})
+    });
+    // 404 means it is no longer blocked; refreshing shows the current state.
+    if (!response.ok && response.status !== 404) throw new Error('Request failed (' + response.status + ')');
+    error.textContent = '';
+  } catch (cause) {
+    error.textContent = 'Could not ' + action + ' build: ' + cause.message;
+  }
+  blockedSnapshot = '';
+  await refreshBlocked();
+}
+function blockedCard(item) {
+  const card = document.createElement('article');
+  const heading = document.createElement('strong');
+  const repository = repositories.find(candidate => candidate.URL === item.repository_url);
+  heading.textContent = 'Build blocked: ' + ((repository && repository.FullName) || item.repository_url) +
+    ' @ ' + shortSHA(item.commit);
+  const summary = document.createElement('p');
+  summary.textContent = 'The build infrastructure was unavailable, so nothing ran. Fix it, then retry. (Last tried ' +
+    new Date(item.blocked_at).toLocaleString() + ')';
+  const details = document.createElement('details');
+  const label = document.createElement('summary');
+  label.textContent = 'Error details';
+  const reason = document.createElement('pre');
+  reason.textContent = item.reason;
+  details.append(label, reason);
+  card.append(heading, summary);
+  for (const [action, text] of [['retry', 'Retry'], ['dismiss', 'Dismiss']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = text;
+    button.addEventListener('click', () => {
+      button.disabled = true;
+      resolveBlocked(action, item);
+    });
+    card.append(button);
+  }
+  card.append(details);
+  return card;
+}
+async function refreshBlocked() {
+  try {
+    const items = await getJSON('/api/builds/blocked');
+    const snapshot = JSON.stringify(items);
+    if (snapshot === blockedSnapshot) return;
+    blockedSnapshot = snapshot;
+    blockedSection.replaceChildren(...items.map(blockedCard));
+    if (selectedCommitSHA) loadBuilds(selectedCommitSHA, false);
+  } catch (cause) {
+    error.textContent = 'Could not load blocked builds: ' + cause.message;
+  }
+}
 async function restoreSelectionFromURL() {
   error.textContent = '';
   let pathSegments;
@@ -452,6 +517,8 @@ fetch('/api/repositories')
     return response.json();
   }).then(data => {
     repositories = data;
+    refreshBlocked();
+    setInterval(refreshBlocked, 5000);
     if (repositories.length === 0) {
       status.textContent = 'No repositories registered. Add one with cicd repo add.';
       return;

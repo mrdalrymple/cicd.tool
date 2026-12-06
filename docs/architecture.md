@@ -147,7 +147,7 @@ Artifact rules are split by responsibility: the target pipeline selects package 
 
 The UI/API accepts, validates, and records build requests in a durable database queue; it does not synchronously execute builds or wait for progress/results. Separate worker processes claim jobs using renewable leases and execute them asynchronously. Keep queueing/admission policy separate from HTTP handlers and pipeline execution adapters.
 
-Bound concurrency and apply backpressure using available execution/service capacity. Work may remain queued until resources are available; database queue capacity limits pending work. Workers recover interrupted jobs when leases expire, while completed build failures remain terminal until explicitly retried. Expose queued/running states and progress through the cache/API. Resource dimensions, fairness, and prioritization remain design decisions.
+Bound concurrency and apply backpressure using available execution/service capacity. Work may remain queued until resources are available; database queue capacity limits pending work. Workers recover interrupted jobs when leases expire, while completed build failures remain terminal until explicitly retried. Infrastructure outages are not build failures: the build service checks every stage platform's engine before recording a run and returns a typed error, and the worker holds that job in a `blocked` queue state that is only claimed after a person retries it. Expose queued/running states and progress through the cache/API. Resource dimensions, fairness, and prioritization remain design decisions.
 
 ## Windows and Linux
 

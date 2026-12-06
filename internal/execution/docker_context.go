@@ -22,6 +22,9 @@ const (
 	dockerStartupTimeout  = time.Minute
 	dockerStartupInterval = time.Second
 	dockerContextTimeout  = 5 * time.Second
+	// A build that finds its engine down may try to start it again after this
+	// long, so a later retry works without restarting the service.
+	dockerStartRetryAfter = time.Minute
 )
 
 type dockerEngineContext struct {
@@ -31,6 +34,7 @@ type dockerEngineContext struct {
 
 type dockerStartAttempt struct {
 	once sync.Once
+	at   time.Time
 	err  error
 }
 
@@ -156,7 +160,7 @@ func (d *DockerCLI) checkPlatformReady(ctx context.Context, platform string) err
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		started, startErr := d.startEngine(ctx, engine)
+		started, startErr := d.startEngine(ctx, engine, dockerStartRetryAfter)
 		if startErr != nil {
 			return fmt.Errorf("Docker daemon for %s is unavailable: %w\n%s",
 				targetOS, errors.Join(err, startErr), dockerPlatformInstructions(targetOS, engine.name))
@@ -400,7 +404,9 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 		}
 	}
 	for _, engine := range engines {
-		started, err := d.startEngine(ctx, engine)
+		// The idle readiness loop passes no retry interval: it must not keep
+		// relaunching Docker while someone is repairing it.
+		started, err := d.startEngine(ctx, engine, 0)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
 			continue
@@ -473,7 +479,9 @@ func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineConte
 	return contexts, nil
 }
 
-func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext) (bool, error) {
+// startEngine attempts to start a local engine once, or again when retryAfter is
+// positive and that long has passed since the previous attempt.
+func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext, retryAfter time.Duration) (bool, error) {
 	if !isLocalDockerEndpoint(engine.host) {
 		return false, fmt.Errorf("context endpoint %q is not local; start the Docker daemon on its host, then retry", engine.host)
 	}
@@ -481,9 +489,13 @@ func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext)
 	if d.starts == nil {
 		d.starts = make(map[string]*dockerStartAttempt)
 	}
+	now := time.Now
+	if d.now != nil {
+		now = d.now
+	}
 	attempt, ok := d.starts[engine.host]
-	if !ok {
-		attempt = &dockerStartAttempt{}
+	if !ok || (retryAfter > 0 && now().Sub(attempt.at) >= retryAfter) {
+		attempt = &dockerStartAttempt{at: now()}
 		d.starts[engine.host] = attempt
 	}
 	d.startsMu.Unlock()

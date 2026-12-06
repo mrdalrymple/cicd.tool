@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -126,11 +127,23 @@ func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request,
 		return
 	}
 	active := false
+	var blocked *build.BlockedBuild
 	if h.Queue != nil {
 		active, err = h.Queue.HasActiveBuild(request.Context(), repository.URL, commit)
 		if err != nil {
 			http.Error(writer, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		all, err := h.Queue.BlockedBuilds(request.Context())
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, item := range all {
+			if item.RepositoryURL == repository.URL && item.Commit == commit {
+				blocked = &item
+				break
+			}
 		}
 	}
 	type buildDetail struct {
@@ -146,7 +159,7 @@ func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request,
 		}
 		details = append(details, buildDetail{Run: run, Stages: stages})
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"builds": details, "active": active})
+	writeJSON(writer, http.StatusOK, map[string]any{"builds": details, "active": active, "blocked": blocked})
 }
 
 func validCommitSHA(value string) bool {
@@ -236,7 +249,48 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if !added {
-		http.Error(writer, "build for this commit is already queued or running", http.StatusConflict)
+		http.Error(writer, "build for this commit is already queued, running, or blocked", http.StatusConflict)
+		return
+	}
+	writer.WriteHeader(http.StatusAccepted)
+}
+
+func (h Handler) blockedBuilds(writer http.ResponseWriter, request *http.Request) {
+	blocked := []build.BlockedBuild{}
+	if h.Queue != nil {
+		var err error
+		if blocked, err = h.Queue.BlockedBuilds(request.Context()); err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	writeJSON(writer, http.StatusOK, blocked)
+}
+
+func (h Handler) resolveBlocked(
+	writer http.ResponseWriter,
+	request *http.Request,
+	resolve func(context.Context, string, string) (bool, error),
+) {
+	var input struct {
+		RepositoryURL string `json:"repository_url"`
+		Commit        string `json:"commit"`
+	}
+	if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+		http.Error(writer, "invalid JSON request", http.StatusBadRequest)
+		return
+	}
+	if input.RepositoryURL == "" || input.Commit == "" {
+		http.Error(writer, "repository_url and commit are required", http.StatusBadRequest)
+		return
+	}
+	found, err := resolve(request.Context(), input.RepositoryURL, input.Commit)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.Error(writer, "no blocked build for this commit", http.StatusNotFound)
 		return
 	}
 	writer.WriteHeader(http.StatusAccepted)

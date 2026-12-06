@@ -3,6 +3,7 @@ package buildworker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -25,6 +26,22 @@ func TestWorkerExecutesClaimedJobAndPersistsOutcome(t *testing.T) {
 	if executor.calls != 1 || executor.request.Commit != "commit" || queue.completed != 1 || queue.released != 0 {
 		t.Fatalf("executor calls=%d request=%+v completed=%d released=%d",
 			executor.calls, executor.request, queue.completed, queue.released)
+	}
+}
+
+func TestWorkerBlocksJobWhenInfrastructureIsUnavailable(t *testing.T) {
+	queue := &fakeQueue{}
+	executor := &fakeExecutor{buildErr: fmt.Errorf("%w: refused", build.ErrInfrastructureUnavailable)}
+	failures := 0
+	worker := Worker{
+		ID: "worker-1", Queue: queue, Executor: executor,
+		OnBuildFailure: func(localdata.BuildJob, error) { failures++ },
+	}
+	if err := worker.execute(context.Background(), localdata.BuildJob{ID: 1}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if queue.blocked != 1 || queue.completed != 0 || failures != 0 {
+		t.Fatalf("blocked/completed/failures = %d/%d/%d; want 1/0/0", queue.blocked, queue.completed, failures)
 	}
 }
 
@@ -121,6 +138,7 @@ func TestWorkerRechecksReadinessBeforeClaimingAnotherJob(t *testing.T) {
 type fakeQueue struct {
 	completed  int
 	released   int
+	blocked    int
 	claimCalls int
 	onClaim    func()
 }
@@ -147,7 +165,13 @@ func (q *fakeQueue) ReleaseBuildJob(_ context.Context, _ localdata.BuildJob) err
 	return nil
 }
 
+func (q *fakeQueue) BlockBuildJob(context.Context, localdata.BuildJob, error) error {
+	q.blocked++
+	return nil
+}
+
 type fakeExecutor struct {
+	buildErr        error
 	calls           int
 	request         build.TriggerRequest
 	started         chan struct{}
@@ -171,5 +195,5 @@ func (e *fakeExecutor) TriggerRequest(ctx context.Context, request build.Trigger
 		<-ctx.Done()
 		return build.Run{}, ctx.Err()
 	}
-	return build.Run{Status: "succeeded"}, nil
+	return build.Run{Status: "succeeded"}, e.buildErr
 }

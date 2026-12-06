@@ -38,9 +38,9 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 	result, err := s.db.ExecContext(ctx, `INSERT INTO build_queue
 		(event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,status,created_at)
 		SELECT ?,?,?,?,?,?,?,'queued',?
-		WHERE (SELECT COUNT(*) FROM build_queue WHERE status='queued') < ?
+		WHERE (SELECT COUNT(*) FROM build_queue WHERE status IN ('queued','blocked')) < ?
 		AND NOT EXISTS (SELECT 1 FROM build_queue
-			WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running'))
+			WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked'))
 		ON CONFLICT(event_id) DO NOTHING`,
 		request.EventID, request.RepositoryURL, request.Ref, request.Commit, request.EventType,
 		request.Trigger, retry, time.Now().UTC().Format(time.RFC3339Nano), maxQueued,
@@ -75,7 +75,7 @@ func (s *Store) HasActiveBuild(ctx context.Context, repositoryURL, commit string
 	var active bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM build_queue
-		WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running')
+		WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked')
 	)`, repositoryURL, commit).Scan(&active); err != nil {
 		return false, fmt.Errorf("check active build for repository %q commit %q: %w", repositoryURL, commit, err)
 	}
@@ -170,6 +170,90 @@ func (s *Store) CompleteBuildJob(ctx context.Context, job BuildJob, runErr error
 	return nil
 }
 
+// BlockBuildJob holds a claimed job that could not start. Blocked jobs are never
+// claimed until RetryBlockedBuilds queues them again, and the claim does not
+// count as an attempt.
+func (s *Store) BlockBuildJob(ctx context.Context, job BuildJob, reason error) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
+		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'blocked' END,
+		last_error=CASE WHEN cancel_requested=1 THEN 'cancelled by request' ELSE ? END,
+		finished_at=?,started_at='',attempts=attempts-1,
+		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
+		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?`,
+		reason.Error(), time.Now().UTC().Format(time.RFC3339Nano), job.ID, job.WorkerID, job.LeaseToken)
+	if err != nil {
+		return fmt.Errorf("block build queue job %d: %w", job.ID, err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check blocking of build queue job %d: %w", job.ID, err)
+	}
+	if updated != 1 {
+		return fmt.Errorf("build queue lease for job %d is no longer owned by worker %q", job.ID, job.WorkerID)
+	}
+	return nil
+}
+
+func (s *Store) BlockedBuilds(ctx context.Context) ([]build.BlockedBuild, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT repository_url,commit_sha,last_error,finished_at
+		FROM build_queue WHERE status='blocked' ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("list blocked builds: %w", err)
+	}
+	defer rows.Close()
+	blocked := make([]build.BlockedBuild, 0)
+	for rows.Next() {
+		var item build.BlockedBuild
+		var blockedAt string
+		if err := rows.Scan(&item.RepositoryURL, &item.Commit, &item.Reason, &blockedAt); err != nil {
+			return nil, fmt.Errorf("read blocked build: %w", err)
+		}
+		if item.BlockedAt, err = time.Parse(time.RFC3339Nano, blockedAt); err != nil {
+			return nil, fmt.Errorf("parse blocked build time %q: %w", blockedAt, err)
+		}
+		blocked = append(blocked, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate blocked builds: %w", err)
+	}
+	return blocked, nil
+}
+
+// RetryBlockedBuild queues one blocked build again and reports whether it was
+// still blocked.
+func (s *Store) RetryBlockedBuild(ctx context.Context, repositoryURL, commit string) (bool, error) {
+	// created_at restarts so time spent blocked is not reported as queue wait.
+	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='queued',
+		created_at=?,finished_at='',last_error=''
+		WHERE status='blocked' AND repository_url=? AND commit_sha=?`,
+		time.Now().UTC().Format(time.RFC3339Nano), repositoryURL, commit)
+	if err != nil {
+		return false, fmt.Errorf("retry blocked build: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check retry of blocked build: %w", err)
+	}
+	return updated > 0, nil
+}
+
+// DismissBlockedBuild cancels one blocked build and reports whether it was
+// still blocked.
+func (s *Store) DismissBlockedBuild(ctx context.Context, repositoryURL, commit string) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='cancelled',
+		finished_at=?,last_error='dismissed while blocked'
+		WHERE status='blocked' AND repository_url=? AND commit_sha=?`,
+		time.Now().UTC().Format(time.RFC3339Nano), repositoryURL, commit)
+	if err != nil {
+		return false, fmt.Errorf("dismiss blocked build: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check dismissal of blocked build: %w", err)
+	}
+	return updated > 0, nil
+}
+
 func (s *Store) ReleaseBuildJob(ctx context.Context, job BuildJob) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
@@ -210,6 +294,8 @@ func (s *Store) BuildQueueStats(ctx context.Context) (build.QueueStats, error) {
 			stats.Queued = count
 		case "running":
 			stats.Running = count
+		case "blocked":
+			stats.Blocked = count
 		case "succeeded":
 			stats.Succeeded = count
 		case "failed":
@@ -375,7 +461,7 @@ func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (bui
 func (s *Store) CancelBuilds(ctx context.Context) (int, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	queued, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='cancelled',
-		finished_at=?,last_error='cancelled by request' WHERE status='queued'`, now)
+		finished_at=?,last_error='cancelled by request' WHERE status IN ('queued','blocked')`, now)
 	if err != nil {
 		return 0, fmt.Errorf("cancel queued builds: %w", err)
 	}

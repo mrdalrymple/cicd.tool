@@ -190,6 +190,7 @@ async function refresh() {
       events.childElementCount ? '' : 'No events recorded.';
     addMetric('Waiting', stats.queue.queued);
     addMetric('Running', stats.queue.running);
+    addMetric('Blocked', stats.queue.blocked);
     addMetric('Queue limit', stats.queue_limit);
     addMetric('Succeeded', stats.queue.succeeded);
     addMetric('Failed', stats.queue.failed);

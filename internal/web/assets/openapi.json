@@ -27,9 +27,45 @@
         }
       }
     },
+    "/api/builds/blocked": {
+      "get": {
+        "tags": ["Scheduler"], "summary": "List builds blocked by unavailable infrastructure", "operationId": "listBlockedBuilds",
+        "x-used-by-ui": true,
+        "responses": {
+          "200": {"description": "Blocked builds.", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object", "properties": {"repository_url": {"type": "string"}, "commit": {"type": "string"}, "reason": {"type": "string"}, "blocked_at": {"type": "string", "format": "date-time"}}}}}}},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/builds/blocked/retry": {
+      "post": {
+        "tags": ["Scheduler"], "summary": "Queue a blocked build again", "operationId": "retryBlockedBuild",
+        "x-used-by-ui": true,
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["repository_url", "commit"], "properties": {"repository_url": {"type": "string"}, "commit": {"type": "string"}}}}}},
+        "responses": {
+          "202": {"description": "Done."},
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/builds/blocked/dismiss": {
+      "post": {
+        "tags": ["Scheduler"], "summary": "Cancel a blocked build", "operationId": "dismissBlockedBuild",
+        "x-used-by-ui": true,
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["repository_url", "commit"], "properties": {"repository_url": {"type": "string"}, "commit": {"type": "string"}}}}}},
+        "responses": {
+          "202": {"description": "Done."},
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/api/scheduler/cancel": {
       "post": {
-        "tags": ["Scheduler"], "summary": "Request cancellation of queued and running builds", "operationId": "cancelBuilds",
+        "tags": ["Scheduler"], "summary": "Request cancellation of queued, blocked, and running builds", "operationId": "cancelBuilds",
         "responses": {
           "202": {"description": "Cancellation requested.", "content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string", "example": "cancellation_requested"}, "jobs": {"type": "integer", "description": "Jobs affected."}}}}}},
           "500": {"$ref": "#/components/responses/Error"},
@@ -141,7 +177,7 @@
       "Error": {"description": "Error; the body is a plain-text message.", "content": {"text/plain": {"schema": {"type": "string"}}}}
     },
     "schemas": {
-      "QueueStats": {"type": "object", "properties": {"queued": {"type": "integer"}, "running": {"type": "integer"}, "succeeded": {"type": "integer"}, "failed": {"type": "integer"}, "cancelled": {"type": "integer"}}},
+      "QueueStats": {"type": "object", "properties": {"queued": {"type": "integer"}, "running": {"type": "integer"}, "blocked": {"type": "integer"}, "succeeded": {"type": "integer"}, "failed": {"type": "integer"}, "cancelled": {"type": "integer"}}},
       "Repository": {"type": "object", "properties": {"ID": {"type": "string"}, "URL": {"type": "string"}, "FullName": {"type": "string"}, "Branches": {"type": "array", "items": {"$ref": "#/components/schemas/Branch"}}, "UpdatedAt": {"type": "string", "format": "date-time"}}},
       "Branch": {"type": "object", "properties": {"Name": {"type": "string"}, "Head": {"type": "string", "description": "Head commit SHA."}}},
       "Commit": {"type": "object", "properties": {"sha": {"type": "string"}, "message": {"type": "string"}, "author": {"type": "string"}, "authored_at": {"type": "string", "format": "date-time"}}},

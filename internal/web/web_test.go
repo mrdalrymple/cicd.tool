@@ -58,6 +58,8 @@ type testQueue struct {
 	stats      build.QueueStats
 	cancelled  int
 	enqueueErr error
+	blocked    []build.BlockedBuild
+	retried    []string
 }
 
 type testOperationalReporter struct {
@@ -268,6 +270,51 @@ func TestHandlerRequiresBearerTokenAndExposesHealth(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"ok"`) {
 		t.Fatalf("health response = %d %q", response.Code, response.Body.String())
+	}
+}
+
+func (q *testQueue) BlockedBuilds(context.Context) ([]build.BlockedBuild, error) {
+	return q.blocked, nil
+}
+
+func (q *testQueue) RetryBlockedBuild(_ context.Context, repositoryURL, commit string) (bool, error) {
+	for _, item := range q.blocked {
+		if item.RepositoryURL == repositoryURL && item.Commit == commit {
+			q.retried = append(q.retried, commit)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (q *testQueue) DismissBlockedBuild(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func TestHandlerListsAndRetriesBlockedBuilds(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	queue := &testQueue{blocked: []build.BlockedBuild{{RepositoryURL: "repo", Commit: commit, Reason: "refused"}}}
+	handler := Handler{Store: testStore{}, Queue: queue}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/builds/blocked", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"reason":"refused"`) {
+		t.Fatalf("blocked response = %d %q", response.Code, response.Body.String())
+	}
+
+	for body, want := range map[string]int{
+		`{"repository_url":"repo","commit":"` + commit + `"}`:  http.StatusAccepted,
+		`{"repository_url":"other","commit":"` + commit + `"}`: http.StatusNotFound,
+		`{}`: http.StatusBadRequest,
+	} {
+		response = httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/builds/blocked/retry", strings.NewReader(body)))
+		if response.Code != want {
+			t.Errorf("retry %s status = %d, want %d", body, response.Code, want)
+		}
+	}
+	if len(queue.retried) != 1 {
+		t.Fatalf("retried = %v, want one build", queue.retried)
 	}
 }
 

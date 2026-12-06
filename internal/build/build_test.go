@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -166,6 +167,35 @@ func TestTriggerReusesExistingImageAndReportsImageBuildFailureAsContainerPhase(t
 	}
 }
 
+func TestTriggerRecordsNothingWhenEngineIsUnavailable(t *testing.T) {
+	workspace := t.TempDir()
+	repo := Repository{ID: "git:123", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}
+	store := &memoryStore{repo: repo}
+	docker := &fakeDocker{readinessErr: errors.New("connection refused")}
+	service := Service{
+		Workspace: workspace,
+		Store:     store,
+		Git:       &fakeGit{repo: repo},
+		Docker:    docker,
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+	}
+	run, err := service.Trigger(context.Background(), repo.URL, strings.Repeat("a", 40), "manual")
+	if !errors.Is(err, ErrInfrastructureUnavailable) || !errors.Is(err, docker.readinessErr) {
+		t.Fatalf("Trigger error = %v; want infrastructure error with its cause", err)
+	}
+	if run.ID != "" || len(store.runs) != 0 || len(store.stages) != 0 || len(docker.events) != 0 {
+		t.Fatalf("run %q, runs %v, stages %v, Docker events %v; want nothing recorded or run",
+			run.ID, store.runs, store.stages, docker.events)
+	}
+	entries, err := os.ReadDir(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("workspace entries = %v; want the run workspace removed", entries)
+	}
+}
+
 func TestTriggerRejectsNonImmutableCommitReference(t *testing.T) {
 	store := &memoryStore{repo: Repository{ID: "id", URL: "url", FullName: "repo"}}
 	service := Service{
@@ -294,6 +324,7 @@ type fakeDocker struct {
 	failStage     string
 	failBuild     bool
 	existingImage bool
+	readinessErr  error
 }
 
 type fakeDockerContainer struct {
@@ -301,7 +332,7 @@ type fakeDockerContainer struct {
 	inbox  map[string]string
 }
 
-func (*fakeDocker) CheckBuildReadiness(context.Context) error { return nil }
+func (d *fakeDocker) CheckBuildReadiness(context.Context) error { return d.readinessErr }
 
 func (d *fakeDocker) ImageExists(context.Context, string) (bool, error) {
 	d.events = append(d.events, "image-check")

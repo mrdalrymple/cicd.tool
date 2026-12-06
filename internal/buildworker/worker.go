@@ -22,6 +22,7 @@ type Queue interface {
 	RenewBuildLease(context.Context, localdata.BuildJob, time.Duration) (bool, bool, error)
 	CompleteBuildJob(context.Context, localdata.BuildJob, error) error
 	ReleaseBuildJob(context.Context, localdata.BuildJob) error
+	BlockBuildJob(context.Context, localdata.BuildJob, error) error
 }
 
 type Executor interface {
@@ -37,6 +38,7 @@ type Worker struct {
 	PollInterval   time.Duration
 	OnReadiness    func(error)
 	OnBuildFailure func(localdata.BuildJob, error)
+	OnBuildBlocked func(localdata.BuildJob, error)
 }
 
 type readinessState struct {
@@ -178,6 +180,15 @@ func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDurati
 	}
 	completeContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if errors.Is(buildErr, build.ErrInfrastructureUnavailable) {
+		if err := w.Queue.BlockBuildJob(completeContext, job, buildErr); err != nil {
+			return err
+		}
+		if w.OnBuildBlocked != nil {
+			w.OnBuildBlocked(job, buildErr)
+		}
+		return nil
+	}
 	if err := w.Queue.CompleteBuildJob(completeContext, job, buildErr); err != nil {
 		return err
 	}

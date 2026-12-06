@@ -17,6 +17,18 @@ import (
 
 var ErrQueueFull = errors.New("build queue is full")
 
+// ErrInfrastructureUnavailable means a build could not start because the
+// infrastructure it needs is not reachable. Nothing ran and no run is recorded.
+var ErrInfrastructureUnavailable = errors.New("build infrastructure is unavailable")
+
+// BlockedBuild is a queued build held until someone retries or dismisses it.
+type BlockedBuild struct {
+	RepositoryURL string    `json:"repository_url"`
+	Commit        string    `json:"commit"`
+	Reason        string    `json:"reason"`
+	BlockedAt     time.Time `json:"blocked_at"`
+}
+
 const (
 	WorkerStateStarting    = "starting"
 	WorkerStateReady       = "ready"
@@ -61,6 +73,7 @@ type TriggerRequest struct {
 type QueueStats struct {
 	Queued    int `json:"queued"`
 	Running   int `json:"running"`
+	Blocked   int `json:"blocked"`
 	Succeeded int `json:"succeeded"`
 	Failed    int `json:"failed"`
 	Cancelled int `json:"cancelled"`
@@ -275,10 +288,22 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 			}
 		}
 	}
-	if err := s.Store.SaveRun(ctx, run); err != nil {
-		return Run{}, fmt.Errorf("record run: %w", err)
+	prepared, prepareErr := s.prepare(ctx, repo, run)
+	if prepareErr == nil {
+		// Check every engine before recording the run, so an outage never
+		// leaves a failed build or half-run pipeline behind.
+		if err := s.checkStageEngines(ctx, prepared); err != nil {
+			return Run{}, errors.Join(err, prepared.remove())
+		}
 	}
-	err = s.execute(ctx, repo, &run)
+	if err := s.Store.SaveRun(ctx, run); err != nil {
+		return Run{}, errors.Join(fmt.Errorf("record run: %w", err), prepared.remove())
+	}
+	err = prepareErr
+	if err == nil {
+		err = s.execute(ctx, repo, prepared, &run)
+	}
+	err = errors.Join(err, prepared.remove())
 	run.FinishedAt = s.now()
 	if err != nil {
 		run.Status = "failed"
@@ -295,27 +320,70 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	return run, err
 }
 
-func (s *Service) execute(ctx context.Context, repo Repository, run *Run) (returnErr error) {
+type preparedRun struct {
+	root     string
+	checkout string
+	spec     *pipeline.Pipeline
+	order    []string
+}
+
+func (p preparedRun) remove() error {
+	if p.root == "" {
+		return nil
+	}
+	if err := os.RemoveAll(p.root); err != nil {
+		return fmt.Errorf("remove run workspace: %w", err)
+	}
+	return nil
+}
+
+// prepare checks out the commit and loads its pipeline. The returned value must
+// be removed even when prepare fails.
+func (s *Service) prepare(ctx context.Context, repo Repository, run Run) (preparedRun, error) {
+	var prepared preparedRun
 	if strings.TrimSpace(s.Workspace) == "" {
-		return fmt.Errorf("build workspace is not configured")
+		return prepared, fmt.Errorf("build workspace is not configured")
 	}
 	root, err := os.MkdirTemp(s.Workspace, "run-"+safeName(run.ID)+"-")
 	if err != nil {
-		return fmt.Errorf("create run workspace: %w", err)
+		return prepared, fmt.Errorf("create run workspace: %w", err)
 	}
-	defer func() {
-		if err := os.RemoveAll(root); err != nil {
-			returnErr = errors.Join(returnErr, fmt.Errorf("remove run workspace: %w", err))
+	prepared.root = root
+	prepared.checkout = filepath.Join(root, "checkout")
+	if err := s.Git.Checkout(ctx, repo.URL, run.Commit, prepared.checkout); err != nil {
+		return prepared, fmt.Errorf("checkout source: %w", err)
+	}
+	prepared.spec, prepared.order, err = LoadPipeline(prepared.checkout)
+	return prepared, err
+}
+
+func (s *Service) dockerForPlatform(platform string) Docker {
+	if selector, ok := s.Docker.(PlatformDocker); ok {
+		return selector.ForPlatform(platform)
+	}
+	return s.Docker
+}
+
+func (s *Service) checkStageEngines(ctx context.Context, prepared preparedRun) error {
+	checked := make(map[string]bool)
+	for _, name := range prepared.order {
+		platform := prepared.spec.Stages[name].Platform
+		if checked[platform] {
+			continue
 		}
-	}()
-	checkout := filepath.Join(root, "checkout")
-	if err := s.Git.Checkout(ctx, repo.URL, run.Commit, checkout); err != nil {
-		return fmt.Errorf("checkout source: %w", err)
+		checked[platform] = true
+		if err := s.dockerForPlatform(platform).CheckBuildReadiness(ctx); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("%w: Docker engine for platform %q: %w", ErrInfrastructureUnavailable, platform, err)
+		}
 	}
-	spec, order, err := LoadPipeline(checkout)
-	if err != nil {
-		return err
-	}
+	return nil
+}
+
+func (s *Service) execute(ctx context.Context, repo Repository, prepared preparedRun, run *Run) error {
+	root, checkout, spec, order := prepared.root, prepared.checkout, prepared.spec, prepared.order
 	outputs := make(map[string]string, len(spec.Stages))
 	for position, name := range order {
 		stage := spec.Stages[name]
@@ -416,10 +484,7 @@ func (s *Service) stashArtifacts(ctx context.Context, root, runID string, artifa
 func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name string, stage pipeline.Stage, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
 	stageRoot := filepath.Join(root, "stage-"+safeName(name))
 	var source, image, containerID string
-	stageDocker := s.Docker
-	if selector, ok := s.Docker.(PlatformDocker); ok {
-		stageDocker = selector.ForPlatform(stage.Platform)
-	}
+	stageDocker := s.dockerForPlatform(stage.Platform)
 	workspaceTransfer, transfersWorkspace := stageDocker.(DockerWorkspaceTransfer)
 	defer func() {
 		if containerID == "" {

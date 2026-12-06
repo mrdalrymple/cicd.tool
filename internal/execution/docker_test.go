@@ -89,6 +89,14 @@ func TestDockerReadinessAttemptsStartupOnceAndWaitsForDaemon(t *testing.T) {
 	if startCalls != 1 {
 		t.Fatalf("start calls after retry = %d; want only one attempt", startCalls)
 	}
+
+	docker.now = func() time.Time { return time.Now().Add(dockerStartRetryAfter) }
+	if err := linuxDocker.CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatalf("readiness after the retry interval = %v; want a new start attempt", err)
+	}
+	if startCalls != 2 {
+		t.Fatalf("start calls after the retry interval = %d; want 2", startCalls)
+	}
 }
 
 func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testing.T) {

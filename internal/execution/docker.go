@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"cicd/internal/build"
 )
@@ -25,6 +26,7 @@ type DockerCLI struct {
 	resolved   map[string]dockerEngineContext
 	startsMu   sync.Mutex
 	starts     map[string]*dockerStartAttempt
+	now        func() time.Time
 }
 
 var _ build.Docker = (*DockerCLI)(nil)

@@ -25,6 +25,9 @@ type Queue interface {
 	HasActiveBuild(context.Context, string, string) (bool, error)
 	BuildQueueStats(context.Context) (build.QueueStats, error)
 	CancelBuilds(context.Context) (int, error)
+	BlockedBuilds(context.Context) ([]build.BlockedBuild, error)
+	RetryBlockedBuild(context.Context, string, string) (bool, error)
+	DismissBlockedBuild(context.Context, string, string) (bool, error)
 }
 
 type Handler struct {
@@ -74,6 +77,12 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		h.runDetail(writer, request)
 	case request.URL.Path == "/api/builds" && request.Method == http.MethodPost:
 		h.build(writer, request)
+	case request.URL.Path == "/api/builds/blocked" && request.Method == http.MethodGet:
+		h.blockedBuilds(writer, request)
+	case request.URL.Path == "/api/builds/blocked/retry" && request.Method == http.MethodPost && h.Queue != nil:
+		h.resolveBlocked(writer, request, h.Queue.RetryBlockedBuild)
+	case request.URL.Path == "/api/builds/blocked/dismiss" && request.Method == http.MethodPost && h.Queue != nil:
+		h.resolveBlocked(writer, request, h.Queue.DismissBlockedBuild)
 	default:
 		http.NotFound(writer, request)
 	}
