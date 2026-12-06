@@ -422,3 +422,50 @@ func TestInfoHandlerSupportsSeparateAPIAndProxyComponents(t *testing.T) {
 		t.Fatalf("API-only diagnostics status = %d, want 200", response.Code)
 	}
 }
+
+func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
+	handler := Handler{Store: testStore{}}
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil))
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("openapi response = %d %q", response.Code, response.Header().Get("Content-Type"))
+	}
+	var spec struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &spec); err != nil {
+		t.Fatalf("openapi is not valid JSON: %v", err)
+	}
+	for path, method := range map[string]string{
+		"/api/repositories":                                        "get",
+		"/api/repositories/{repositoryId}":                         "get",
+		"/api/repositories/{repositoryId}/commits":                 "get",
+		"/api/repositories/{repositoryId}/commits/{commit}/builds": "get",
+		"/api/runs":             "get",
+		"/api/runs/{runId}":     "get",
+		"/api/builds":           "post",
+		"/api/status":           "get",
+		"/api/scheduler/cancel": "post",
+	} {
+		if _, ok := spec.Paths[path][method]; !ok {
+			t.Errorf("openapi is missing %s %s", method, path)
+		}
+	}
+
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/docs", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "/api/openapi.json") {
+		t.Fatalf("docs response = %d", response.Code)
+	}
+	if !strings.Contains(response.Body.String(), `href="/api/docs" aria-current="page"`) {
+		t.Fatal("docs page should mark the API tab current")
+	}
+
+	protected := Handler{Store: testStore{}, AuthToken: "secret"}
+	response = httptest.NewRecorder()
+	protected.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/openapi.json", nil))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated openapi status = %d", response.Code)
+	}
+}

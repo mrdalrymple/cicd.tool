@@ -1,0 +1,155 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "CI/CD tool UI API",
+    "version": "0.1.0",
+    "description": "HTTP APIs served by the UI component and consumed by the web UI. When an API bearer token is configured, every request needs an Authorization: Bearer header. Operations marked x-used-by-ui are called by the shipped pages."
+  },
+  "tags": [
+    {"name": "Repositories", "description": "Configured repositories, their branches, and commit history."},
+    {"name": "Builds", "description": "Build runs and build triggering."},
+    {"name": "Scheduler", "description": "Queue status and control."},
+    {"name": "Health", "description": "Liveness."}
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": ["Health"], "summary": "Liveness check", "operationId": "healthz",
+        "responses": {"200": {"description": "Service is up.", "content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string", "example": "ok"}}}}}}}
+      }
+    },
+    "/api/status": {
+      "get": {
+        "tags": ["Scheduler"], "summary": "Service and build queue status", "operationId": "getStatus",
+        "responses": {
+          "200": {"description": "Status; build_queue is present when a queue is configured.", "content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string", "example": "ok"}, "build_queue": {"$ref": "#/components/schemas/QueueStats"}}}}}},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/scheduler/cancel": {
+      "post": {
+        "tags": ["Scheduler"], "summary": "Request cancellation of queued and running builds", "operationId": "cancelBuilds",
+        "responses": {
+          "202": {"description": "Cancellation requested.", "content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string", "example": "cancellation_requested"}, "jobs": {"type": "integer", "description": "Jobs affected."}}}}}},
+          "500": {"$ref": "#/components/responses/Error"},
+          "501": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/repositories": {
+      "get": {
+        "tags": ["Repositories"], "summary": "List configured repositories", "operationId": "listRepositories",
+        "x-used-by-ui": true,
+        "responses": {
+          "200": {"description": "Repositories with their branches.", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Repository"}}}}},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/repositories/{repositoryId}": {
+      "get": {
+        "tags": ["Repositories"], "summary": "Get one repository", "operationId": "getRepository",
+        "x-used-by-ui": true,
+        "parameters": [{"$ref": "#/components/parameters/RepositoryId"}],
+        "responses": {
+          "200": {"description": "The repository.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Repository"}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/repositories/{repositoryId}/commits": {
+      "get": {
+        "tags": ["Repositories"], "summary": "List commits on a branch", "operationId": "listCommits",
+        "x-used-by-ui": true,
+        "parameters": [
+          {"$ref": "#/components/parameters/RepositoryId"},
+          {"name": "branch", "in": "query", "required": true, "description": "Branch name; must be one of the repository's branches.", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "Commits on the branch.", "content": {"application/json": {"schema": {"type": "object", "properties": {"commits": {"type": "array", "items": {"$ref": "#/components/schemas/Commit"}}}}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "501": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/repositories/{repositoryId}/commits/{commit}/builds": {
+      "get": {
+        "tags": ["Builds"], "summary": "List builds for a commit", "operationId": "listCommitBuilds",
+        "x-used-by-ui": true,
+        "parameters": [
+          {"$ref": "#/components/parameters/RepositoryId"},
+          {"name": "commit", "in": "path", "required": true, "description": "Full 40- or 64-character hex commit SHA.", "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "Runs with stages, and whether a build for this commit is currently queued or running.", "content": {"application/json": {"schema": {"type": "object", "properties": {"active": {"type": "boolean"}, "builds": {"type": "array", "items": {"$ref": "#/components/schemas/RunDetail"}}}}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/runs": {
+      "get": {
+        "tags": ["Builds"], "summary": "List all runs", "operationId": "listRuns",
+        "responses": {
+          "200": {"description": "Runs.", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Run"}}}}},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/runs/{runId}": {
+      "get": {
+        "tags": ["Builds"], "summary": "Get a run with its stages", "operationId": "getRun",
+        "parameters": [{"name": "runId", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "The run.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunDetail"}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/builds": {
+      "post": {
+        "tags": ["Builds"], "summary": "Enqueue a build for a commit", "operationId": "enqueueBuild",
+        "description": "Returns immediately; the build runs asynchronously. Duplicate requests for a commit that is queued or running are rejected.",
+        "x-used-by-ui": true,
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"type": "object", "required": ["repository_url", "commit"], "properties": {"repository_url": {"type": "string", "example": "https://github.com/example/app.git"}, "commit": {"type": "string", "example": "0123456789abcdef0123456789abcdef01234567"}}}}}
+        },
+        "responses": {
+          "202": {"description": "Build enqueued."},
+          "400": {"$ref": "#/components/responses/Error"},
+          "409": {"description": "A build for this commit is already queued or running.", "content": {"text/plain": {"schema": {"type": "string"}}}},
+          "422": {"description": "The commit's pipeline failed validation.", "content": {"text/plain": {"schema": {"type": "string"}}}},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"description": "The build queue is full.", "content": {"text/plain": {"schema": {"type": "string"}}}}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer", "description": "Required only when an API token is configured."}},
+    "parameters": {
+      "RepositoryId": {"name": "repositoryId", "in": "path", "required": true, "schema": {"type": "string"}}
+    },
+    "responses": {
+      "Error": {"description": "Error; the body is a plain-text message.", "content": {"text/plain": {"schema": {"type": "string"}}}}
+    },
+    "schemas": {
+      "QueueStats": {"type": "object", "properties": {"queued": {"type": "integer"}, "running": {"type": "integer"}, "succeeded": {"type": "integer"}, "failed": {"type": "integer"}, "cancelled": {"type": "integer"}}},
+      "Repository": {"type": "object", "properties": {"ID": {"type": "string"}, "URL": {"type": "string"}, "FullName": {"type": "string"}, "Branches": {"type": "array", "items": {"$ref": "#/components/schemas/Branch"}}, "UpdatedAt": {"type": "string", "format": "date-time"}}},
+      "Branch": {"type": "object", "properties": {"Name": {"type": "string"}, "Head": {"type": "string", "description": "Head commit SHA."}}},
+      "Commit": {"type": "object", "properties": {"sha": {"type": "string"}, "message": {"type": "string"}, "author": {"type": "string"}, "authored_at": {"type": "string", "format": "date-time"}}},
+      "Run": {"type": "object", "properties": {"ID": {"type": "string"}, "Repository": {"type": "string"}, "Commit": {"type": "string"}, "Status": {"type": "string"}, "Trigger": {"type": "string"}, "StartedAt": {"type": "string", "format": "date-time"}, "FinishedAt": {"type": "string", "format": "date-time"}, "Error": {"type": "string"}, "Attempts": {"type": "integer"}, "EffectiveIdentity": {"type": "string"}}},
+      "StageRun": {"type": "object", "properties": {"RunID": {"type": "string"}, "Name": {"type": "string"}, "Status": {"type": "string"}, "StartedAt": {"type": "string", "format": "date-time"}, "FinishedAt": {"type": "string", "format": "date-time"}, "Error": {"type": "string"}, "OutputHash": {"type": "string"}, "Phases": {"type": "array", "items": {"$ref": "#/components/schemas/StagePhaseRun"}}}},
+      "StagePhaseRun": {"type": "object", "properties": {"name": {"type": "string"}, "status": {"type": "string"}, "started_at": {"type": "string", "format": "date-time"}, "finished_at": {"type": "string", "format": "date-time"}, "detail": {"type": "string"}, "error": {"type": "string"}}},
+      "RunDetail": {"type": "object", "properties": {"run": {"$ref": "#/components/schemas/Run"}, "stages": {"type": "array", "items": {"$ref": "#/components/schemas/StageRun"}}}}
+    }
+  },
+  "security": [{"bearer": []}]
+}

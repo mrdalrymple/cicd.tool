@@ -1,0 +1,158 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>CI/CD API</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#222}
+h2{margin-top:2rem}
+.op{border:1px solid #bbb;border-radius:4px;margin:.5rem 0}
+.op summary{cursor:pointer;padding:.5rem;display:flex;gap:.75rem;align-items:center}
+.method{font:600 .8rem monospace;color:#fff;padding:.2rem .5rem;border-radius:3px;min-width:3.5rem;text-align:center}
+.get{background:#2463a6}.post{background:#1b7a3d}.put{background:#a66a00}.delete{background:#a02020}
+.path{font-family:monospace}.summary{color:#555}
+.ui{font-size:.75rem;border:1px solid #2463a6;color:#2463a6;border-radius:3px;padding:0 .3rem}
+.body{padding:0 1rem 1rem;border-top:1px solid #ddd}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.3rem;border-bottom:1px solid #eee;vertical-align:top}
+pre{background:#f5f5f5;padding:.6rem;overflow:auto;margin:.3rem 0}
+textarea,input{font:inherit;box-sizing:border-box}textarea{width:100%;font-family:monospace}
+#error{color:#a00}.tryout{margin-top:1rem}
+</style></head>
+<body><!--nav--><main>
+<h1 id="title">API</h1><p id="description"></p>
+<p><a href="/api/openapi.json">openapi.json</a></p>
+<p id="error" role="status"></p>
+<label for="token">Bearer token (if the API requires one)</label>
+<input id="token" type="password" autocomplete="off">
+<div id="ops"></div>
+<section><h2>Schemas</h2><div id="schemas"></div></section>
+<script>
+let spec;
+const el = (tag, props, ...kids) => {
+  const node = Object.assign(document.createElement(tag), props || {});
+  node.append(...kids);
+  return node;
+};
+const resolve = ref => ref.replace('#/', '').split('/').reduce((o, k) => o[k], spec);
+function describe(schema) {
+  if (!schema) return '';
+  if (schema.$ref) return schema.$ref.split('/').pop();
+  if (schema.type === 'array') return describe(schema.items) + '[]';
+  return schema.format ? schema.type + ' (' + schema.format + ')' : (schema.type || '');
+}
+function example(schema) {
+  if (!schema) return null;
+  if (schema.$ref) return example(resolve(schema.$ref));
+  if (schema.example !== undefined) return schema.example;
+  if (schema.type === 'array') return [example(schema.items)];
+  if (schema.type === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(schema.properties || {})) out[k] = example(v);
+    return out;
+  }
+  return {string: 'string', integer: 0, number: 0, boolean: false}[schema.type] ?? null;
+}
+function jsonSchema(content) {
+  const json = content && content['application/json'];
+  return json && json.schema;
+}
+function paramRows(op) {
+  return (op.parameters || []).map(p => p.$ref ? resolve(p.$ref) : p);
+}
+function operation(path, method, op) {
+  const params = paramRows(op);
+  const body = el('div', {className: 'body'});
+  if (op.description) body.append(el('p', {textContent: op.description}));
+  if (params.length) {
+    const rows = params.map(p => el('tr', {}, el('td', {textContent: p.name}), el('td', {textContent: p.in + (p.required ? ', required' : '')}),
+      el('td', {textContent: describe(p.schema)}), el('td', {textContent: p.description || ''})));
+    body.append(el('h4', {textContent: 'Parameters'}),
+      el('table', {}, el('tr', {}, ...['Name', 'In', 'Type', 'Description'].map(t => el('th', {textContent: t}))), ...rows));
+  }
+  const requestSchema = jsonSchema(op.requestBody && op.requestBody.content);
+  if (requestSchema) {
+    body.append(el('h4', {textContent: 'Request body (application/json)'}),
+      el('pre', {textContent: JSON.stringify(example(requestSchema), null, 2)}));
+  }
+  const responses = Object.entries(op.responses).map(([code, r]) => {
+    const resp = r.$ref ? resolve(r.$ref) : r;
+    const schema = jsonSchema(resp.content);
+    return el('tr', {}, el('td', {textContent: code}), el('td', {textContent: resp.description || ''}),
+      el('td', {}, schema ? el('pre', {textContent: JSON.stringify(example(schema), null, 2)}) : ''));
+  });
+  body.append(el('h4', {textContent: 'Responses'}),
+    el('table', {}, el('tr', {}, ...['Code', 'Description', 'Example'].map(t => el('th', {textContent: t}))), ...responses));
+
+  const inputs = {};
+  const tryout = el('div', {className: 'tryout'}, el('h4', {textContent: 'Try it out'}));
+  for (const p of params) {
+    inputs[p.name] = el('input', {placeholder: p.name, ariaLabel: p.name});
+    tryout.append(el('div', {}, el('label', {}, p.name + ' ', inputs[p.name])));
+  }
+  let bodyInput;
+  if (requestSchema) {
+    bodyInput = el('textarea', {rows: 5, ariaLabel: 'request body', value: JSON.stringify(example(requestSchema), null, 2)});
+    tryout.append(bodyInput);
+  }
+  const result = el('pre', {textContent: ''});
+  const run = el('button', {textContent: 'Execute', type: 'button'});
+  run.addEventListener('click', async () => {
+    let url = path;
+    const query = new URLSearchParams();
+    for (const p of params) {
+      const value = inputs[p.name].value;
+      if (p.in === 'path') url = url.replace('{' + p.name + '}', encodeURIComponent(value));
+      else if (value) query.set(p.name, value);
+    }
+    if ([...query].length) url += '?' + query;
+    const headers = {};
+    const token = document.getElementById('token').value;
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const init = {method: method.toUpperCase(), headers};
+    if (bodyInput) {
+      headers['Content-Type'] = 'application/json';
+      init.body = bodyInput.value;
+    }
+    try {
+      const response = await fetch(url, init);
+      result.textContent = method.toUpperCase() + ' ' + url + '\n' + response.status + ' ' + response.statusText + '\n\n' + await response.text();
+    } catch (cause) {
+      result.textContent = 'Request failed: ' + cause.message;
+    }
+  });
+  tryout.append(el('div', {}, run), result);
+  body.append(tryout);
+
+  const summary = el('summary', {}, el('span', {className: 'method ' + method, textContent: method.toUpperCase()}),
+    el('span', {className: 'path', textContent: path}), el('span', {className: 'summary', textContent: op.summary || ''}));
+  if (op['x-used-by-ui']) summary.append(el('span', {className: 'ui', textContent: 'used by UI', title: 'Called by the shipped web pages'}));
+  return el('details', {className: 'op'}, summary, body);
+}
+async function load() {
+  const error = document.getElementById('error');
+  try {
+    const response = await fetch('/api/openapi.json');
+    if (!response.ok) throw new Error('Request failed (' + response.status + ')');
+    spec = await response.json();
+  } catch (cause) {
+    error.textContent = 'Could not load API description: ' + cause.message;
+    return;
+  }
+  document.getElementById('title').textContent = spec.info.title + ' ' + spec.info.version;
+  document.getElementById('description').textContent = spec.info.description || '';
+  const ops = document.getElementById('ops');
+  for (const tag of spec.tags || []) {
+    const section = el('section', {}, el('h2', {textContent: tag.name}), el('p', {textContent: tag.description || ''}));
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      for (const [method, op] of Object.entries(methods)) {
+        if ((op.tags || [])[0] === tag.name) section.append(operation(path, method, op));
+      }
+    }
+    ops.append(section);
+  }
+  const schemas = document.getElementById('schemas');
+  for (const [name, schema] of Object.entries(spec.components.schemas)) {
+    schemas.append(el('details', {className: 'op'}, el('summary', {textContent: name}),
+      el('pre', {textContent: JSON.stringify(example(schema), null, 2)})));
+  }
+}
+load();
+</script></main></body></html>

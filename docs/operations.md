@@ -62,3 +62,7 @@ Cleanup is an administrator CLI operation; the UI has no delete action or role-b
 
 Operational information is available out of the box through `serve info`: it summarizes queue state, queue wait time, build start patterns, worker readiness and Docker diagnostics, and the ten most recent control-repo update events. Worker health is shared through the workspace database, so separately running worker and Info components report the same status. Instance Info shows the last heartbeat and marks workers stale if they have not checked in for 45 seconds; it reports when no worker has checked in during the last 24 hours. Polling logs each control-repo refresh and prints the local SHA and any updated SHA; when the SHA changes, the event log records both commits. We favor useful built-in views with clean reporting boundaries; future integrations (for example, exporting operational data to Splunk) can build on these without delaying current features or requiring users to assemble a monitoring stack.
 
+
+## API reference
+
+The UI component serves an OpenAPI 3 description of the HTTP APIs the web UI uses at `/api/openapi.json`, and a Swagger-style browser at `/api/docs` (the **API** tab). The page lists each endpoint, marks the ones the shipped pages call, shows parameters, request bodies, and responses, and can send requests with an optional bearer token. It is self-contained and loads no external assets. The description is maintained by hand in `internal/web/assets/openapi.json`; update it when changing routes in `internal/web`.

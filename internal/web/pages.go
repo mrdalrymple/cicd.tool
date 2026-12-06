@@ -16,8 +16,24 @@ var indexPage string
 //go:embed assets/repository.html
 var repositoryPage string
 
+//go:embed assets/api-docs.html
+var apiDocsPage string
+
+//go:embed assets/openapi.json
+var openAPISpec []byte
+
 func (h Handler) serveIndex(writer http.ResponseWriter) {
-	h.servePage(writer, indexPage)
+	h.servePage(writer, indexPage, "builds")
+}
+
+func (h Handler) serveAPIDocs(writer http.ResponseWriter) {
+	h.servePage(writer, apiDocsPage, "api")
+}
+
+func (h Handler) serveOpenAPI(writer http.ResponseWriter) {
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(openAPISpec)
 }
 
 func (h Handler) serveRepository(writer http.ResponseWriter, request *http.Request) {
@@ -26,33 +42,35 @@ func (h Handler) serveRepository(writer http.ResponseWriter, request *http.Reque
 		http.NotFound(writer, request)
 		return
 	}
-	h.servePage(writer, repositoryPage)
+	h.servePage(writer, repositoryPage, "builds")
 }
 
-func (h Handler) servePage(writer http.ResponseWriter, page string) {
+func (h Handler) servePage(writer http.ResponseWriter, page, active string) {
 	head, tail, _ := strings.Cut(page, navigationMarker)
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(head))
-	if h.ShowInfo {
-		writeNavigation(writer, "builds")
-	}
+	writeNavigation(writer, active, h.ShowInfo)
 	_, _ = writer.Write([]byte(tail))
 }
 
-func writeNavigation(writer http.ResponseWriter, active string) {
+func navigationLink(writer http.ResponseWriter, href, label string, current bool) {
+	_, _ = writer.Write([]byte(`<a href="` + href + `"`))
+	if current {
+		_, _ = writer.Write([]byte(` aria-current="page"`))
+	}
+	_, _ = writer.Write([]byte(">" + label + "</a>\n"))
+}
+
+func writeNavigation(writer http.ResponseWriter, active string, showInfo bool) {
 	_, _ = writer.Write([]byte(`<nav class="serve-tabs" aria-label="Primary navigation">
-<a href="/"`))
-	if active == "builds" {
-		_, _ = writer.Write([]byte(` aria-current="page"`))
+`))
+	navigationLink(writer, "/", "Builds", active == "builds")
+	navigationLink(writer, "/api/docs", "API", active == "api")
+	if showInfo {
+		navigationLink(writer, "/info/", "Instance info", active == "info")
 	}
-	_, _ = writer.Write([]byte(`>Builds</a>
-<a href="/info/"`))
-	if active == "info" {
-		_, _ = writer.Write([]byte(` aria-current="page"`))
-	}
-	_, _ = writer.Write([]byte(`>Instance info</a>
-<style>
+	_, _ = writer.Write([]byte(`<style>
 .serve-tabs{display:flex;gap:1rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}
 .serve-tabs a{padding:.5rem .25rem;color:inherit;text-decoration:none}
 .serve-tabs a[aria-current=page]{border-bottom:3px solid #2463a6;font-weight:600}

@@ -118,7 +118,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 </style></head>
 <body>`))
 	if showNavigation {
-		writeNavigation(writer, "info")
+		writeNavigation(writer, "info", true)
 	}
 	_, _ = fmt.Fprintf(writer, `<main><h1>CI/CD instance information</h1>
 <p>Operational activity for this application instance. Build start times are shown in UTC.</p>

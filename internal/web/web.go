@@ -49,6 +49,10 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	switch {
 	case request.URL.Path == "/healthz" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
+	case request.URL.Path == "/api/docs" && request.Method == http.MethodGet:
+		h.serveAPIDocs(writer)
+	case request.URL.Path == "/api/openapi.json" && request.Method == http.MethodGet:
+		h.serveOpenAPI(writer)
 	case request.URL.Path == "/api/status" && request.Method == http.MethodGet:
 		h.status(writer, request)
 	case request.URL.Path == "/api/scheduler/cancel" && request.Method == http.MethodPost:
