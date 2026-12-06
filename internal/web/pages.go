@@ -7,7 +7,9 @@ import (
 )
 
 // Page templates contain a navigation placeholder that is replaced by the
-// shared tab bar when the Info interface is enabled.
+// shared tab bar. writeNavigation also owns the shared page layout (content
+// width, margins, scrollbar space), so every top-level page lines up when
+// switching tabs. Pages must not set their own body width or margins.
 const navigationMarker = "<!--nav-->"
 
 //go:embed assets/index.html
@@ -71,6 +73,7 @@ func writeNavigation(writer http.ResponseWriter, active string, showInfo bool) {
 		navigationLink(writer, "/info/", "Instance info", active == "info")
 	}
 	_, _ = writer.Write([]byte(`<style>
+html{overflow-y:scroll}body{max-width:1250px;margin:2rem auto;padding:0 1rem}
 .serve-tabs{display:flex;gap:1rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}
 .serve-tabs a{padding:.5rem .25rem;color:inherit;text-decoration:none}
 .serve-tabs a[aria-current=page]{border-bottom:3px solid #2463a6;font-weight:600}

@@ -469,3 +469,26 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 		t.Fatalf("unauthenticated openapi status = %d", response.Code)
 	}
 }
+
+func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
+	for name, page := range map[string]string{
+		"builds": indexPage, "repository": repositoryPage, "api": apiDocsPage,
+	} {
+		if strings.Contains(page, "max-width:1") || strings.Contains(page, "margin:2rem auto") {
+			t.Errorf("%s page sets its own body width; use the shared layout in writeNavigation", name)
+		}
+	}
+	for _, path := range []string{"/", "/api/docs"} {
+		response := httptest.NewRecorder()
+		Handler{Store: testStore{}}.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if !strings.Contains(response.Body.String(), "body{max-width:1250px") {
+			t.Errorf("%s does not include the shared layout", path)
+		}
+	}
+	response := httptest.NewRecorder()
+	serveInfoIndex(response, "/api/diagnostics", true)
+	body := response.Body.String()
+	if strings.Count(body, "max-width:1250px") != 1 {
+		t.Error("info page should get its width only from the shared layout")
+	}
+}

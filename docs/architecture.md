@@ -29,6 +29,10 @@ Keep the regular UI focused on the user-facing build and repository experience, 
 
 Keep destructive build-history cleanup in the administrator CLI rather than the UI while authorization remains a shared bearer token without roles. Individual deletion and bulk cleanup remove only completed run records, their stage records, and artifact directories scoped to each run ID; bulk cleanup requires confirmation unless explicitly bypassed for automation. Active runs are preserved.
 
+## Web page layout
+
+All top-level web pages (Builds, API, Instance info) and the repository page share one layout defined in `writeNavigation` in `internal/web/pages.go`: content width, margins, and reserved scrollbar space, emitted together with the tab bar. Individual pages style only their own content and must not set `body` width or margins; otherwise the content visibly jumps when switching tabs. `TestPagesShareLayoutSoTabSwitchesDoNotJump` guards this.
+
 ## Built-in operations information and future observers
 
 Provide a useful out-of-the-box operations view for administrators, separate in purpose from host CPU/memory monitoring. The first view reports application-instance state from persisted operational data: queue depth and status, queue wait time, and build start patterns. Persisted run start times provide day/hour trends across builds; queue enqueue and first-start timestamps provide queue-time samples. Presentation uses UTC and currently covers the most recent 30 days.
