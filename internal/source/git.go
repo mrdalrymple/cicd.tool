@@ -86,6 +86,39 @@ func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Reposito
 	return repository, nil
 }
 
+// ResolveRef refreshes the repository mirror and resolves a branch, tag, HEAD,
+// or abbreviated commit SHA to a full commit SHA.
+func (g *Git) ResolveRef(ctx context.Context, repositoryURL, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\r\n") {
+		return "", fmt.Errorf("invalid ref %q", ref)
+	}
+	if _, err := g.Refresh(ctx, repositoryURL); err != nil {
+		return "", err
+	}
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return "", err
+	}
+	unlock := lockMirror(mirror)
+	defer unlock()
+
+	// Prefer branches, then tags, so a name is never mistaken for an abbreviated SHA.
+	candidates := []string{"refs/heads/" + ref, "refs/tags/" + ref, ref}
+	var lastOutput []byte
+	for _, candidate := range candidates {
+		output, err := g.command(ctx, "--git-dir", mirror, "rev-parse", "--verify", "--quiet", candidate+"^{commit}")
+		if err == nil {
+			return strings.TrimSpace(string(output)), nil
+		}
+		lastOutput = output
+	}
+	if detail := strings.TrimSpace(string(lastOutput)); detail != "" {
+		return "", fmt.Errorf("resolve ref %q: %s", ref, detail)
+	}
+	return "", fmt.Errorf("ref %q does not match a branch, tag, or commit in %s", ref, repositoryURL)
+}
+
 func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) error {
 	mirror, err := g.mirrorPath(repositoryURL)
 	if err != nil {

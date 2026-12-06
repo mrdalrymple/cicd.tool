@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -781,5 +782,76 @@ func testEnv(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, ok := values[key]
 		return value, ok
+	}
+}
+
+func TestRunCommandResolvesBranchToFullCommit(t *testing.T) {
+	remote := initializeTargetRepo(t, t.TempDir())
+	want, err := exec.Command("git", "--git-dir", remote, "rev-parse", "--verify", "refs/heads/master").CombinedOutput()
+	branch := "master"
+	if err != nil {
+		branch = "main"
+		want, err = exec.Command("git", "--git-dir", remote, "rev-parse", "--verify", "refs/heads/main").CombinedOutput()
+		if err != nil {
+			t.Fatalf("find pushed branch: %v: %s", err, want)
+		}
+	}
+	commit := strings.TrimSpace(string(want))
+
+	var output bytes.Buffer
+	_ = Run([]string{"run", remote, branch}, strings.NewReader(""), &output,
+		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir()}))
+	if !strings.Contains(output.String(), "Resolved "+branch+" to "+commit) {
+		t.Fatalf("output = %q, want the branch resolved to %s", output.String(), commit)
+	}
+}
+
+func TestRunCommandReportsUnknownRef(t *testing.T) {
+	remote := initializeTargetRepo(t, t.TempDir())
+	err := Run([]string{"run", remote, "no-such-branch"}, strings.NewReader(""), &bytes.Buffer{},
+		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir()}))
+	if err == nil || !strings.Contains(err.Error(), "no-such-branch") {
+		t.Fatalf("Run error = %v, want an unknown-ref error", err)
+	}
+}
+
+func TestDefaultWorkspaceUsesPerUserDataDirectory(t *testing.T) {
+	env := testEnv(map[string]string{
+		"LOCALAPPDATA":  filepath.Join("local", "app"),
+		"XDG_DATA_HOME": filepath.Join("xdg", "data"),
+		"HOME":          "home",
+	})
+	got, err := resolveWorkspace("", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want string
+	switch runtime.GOOS {
+	case "windows":
+		want = filepath.Join("local", "app", "cicd")
+	case "darwin":
+		want = filepath.Join("home", "Library", "Application Support", "cicd")
+	default:
+		want = filepath.Join("xdg", "data", "cicd")
+	}
+	if got != want {
+		t.Fatalf("default workspace = %q, want %q", got, want)
+	}
+	if got, _ := resolveWorkspace("", testEnv(map[string]string{"CICD_WORKSPACE": "chosen"})); got != "chosen" {
+		t.Fatalf("CICD_WORKSPACE should beat the default, got %q", got)
+	}
+}
+
+func TestIsFullCommitSHA(t *testing.T) {
+	for value, want := range map[string]bool{
+		strings.Repeat("a", 40): true,
+		strings.Repeat("F", 64): true,
+		strings.Repeat("a", 39): false,
+		"main":                  false,
+		strings.Repeat("g", 40): false,
+	} {
+		if got := isFullCommitSHA(value); got != want {
+			t.Errorf("isFullCommitSHA(%q) = %v, want %v", value, got, want)
+		}
 	}
 }

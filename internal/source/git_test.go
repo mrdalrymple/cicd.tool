@@ -164,3 +164,46 @@ func runGit(t *testing.T, directory string, args ...string) string {
 	}
 	return string(output)
 }
+
+func TestResolveRefAcceptsBranchTagHeadAndAbbreviatedSHA(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	working := filepath.Join(root, "working")
+	runGit(t, "", "init", "--bare", "-b", "main", remote)
+	runGit(t, "", "init", "-b", "main", working)
+	runGit(t, working, "config", "user.email", "test@example.com")
+	runGit(t, working, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(working, "f"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, working, "add", "f")
+	runGit(t, working, "commit", "-m", "first")
+	first := strings.TrimSpace(runGit(t, working, "rev-parse", "HEAD"))
+	runGit(t, working, "tag", "v1")
+	if err := os.WriteFile(filepath.Join(working, "f"), []byte("2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, working, "commit", "-am", "second")
+	second := strings.TrimSpace(runGit(t, working, "rev-parse", "HEAD"))
+	runGit(t, working, "remote", "add", "origin", remote)
+	runGit(t, working, "push", "origin", "main", "--tags")
+
+	git := &Git{Root: filepath.Join(root, "cache")}
+	for ref, want := range map[string]string{
+		"main":     second,
+		"HEAD":     second,
+		"v1":       first,
+		first[:10]: first,
+		second:     second,
+	} {
+		got, err := git.ResolveRef(context.Background(), remote, ref)
+		if err != nil || got != want {
+			t.Errorf("ResolveRef(%q) = %q, %v; want %q", ref, got, err, want)
+		}
+	}
+	for _, ref := range []string{"missing", "", "--upload-pack=x", "two words"} {
+		if got, err := git.ResolveRef(context.Background(), remote, ref); err == nil {
+			t.Errorf("ResolveRef(%q) = %q, want an error", ref, got)
+		}
+	}
+}

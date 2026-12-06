@@ -6,26 +6,28 @@ A small, Git-focused CI/CD tool. Describe build stages in your repository, and t
 
 - Git
 - Docker with a reachable daemon (the tool tries once to start Docker Desktop if it is stopped)
-- Go, to build from source
+- Go, only if you build from source
 
 ## Quickstart
 
-Build the executable (Windows shown; on Linux or macOS run `go build -o cicd ./cmd/cicd`):
+Download the executable for your platform from the project's GitHub releases, or build it from source (Windows shown; on Linux or macOS run `go build -o cicd ./cmd/cicd`):
 
 ```text
 .\build.ps1
 ```
 
-Pick a workspace folder for local data, then register a repository and build a commit:
+Run it from the build output as `.\.dev\bin\cicd.exe` (called `cicd` below), then set up, register a repository, and build a branch:
 
 ```text
-.\.dev\bin\cicd.exe C:\cicd-data
-.\.dev\bin\cicd.exe repo add C:\cicd-data https://github.com/owner/repository
-.\.dev\bin\cicd.exe run C:\cicd-data https://github.com/owner/repository <full-commit-sha>
-.\.dev\bin\cicd.exe runs C:\cicd-data
+cicd
+cicd repo add https://github.com/owner/repository
+cicd run https://github.com/owner/repository main
+cicd runs
 ```
 
-The first command asks you to choose a control repo, either an existing checkout or a remote to clone. Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener.
+The first command asks you to choose a control repo, either an existing checkout or a remote to clone. Local data lives in a per-user workspace (`%LOCALAPPDATA%\cicd` on Windows, `~/.local/share/cicd` on Linux, `~/Library/Application Support/cicd` on macOS). To use another location, pass it as the first argument of any command (for example `cicd C:\cicd-data`) or set `CICD_WORKSPACE`. `run` accepts a branch, tag, `HEAD`, or commit SHA.
+
+Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener.
 
 ## Pipelines
 

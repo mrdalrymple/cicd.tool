@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -268,7 +269,7 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 	case 3:
 		workspaceArg, repositoryURL, commit = args[0], args[1], args[2]
 	default:
-		return fmt.Errorf("usage: cicd run [workspace] <github-url> <commit>")
+		return fmt.Errorf("usage: cicd run [workspace] <repository-url> <ref>")
 	}
 	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
 	if err != nil {
@@ -283,14 +284,23 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 		return err
 	}
 	defer store.Close()
+	git := &source.Git{Root: filepath.Join(workspace, "repositories")}
 	service := build.Service{
 		Workspace: workspace,
 		Store:     store,
-		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
+		Git:       git,
 		Docker: &execution.DockerCLI{Contexts: cfg.Docker.Contexts, OnStart: func() {
 			fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.")
 		}},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+	}
+	if !isFullCommitSHA(commit) {
+		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Resolved %s to %s\n", commit, resolved)
+		commit = resolved
 	}
 	run, err := service.Trigger(context.Background(), repositoryURL, commit, "manual")
 	if run.ID != "" {
@@ -524,7 +534,45 @@ func resolveWorkspace(explicit string, lookup config.LookupEnv) (string, error) 
 	if workspace := strings.TrimSpace(env(lookup, "CICD_WORKSPACE")); workspace != "" {
 		return workspace, nil
 	}
+	if workspace := defaultWorkspace(lookup); workspace != "" {
+		return workspace, nil
+	}
 	return "", fmt.Errorf("workspace is required; provide it or set CICD_WORKSPACE")
+}
+
+// defaultWorkspace returns the per-user data directory used when no workspace
+// is given, or "" when the user's home cannot be determined from the environment.
+func defaultWorkspace(lookup config.LookupEnv) string {
+	switch runtime.GOOS {
+	case "windows":
+		if dir := strings.TrimSpace(env(lookup, "LOCALAPPDATA")); dir != "" {
+			return filepath.Join(dir, "cicd")
+		}
+	case "darwin":
+		if home := strings.TrimSpace(env(lookup, "HOME")); home != "" {
+			return filepath.Join(home, "Library", "Application Support", "cicd")
+		}
+	default:
+		if dir := strings.TrimSpace(env(lookup, "XDG_DATA_HOME")); dir != "" {
+			return filepath.Join(dir, "cicd")
+		}
+		if home := strings.TrimSpace(env(lookup, "HOME")); home != "" {
+			return filepath.Join(home, ".local", "share", "cicd")
+		}
+	}
+	return ""
+}
+
+func isFullCommitSHA(value string) bool {
+	if len(value) != 40 && len(value) != 64 {
+		return false
+	}
+	for _, r := range value {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
+			return false
+		}
+	}
+	return true
 }
 
 func isRunID(value string) bool {
@@ -657,7 +705,7 @@ func printUsage(out io.Writer) {
   cicd [--control-repo PATH] [workspace]
   cicd validate <pipeline.yaml>
   cicd repo <add|refresh|list> [workspace] [github-url]
-  cicd run [workspace] <github-url> <commit>
+  cicd run [workspace] <repository-url> <ref>
   cicd runs [workspace] [run-id]
   cicd serve [components...] [flags]
 
@@ -665,7 +713,7 @@ Commands:
   [workspace]  Use this workspace or CICD_WORKSPACE; run first-time setup when needed
   validate     Validate pipeline stage dependencies and print one possible order
   repo         Add Git repositories and refresh branches and head commits using Git
-  run          Trigger a local Docker build for a registered repository and commit
+  run          Build a branch, tag, HEAD, or commit of a repository in local Docker
   runs         List, delete, or clear completed run history and stored artifacts
   serve        Start all services or the selected components; use 'cicd serve --help' for details`)
 }
