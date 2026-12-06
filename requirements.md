@@ -118,31 +118,9 @@ Treat this as a proposal to validate during implementation, not a settled extern
 - Credentials must not be written to config, logs, artifacts, or persisted build details.
 - Test external-system boundaries through interfaces and fakes in unit tests; use targeted integration tests for behavior that genuinely requires a provider, database, Kubernetes, or artifact backend.
 
-## Phase 2 implementation status
+## Implementation status
 
-The current Phase 2 implementation provides a provider-neutral Git adapter for repository discovery and branch/head refresh, manual, signed GitHub push-webhook, and polling trigger entry points, local Docker image/stage execution, SQLite run/stage records, and workspace-local filesystem storage for stage outputs and selected artifacts. The local webhook route is `/github/webhook`; `CICD_WEBHOOK_SECRET` supplies the runtime GitHub HMAC secret. Polling checks every registered branch head at a configurable interval (five minutes by default). These command names and the route describe the current implementation, not a finalized external API.
-
-The explicit `cicd run` command executes manual builds inline. Polling, target-repository webhooks, and UI/API requests enqueue work in the workspace SQLite database; `cicd serve worker` claims and executes those jobs separately. Queue capacity applies backpressure to producers. Worker leases recover jobs after a process interruption; failed pipeline executions are recorded and are not automatically retried. Control-repository push webhooks synchronize the control checkout rather than enqueueing a build. The initial Docker executor runs shell steps using `sh` and is intended for Linux container images; Windows container execution, Kubernetes, and hosted deployment are outside this slice. Persisted provenance currently omits canonical effective-input manifests and final artifact digests/metadata. Package dependency resolution, configurable artifact destinations, and stable pipeline syntax remain unimplemented or provisional.
-
-## Phase 2.1 implemented boundary refinement
-
-Repository add and refresh operate through a provider-neutral Git adapter. It maintains bare mirrors under `<workspace>/repositories`, fetches and prunes remote refs, reads branch heads from Git, and updates the SQLite cache. Manual builds and worker-executed queued builds refresh registered repositories and ensure the requested full commit is available in the mirror before checkout. The GitHub webhook adapter authenticates and validates push deliveries, then atomically deduplicates and queues target pushes; a control-repo push instead fast-forwards the local control checkout. Polling uses bounded parallel Git fetches, durable per-branch snapshots, and the same database queue; newly registered repositories are baselined without building their existing heads. Hosting APIs are not used for repository discovery or branch/head state. Git URLs containing embedded credentials are rejected; private access uses Git's configured credential mechanisms.
-
-Deleted-ref webhook behavior remains open. The current GitHub adapter rejects deleted push events, and normal Git refresh prunes stale refs; neither behavior establishes the unresolved product policy for deleted-ref deliveries.
-
-## Phase 3 implementation boundary
-
-The local implementation now includes a loopback web UI/API for repository and run inspection and commit build requests, a bounded SQLite build queue, a lease-based build worker, stage platform fields, worker-platform capability matching, control-repo synchronization and pushed tool-authored changes, and `CICD_WORKSPACE` fallback for workspace selection. UI/API build requests reject a commit that already has a queued or running job, and the Builds page reports that active state instead of offering another build action. `cicd serve` starts all available components by default; if the webhook secret is missing, it warns and continues without the listener. Naming one or more of `ui`, `info`, `webhook`, `poll`, and `worker` starts exactly that selection, and explicitly selecting `webhook` requires the secret. All HTTP components share `--addr`; the UI is at `/`, Info is under `/info`, and the webhook remains at `/github/webhook`. Polling defaults to five minutes, and worker concurrency defaults to the workspace configuration or two. Producers and workers in the same process share the workspace database.
-
-Kubernetes and Windows physical-worker execution remain capability-aware advanced integrations rather than silently claimed backends. Platform declarations are validated as `OS/architecture` values, and registered workers must explicitly advertise support. The web UI/API is local and loopback-bound by default; hosted authentication and authorization remain out of scope.
-
-## Phase 4 implementation boundary
-
-The hosted-operation boundary now includes workspace configuration fields for an external base URL, bearer authentication, database selection, artifact backend selection, secret references, build concurrency, queue size, and artifact retention. Secrets are resolved from runtime references rather than persisted plaintext values. The web UI/API supports bearer authentication when configured, a health endpoint, database queue status, worker heartbeat/readiness diagnostics, and cancellation requests.
-
-SQLite remains the local database; PostgreSQL and remote artifact/object stores remain optional external backends behind configuration and interfaces rather than silently assumed implementations. Retention pruning removes expired run, stage, and delivery records through the cache store. Queue state exposes running, queued, succeeded, failed, and cancelled job counts. Run records retain attempt counts and effective-identity fields for retry and provenance workflows.
-
-Hosted TLS, tenant policy, external database migrations, remote secret-store implementations, remote artifact backends, and provider adapters beyond GitHub remain integrations behind explicit configuration and interfaces.
+Phase-by-phase implementation notes are kept in [docs/implementation-status.md](docs/implementation-status.md).
 
 ## Recommendations (not yet confirmed)
 
