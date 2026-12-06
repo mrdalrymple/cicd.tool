@@ -37,6 +37,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runBuild(args[1:], out, lookup)
 	case "runs":
 		return runRuns(args[1:], in, out, lookup)
+	case "docker":
+		return runDocker(args[1:], in, out, lookup)
 	case "serve":
 		return runServe(args[1:], in, out, lookup)
 	case "webhook", "ui", "info", "poll", "worker":
@@ -288,7 +290,7 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 		Workspace: workspace,
 		Store:     store,
 		Git:       git,
-		Docker: &execution.DockerCLI{Contexts: cfg.Docker.Contexts, OnStart: func() {
+		Docker: &execution.DockerCLI{Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro, OnStart: func() {
 			fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.")
 		}},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
@@ -680,6 +682,7 @@ func printUsage(out io.Writer) {
   cicd repo <add|refresh|list> [workspace] [github-url]
   cicd run [workspace] <repository-url> <ref>
   cicd runs [workspace] [run-id]
+  cicd docker setup [flags] [workspace]
   cicd serve [components...] [flags]
 
 Commands:
@@ -688,6 +691,7 @@ Commands:
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Build a branch, tag, HEAD, or commit of a repository in local Docker
   runs         List, delete, or clear completed run history and stored artifacts
+  docker       Set up Linux (WSL) and Windows (Docker Desktop) engines side by side
   serve        Start all services or the selected components; use 'cicd serve --help' for details`)
 }
 

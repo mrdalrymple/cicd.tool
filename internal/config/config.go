@@ -26,6 +26,9 @@ type Config struct {
 
 type DockerConfig struct {
 	Contexts map[string]string `yaml:"contexts,omitempty"`
+	// WSLDistro names the WSL 2 distro hosting the Linux engine. When set on
+	// Windows, the runner starts that distro's Docker service instead of Docker Desktop.
+	WSLDistro string `yaml:"wsl_distro,omitempty"`
 }
 
 type LookupEnv func(string) (string, bool)

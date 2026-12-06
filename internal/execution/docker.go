@@ -15,6 +15,7 @@ import (
 type DockerCLI struct {
 	Executable string
 	Contexts   map[string]string
+	WSLDistro  string // WSL distro hosting the Linux engine; started instead of Docker Desktop.
 	Output     func(string)
 	OnStart    func()
 

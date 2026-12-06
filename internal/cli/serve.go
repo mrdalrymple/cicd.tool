@@ -187,7 +187,7 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 			return fmt.Errorf("read worker hostname: %w", err)
 		}
 		runners = append(runners, func(ctx context.Context) error {
-			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg.Docker.Contexts, out)
+			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg.Docker, out)
 		})
 	}
 	return runServeRunners(runners)
@@ -476,14 +476,14 @@ func runWorkerService(
 	workspace string,
 	hostname string,
 	concurrency int,
-	dockerContexts map[string]string,
+	docker config.DockerConfig,
 	out io.Writer,
 ) error {
 	service := &build.Service{
 		Workspace: workspace,
 		Store:     store,
 		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
-		Docker: &execution.DockerCLI{Contexts: dockerContexts, OnStart: func() {
+		Docker: &execution.DockerCLI{Contexts: docker.Contexts, WSLDistro: docker.WSLDistro, OnStart: func() {
 			fmt.Fprintln(out, "[worker] Docker daemon is unavailable; attempting to start it.")
 		}},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
