@@ -17,7 +17,7 @@ Read [requirements.md](requirements.md) before making changes. It is the authori
 - Keep top-level web pages visually consistent so switching tabs never jumps. Page width, margins, and scrollbar space come from the shared layout in `writeNavigation` (`internal/web/pages.go`); new pages must use the `<!--nav-->` marker and `servePage`, and must not set their own `body` width or margins. Add the tab to `writeNavigation` and a case to the layout test.
 - Keep local machine/runtime settings separate from versioned control-repo pipeline configuration. Save non-secret setup selections locally; never persist raw credentials in ordinary config.
 - Surface configuration and runtime errors. Avoid silent fallbacks, broad error swallowing, and success-shaped error handling.
-- The database lives only at `<workspace>/cicd.db`; there is no default or fallback location (nothing under `%LOCALAPPDATA%`, the home directory, or elsewhere). The dev workspace is `tool/.dev/workspace` (see `docs/operations.md`). When inspecting or modifying the database, use that path, or the workspace given by the argument or `CICD_WORKSPACE`, and do not search the filesystem for other copies.
+- The database lives only at `<workspace>/cicd.db`; there is no default or fallback location (nothing under `%LOCALAPPDATA%`, the home directory, or elsewhere). The dev workspace is `tool/.dev/workspace` (see `docs/operations.md`). When inspecting or modifying the database, use that path, or the workspace given by `-w`/`--workspace` or `CICD_WORKSPACE`, and do not search the filesystem for other copies.
 - Make focused changes that follow the existing package structure and conventions. Avoid adding dependencies or abstractions without a concrete need.
 
 ## Requirements maintenance

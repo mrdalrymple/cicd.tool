@@ -41,7 +41,7 @@ type serveOptions struct {
 	apiTokenEnv       string
 }
 
-func runServeComponents(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+func runServeComponents(args []string, workspaceFlag string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	options, err := parseServeOptions(args)
 	if errors.Is(err, flag.ErrHelp) {
 		printServeUsage(out)
@@ -53,6 +53,7 @@ func runServeComponents(args []string, in io.Reader, out io.Writer, lookup confi
 	if options == nil {
 		return nil
 	}
+	options.workspace = workspaceFlag
 	workspacePath, err := resolveWorkspace(options.workspace, lookup)
 	if err != nil {
 		return err
@@ -206,7 +207,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 		"ui": true, "info": true, "webhook": true, "poll": true, "worker": true,
 	}
 	valueFlags := map[string]bool{
-		"workspace": true, "addr": true, "poll-interval": true, "worker-concurrency": true,
+		"addr": true, "poll-interval": true, "worker-concurrency": true,
 		"component": true, "api-url": true, "api-token-env": true,
 	}
 	var selected []string
@@ -237,7 +238,6 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 
 	flags := flag.NewFlagSet("cicd serve", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	flags.StringVar(&options.workspace, "workspace", "", "workspace directory (defaults to CICD_WORKSPACE)")
 	flags.StringVar(&options.addr, "addr", options.addr, "shared HTTP listen address")
 	pollInterval := flags.Duration("poll-interval", options.pollInterval, "poll interval (for example, 5m)")
 	flags.IntVar(&options.workerConcurrency, "worker-concurrency", -1, "number of concurrent build workers")
@@ -247,17 +247,8 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	if err := flags.Parse(flagArgs); err != nil {
 		return nil, err
 	}
-	if len(positional) > 1 {
-		return nil, fmt.Errorf("usage: cicd serve [ui] [info] [webhook] [poll] [worker] [flags] [workspace]")
-	}
-	if len(selected) == 0 && len(positional) > 0 {
+	if len(positional) > 0 {
 		return nil, fmt.Errorf("unknown serve component %q; run 'cicd serve --help'", positional[0])
-	}
-	if len(positional) == 1 {
-		if options.workspace != "" {
-			return nil, fmt.Errorf("provide the workspace either positionally or with --workspace, not both")
-		}
-		options.workspace = positional[0]
 	}
 
 	options.components = make(map[string]bool)

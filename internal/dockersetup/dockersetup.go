@@ -87,7 +87,7 @@ func Setup(ctx context.Context, options Options) (Result, error) {
 		s.GOOS = goos()
 	}
 	if s.GOOS != "windows" {
-		return Result{}, errors.New("docker setup is only needed on Windows hosts; on other hosts run a Docker daemon for the container OS you build")
+		return Result{}, errors.New("setup docker is only needed on Windows hosts; on other hosts run a Docker daemon for the container OS you build")
 	}
 	if s.ContextName == "" {
 		s.ContextName = DefaultContextName
@@ -131,14 +131,14 @@ func Setup(ctx context.Context, options Options) (Result, error) {
 }
 
 func (s *setup) say(format string, args ...any) {
-	fmt.Fprintf(s.Out, "[docker setup] "+format+"\n", args...)
+	fmt.Fprintf(s.Out, "[setup docker] "+format+"\n", args...)
 }
 
 func (s *setup) confirm(question string) (bool, error) {
 	if s.Yes {
 		return true, nil
 	}
-	fmt.Fprintf(s.Out, "[docker setup] %s [y/N] ", question)
+	fmt.Fprintf(s.Out, "[setup docker] %s [y/N] ", question)
 	line, err := s.input.ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
@@ -230,7 +230,7 @@ set -eu
 dropin=/etc/systemd/system/docker.service.d/cicd-tcp.conf
 mkdir -p "$(dirname "$dropin")"
 cat > "$dropin.new" <<EOF
-# Managed by cicd docker setup.
+# Managed by cicd setup docker.
 [Service]
 ExecStart=
 ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:$1 --containerd=/run/containerd/containerd.sock

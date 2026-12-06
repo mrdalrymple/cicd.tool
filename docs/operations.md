@@ -113,7 +113,7 @@ The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a b
 
 Local Docker stages support Linux and Windows containers when a compatible engine is available.
 
-**Windows hosts, one command:** run `cicd docker setup [workspace]` to build Linux and Windows stages at the same time. It runs Linux builds on a Docker Engine inside a WSL 2 distro (listening on `127.0.0.1:2375` only, via a systemd drop-in), keeps Windows builds on Docker Desktop, creates the `cicd-linux` context, and saves `docker.contexts` and `docker.wsl_distro` to the workspace config. It prompts before installing Docker Engine in the distro, enabling systemd, or switching Docker Desktop to Windows containers (`--yes` skips prompts). It is safe to re-run. Options: `--distro`, `--port`, `--context`. After a reboot or idle WSL shutdown, the runner restarts the distro's Docker service itself.
+**Windows hosts, one command:** run `cicd -w <workspace> setup docker` to build Linux and Windows stages at the same time. It runs Linux builds on a Docker Engine inside a WSL 2 distro (listening on `127.0.0.1:2375` only, via a systemd drop-in), keeps Windows builds on Docker Desktop, creates the `cicd-linux` context, and saves `docker.contexts` and `docker.wsl_distro` to the workspace config. It prompts before installing Docker Engine in the distro, enabling systemd, or switching Docker Desktop to Windows containers (`--yes` skips prompts). It is safe to re-run. Options: `--distro`, `--port`, `--context`. After a reboot or idle WSL shutdown, the runner restarts the distro's Docker service itself.
 
 Notes: Docker Desktop's WSL integration must be off for the chosen distro. The WSL engine's TCP port is unauthenticated, so any local process can control it; it is bound to loopback only.
 
@@ -140,9 +140,9 @@ Kubernetes, Windows physical-worker dispatch, hosted database and storage integr
 Cleanup is an administrator CLI operation. The UI has no delete action or role-based permissions. The workspace defaults to `CICD_WORKSPACE`; run `cicd runs --help` for syntax and examples.
 
 ```text
-cicd runs delete [workspace] <run-id>     # one completed run, with its stage outputs and artifacts
-cicd runs clear [workspace]               # all completed runs; asks for confirmation
-cicd runs clear --yes [workspace]         # same, without the prompt
+cicd -w <workspace> runs delete <run-id>     # one completed run, with its stage outputs and artifacts
+cicd -w <workspace> runs clear               # all completed runs; asks for confirmation
+cicd -w <workspace> runs clear --yes         # same, without the prompt
 ```
 
 Active runs are preserved and cannot be deleted individually.

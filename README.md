@@ -5,7 +5,7 @@ A small, Git-focused CI/CD tool. Describe build stages in your repository, and t
 ## Prerequisites
 
 - Git
-- Docker with a reachable daemon (the tool tries once to start Docker Desktop if it is stopped). To build Linux and Windows stages together on Windows, run `cicd docker setup` once
+- Docker with a reachable daemon (the tool tries once to start Docker Desktop if it is stopped). To build Linux and Windows stages together on Windows, run `cicd setup docker` once
 - Go, only if you build from source
 
 ## Quickstart
@@ -26,7 +26,7 @@ cicd run https://github.com/owner/repository main
 cicd runs
 ```
 
-The first `cicd` command asks you to choose a control repo, either an existing checkout or a remote to clone. You can also pass the workspace as the first argument of any command instead of setting the variable. `run` accepts a branch, tag, `HEAD`, or commit SHA.
+The first `cicd` command asks you to choose a control repo, either an existing checkout or a remote to clone. Instead of setting the variable, pass `-w <workspace>` (or `--workspace`) to any command, for example `cicd -w C:\cicd-data runs`. `run` accepts a branch, tag, `HEAD`, or commit SHA.
 
 Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener.
 

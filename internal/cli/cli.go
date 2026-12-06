@@ -25,39 +25,47 @@ import (
 )
 
 func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
-	if len(args) == 0 {
-		return runStartup(args, in, out, lookup)
+	args, workspace, err := extractWorkspace(args)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		if len(args) > 0 && isHelpArg(args[0]) {
+			printUsage(out)
+			return nil
+		}
+		return runStartup(args, workspace, in, out, lookup)
 	}
 	switch args[0] {
 	case "validate":
 		return runValidate(args[1:], out)
 	case "repo":
-		return runRepo(args[1:], out, lookup)
+		return runRepo(args[1:], workspace, out, lookup)
 	case "run":
-		return runBuild(args[1:], out, lookup)
+		return runBuild(args[1:], workspace, out, lookup)
 	case "runs":
-		return runRuns(args[1:], in, out, lookup)
-	case "docker":
-		return runDocker(args[1:], in, out, lookup)
+		return runRuns(args[1:], workspace, in, out, lookup)
+	case "setup":
+		return runSetup(args[1:], workspace, in, out, lookup)
 	case "serve":
-		return runServe(args[1:], in, out, lookup)
+		return runServe(args[1:], workspace, in, out, lookup)
 	case "webhook", "ui", "info", "poll", "worker":
 		return fmt.Errorf("use 'cicd serve %s' to start this server", args[0])
-	case "help", "-h", "--help":
+	case "help":
 		printUsage(out)
 		return nil
 	case "init":
-		return fmt.Errorf("setup runs automatically at startup; use 'cicd [workspace]' or set CICD_WORKSPACE")
+		return fmt.Errorf("first-time setup runs automatically at startup; use 'cicd -w <workspace>' or set CICD_WORKSPACE")
 	default:
-		return runStartup(args, in, out, lookup)
+		return fmt.Errorf("unknown command %q; run 'cicd help'", args[0])
 	}
 }
 
-func runStartup(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	flags := flag.NewFlagSet("cicd", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {
-		fmt.Fprintln(out, "Usage: cicd [--control-repo PATH] [workspace]")
+		fmt.Fprintln(out, "Usage: cicd -w <workspace> [--control-repo PATH]")
 		flags.VisitAll(func(option *flag.Flag) {
 			fmt.Fprintf(out, "  --%s: %s\n", option.Name, option.Usage)
 		})
@@ -70,14 +78,10 @@ func runStartup(args []string, in io.Reader, out io.Writer, lookup config.Lookup
 		}
 		return err
 	}
-	if flags.NArg() > 1 {
-		return fmt.Errorf("usage: cicd [--control-repo PATH] [workspace]")
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q; the workspace is given with -w/--workspace", flags.Arg(0))
 	}
-	explicitWorkspace := ""
-	if flags.NArg() == 1 {
-		explicitWorkspace = flags.Arg(0)
-	}
-	workspacePath, err := resolveWorkspace(explicitWorkspace, lookup)
+	workspacePath, err := resolveWorkspace(workspaceFlag, lookup)
 	if err != nil {
 		return err
 	}
@@ -165,31 +169,22 @@ func runValidate(args []string, out io.Writer) error {
 	return nil
 }
 
-func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
+func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: cicd repo <add|refresh|list> [workspace] [repository-url]")
+		return fmt.Errorf("usage: cicd -w <workspace> repo <add|refresh|list> [repository-url]")
 	}
 	action := args[0]
-	workspaceArg := ""
 	var repositoryURL string
 	switch action {
 	case "list":
-		if len(args) > 2 {
-			return fmt.Errorf("usage: cicd repo list [workspace]")
-		}
-		if len(args) == 2 {
-			workspaceArg = args[1]
+		if len(args) != 1 {
+			return fmt.Errorf("usage: cicd -w <workspace> repo list")
 		}
 	case "add", "refresh":
-		switch len(args) {
-		case 2:
-			repositoryURL = args[1]
-		case 3:
-			workspaceArg = args[1]
-			repositoryURL = args[2]
-		default:
-			return fmt.Errorf("usage: cicd repo %s [workspace] <repository-url>", action)
+		if len(args) != 2 {
+			return fmt.Errorf("usage: cicd -w <workspace> repo %s <repository-url>", action)
 		}
+		repositoryURL = args[1]
 	default:
 		return fmt.Errorf("unknown repo command %q", action)
 	}
@@ -204,7 +199,7 @@ func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
 			return err
 		}
 		if cfg.ControlRepo == "" {
-			return fmt.Errorf("control repo is not configured; run 'cicd %s' or set CICD_CONTROL_REPO", workspacePath)
+			return fmt.Errorf("control repo is not configured; run 'cicd -w %s' or set CICD_CONTROL_REPO", workspacePath)
 		}
 		controlRepository, err = controlrepo.Open(cfg.ControlRepo)
 		if err != nil {
@@ -262,16 +257,11 @@ func runRepo(args []string, out io.Writer, lookup config.LookupEnv) error {
 	return nil
 }
 
-func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
-	var workspaceArg, repositoryURL, commit string
-	switch len(args) {
-	case 2:
-		repositoryURL, commit = args[0], args[1]
-	case 3:
-		workspaceArg, repositoryURL, commit = args[0], args[1], args[2]
-	default:
-		return fmt.Errorf("usage: cicd run [workspace] <repository-url> <ref>")
+func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) != 2 {
+		return fmt.Errorf("usage: cicd -w <workspace> run <repository-url> <ref>")
 	}
+	repositoryURL, commit := args[0], args[1]
 	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
 	if err != nil {
 		return err
@@ -313,7 +303,7 @@ func runBuild(args []string, out io.Writer, lookup config.LookupEnv) error {
 	return nil
 }
 
-func runRuns(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) > 0 {
 		if isHelpArg(args[0]) {
 			printRunsUsage(out)
@@ -322,28 +312,22 @@ func runRuns(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv
 		switch args[0] {
 		case "delete":
 			if len(args) == 2 && isHelpArg(args[1]) {
-				fmt.Fprintln(out, "Usage:\n  cicd runs delete [workspace] <run-id>")
+				fmt.Fprintln(out, "Usage:\n  cicd -w <workspace> runs delete <run-id>")
 				fmt.Fprintln(out, "\nDelete one completed run and its stored stage outputs and artifacts.")
 				return nil
 			}
-			return runDeleteRun(args[1:], out, lookup)
+			return runDeleteRun(args[1:], workspaceArg, out, lookup)
 		case "clear":
-			return runClearRuns(args[1:], in, out, lookup)
+			return runClearRuns(args[1:], workspaceArg, in, out, lookup)
 		}
 	}
-	var workspaceArg, id string
+	var id string
 	switch len(args) {
 	case 0:
 	case 1:
-		if env(lookup, "CICD_WORKSPACE") != "" && isRunID(args[0]) {
-			id = args[0]
-		} else {
-			workspaceArg = args[0]
-		}
-	case 2:
-		workspaceArg, id = args[0], args[1]
+		id = args[0]
 	default:
-		return fmt.Errorf("usage: cicd runs [workspace] [run-id]")
+		return fmt.Errorf("usage: cicd -w <workspace> runs [run-id]")
 	}
 	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
 	if err != nil {
@@ -381,16 +365,11 @@ func runRuns(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv
 	return nil
 }
 
-func runDeleteRun(args []string, out io.Writer, lookup config.LookupEnv) error {
-	var workspaceArg, id string
-	switch len(args) {
-	case 1:
-		id = args[0]
-	case 2:
-		workspaceArg, id = args[0], args[1]
-	default:
-		return fmt.Errorf("usage: cicd runs delete [workspace] <run-id>")
+func runDeleteRun(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: cicd -w <workspace> runs delete <run-id>")
 	}
+	id := args[0]
 	if !isRunID(id) {
 		return fmt.Errorf("run ID must be a 32-character hexadecimal ID")
 	}
@@ -410,11 +389,11 @@ func runDeleteRun(args []string, out io.Writer, lookup config.LookupEnv) error {
 	return nil
 }
 
-func runClearRuns(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+func runClearRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	flags := flag.NewFlagSet("runs clear", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {
-		fmt.Fprintln(out, "Usage: cicd runs clear [--yes] [workspace]")
+		fmt.Fprintln(out, "Usage: cicd -w <workspace> runs clear [--yes]")
 		flags.VisitAll(func(option *flag.Flag) {
 			fmt.Fprintf(out, "  --%s: %s\n", option.Name, option.Usage)
 		})
@@ -427,12 +406,8 @@ func runClearRuns(args []string, in io.Reader, out io.Writer, lookup config.Look
 		}
 		return err
 	}
-	if flags.NArg() > 1 {
-		return fmt.Errorf("usage: cicd runs clear [--yes] [workspace]")
-	}
-	workspaceArg := ""
-	if flags.NArg() == 1 {
-		workspaceArg = flags.Arg(0)
+	if flags.NArg() > 0 {
+		return fmt.Errorf("usage: cicd -w <workspace> runs clear [--yes]")
 	}
 	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
 	if err != nil {
@@ -478,8 +453,8 @@ func runClearRuns(args []string, in io.Reader, out io.Writer, lookup config.Look
 	return nil
 }
 
-func runServe(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
-	return runServeComponents(args, in, out, lookup)
+func runServe(args []string, workspace string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	return runServeComponents(args, workspace, in, out, lookup)
 }
 
 func validateDiagnosticsURL(value string) error {
@@ -528,6 +503,36 @@ func refreshConfiguredRepositories(
 	return nil
 }
 
+// extractWorkspace removes -w/--workspace (and the =value forms) from args so every
+// command takes the workspace the same way, wherever the flag appears.
+func extractWorkspace(args []string) ([]string, string, error) {
+	var rest []string
+	workspace, found := "", false
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		name, value, hasValue := strings.Cut(arg, "=")
+		if name != "-w" && name != "--workspace" {
+			rest = append(rest, arg)
+			continue
+		}
+		if !hasValue {
+			if index+1 == len(args) {
+				return nil, "", fmt.Errorf("option %s requires a workspace path", name)
+			}
+			index++
+			value = args[index]
+		}
+		if found {
+			return nil, "", fmt.Errorf("the workspace was specified more than once")
+		}
+		if strings.TrimSpace(value) == "" {
+			return nil, "", fmt.Errorf("option %s requires a workspace path", name)
+		}
+		workspace, found = value, true
+	}
+	return rest, workspace, nil
+}
+
 func resolveWorkspace(explicit string, lookup config.LookupEnv) (string, error) {
 	if workspace := strings.TrimSpace(explicit); workspace != "" {
 		return workspace, nil
@@ -535,7 +540,7 @@ func resolveWorkspace(explicit string, lookup config.LookupEnv) (string, error) 
 	if workspace := strings.TrimSpace(env(lookup, "CICD_WORKSPACE")); workspace != "" {
 		return workspace, nil
 	}
-	return "", fmt.Errorf("workspace is required; provide it or set CICD_WORKSPACE")
+	return "", fmt.Errorf("workspace is required; provide -w <workspace> or set CICD_WORKSPACE")
 }
 
 func isFullCommitSHA(value string) bool {
@@ -677,29 +682,32 @@ func queueLimit(cfg config.Config) int {
 
 func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  cicd [--control-repo PATH] [workspace]
+  cicd -w <workspace> [--control-repo PATH]
   cicd validate <pipeline.yaml>
-  cicd repo <add|refresh|list> [workspace] [github-url]
-  cicd run [workspace] <repository-url> <ref>
-  cicd runs [workspace] [run-id]
-  cicd docker setup [flags] [workspace]
-  cicd serve [components...] [flags]
+  cicd -w <workspace> setup docker [flags]
+  cicd -w <workspace> repo <add|refresh|list> [github-url]
+  cicd -w <workspace> run <repository-url> <ref>
+  cicd -w <workspace> runs [run-id]
+  cicd -w <workspace> serve [components...] [flags]
+
+Every command that uses a workspace takes it as -w/--workspace <path>, or from
+CICD_WORKSPACE when the option is omitted.
 
 Commands:
-  [workspace]  Use this workspace or CICD_WORKSPACE; run first-time setup when needed
+  (none)       Run first-time setup for the workspace when needed
   validate     Validate pipeline stage dependencies and print one possible order
+  setup        One-time machine setup; 'cicd setup' lists the topics
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Build a branch, tag, HEAD, or commit of a repository in local Docker
   runs         List, delete, or clear completed run history and stored artifacts
-  docker       Set up Linux (WSL) and Windows (Docker Desktop) engines side by side
   serve        Start all services or the selected components; use 'cicd serve --help' for details`)
 }
 
 func printRunsUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  cicd runs [workspace] [run-id]
-  cicd runs delete [workspace] <run-id>
-  cicd runs clear [--yes] [workspace]
+  cicd -w <workspace> runs [run-id]
+  cicd -w <workspace> runs delete <run-id>
+  cicd -w <workspace> runs clear [--yes]
 
 Commands:
   runs         List run and stage outcomes
@@ -707,13 +715,13 @@ Commands:
   clear        Delete all completed runs and their stored artifacts
 
 The clear command prompts for confirmation unless --yes is provided.
-Active runs are preserved. Omit [workspace] when CICD_WORKSPACE is set.
+Active runs are preserved. Omit -w when CICD_WORKSPACE is set.
 
 Examples:
-  cicd runs C:\cicd-data
-  cicd runs delete C:\cicd-data <run-id>
-  cicd runs clear C:\cicd-data
-  cicd runs clear --yes C:\cicd-data`)
+  cicd -w C:\cicd-data runs
+  cicd -w C:\cicd-data runs delete <run-id>
+  cicd -w C:\cicd-data runs clear
+  cicd -w C:\cicd-data runs clear --yes`)
 }
 
 func printServeUsage(out io.Writer) {

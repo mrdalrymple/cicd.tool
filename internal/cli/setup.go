@@ -13,36 +13,43 @@ import (
 	"cicd/internal/dockersetup"
 )
 
-func runDocker(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
-	if len(args) == 0 || args[0] != "setup" {
-		return fmt.Errorf("usage: cicd docker setup [--distro NAME] [--port N] [--yes] [workspace]")
+func runSetup(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) == 0 || isHelpArg(args[0]) {
+		fmt.Fprintln(out, `Usage: cicd -w <workspace> setup <topic> [flags]
+
+Topics:
+  docker   Run Linux (WSL) and Windows (Docker Desktop) container engines side by side`)
+		return nil
 	}
-	flags := flag.NewFlagSet("cicd docker setup", flag.ContinueOnError)
+	if args[0] != "docker" {
+		return fmt.Errorf("unknown setup topic %q; run 'cicd setup' to list topics", args[0])
+	}
+	return runSetupDocker(args[1:], workspaceArg, in, out, lookup)
+}
+
+func runSetupDocker(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	flags := flag.NewFlagSet("cicd setup docker", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var options dockersetup.Options
 	flags.StringVar(&options.Distro, "distro", "", "WSL 2 distro for the Linux engine (default: the default WSL 2 distro)")
 	flags.IntVar(&options.Port, "port", dockersetup.DefaultPort, "loopback TCP port for the WSL Docker Engine")
 	flags.StringVar(&options.ContextName, "context", dockersetup.DefaultContextName, "Docker context name for the Linux engine")
 	flags.BoolVar(&options.Yes, "yes", false, "do not prompt before installing or changing anything")
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(out, `Usage: cicd docker setup [--distro NAME] [--port N] [--context NAME] [--yes] [workspace]
+			fmt.Fprintln(out, `Usage: cicd -w <workspace> setup docker [--distro NAME] [--port N] [--context NAME] [--yes]
 
 Runs Linux builds on a Docker Engine inside WSL 2 and Windows builds on Docker
 Desktop, so both can run at the same time. Safe to re-run; it only changes what
-is missing. Omit [workspace] when CICD_WORKSPACE is set.`)
+is missing. Omit -w when CICD_WORKSPACE is set.`)
 			return nil
 		}
 		return err
 	}
-	if flags.NArg() > 1 {
-		return fmt.Errorf("usage: cicd docker setup [--distro NAME] [--port N] [--yes] [workspace]")
+	if flags.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q; usage: cicd -w <workspace> setup docker [--distro NAME] [--port N] [--yes]", flags.Arg(0))
 	}
-	explicit := ""
-	if flags.NArg() == 1 {
-		explicit = flags.Arg(0)
-	}
-	workspacePath, err := resolveWorkspace(explicit, lookup)
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
 	if err != nil {
 		return err
 	}

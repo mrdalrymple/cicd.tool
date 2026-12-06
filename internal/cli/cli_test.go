@@ -61,9 +61,9 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	if err := Run([]string{"--help"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "cicd [--control-repo PATH] [workspace]") ||
+	if !strings.Contains(output.String(), "cicd -w <workspace> [--control-repo PATH]") ||
 		!strings.Contains(output.String(), "--control-repo") ||
-		!strings.Contains(output.String(), "cicd serve [components...] [flags]") {
+		!strings.Contains(output.String(), "cicd -w <workspace> serve [components...] [flags]") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())
 	}
 }
@@ -224,7 +224,7 @@ func TestServeInfoStartsWithoutControlRepoSetup(t *testing.T) {
 }
 
 func TestServeInfoUIRequiresAPIEndpoint(t *testing.T) {
-	err := Run([]string{"serve", "info", "--component", "ui", "workspace"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	err := Run([]string{"serve", "info", "--component", "ui", "-w", "workspace"}, strings.NewReader(""), &bytes.Buffer{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "--api-url must be an absolute http(s) URL") {
 		t.Fatalf("Run error = %v, want required diagnostics endpoint error", err)
 	}
@@ -257,7 +257,7 @@ func TestServeInfoUpstreamTokenRequiresHTTPSAndLocalAuth(t *testing.T) {
 	err := Run([]string{
 		"serve", "info", "--component", "ui",
 		"--api-url", "http://diagnostics.example/api/diagnostics",
-		"--api-token-env", "UPSTREAM_TOKEN", "workspace",
+		"--api-token-env", "UPSTREAM_TOKEN", "-w", "workspace",
 	}, strings.NewReader(""), &bytes.Buffer{}, lookup)
 	if err == nil || !strings.Contains(err.Error(), "--api-token-env requires an https --api-url") {
 		t.Fatalf("Run error = %v, want HTTPS requirement", err)
@@ -267,7 +267,7 @@ func TestServeInfoUpstreamTokenRequiresHTTPSAndLocalAuth(t *testing.T) {
 	err = Run([]string{
 		"serve", "info", "--component", "ui",
 		"--api-url", "https://diagnostics.example/api/diagnostics",
-		"--api-token-env", "UPSTREAM_TOKEN", "workspace",
+		"--api-token-env", "UPSTREAM_TOKEN", "-w", "workspace",
 	}, strings.NewReader(""), &bytes.Buffer{}, lookup)
 	if err == nil || !strings.Contains(err.Error(), "CICD_AUTH_TOKEN must be set") {
 		t.Fatalf("Run error = %v, want local proxy authentication requirement", err)
@@ -355,7 +355,7 @@ func TestStartupInitializesWorkspaceWhenUnconfigured(t *testing.T) {
 	}
 	var output bytes.Buffer
 	setupInput := strings.NewReader(controlRepo + "\n" + remote + "\n")
-	if err := Run([]string{workspace}, setupInput, &output, nil); err != nil {
+	if err := Run([]string{"-w", workspace}, setupInput, &output, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
@@ -379,7 +379,7 @@ func TestStartupInitializesWorkspaceWhenUnconfigured(t *testing.T) {
 		t.Fatalf("control repo origin = %q, error = %v; want %q", gotRemote, err, remote)
 	}
 	output.Reset()
-	if err := Run([]string{workspace}, strings.NewReader(""), &output, nil); err != nil {
+	if err := Run([]string{"-w", workspace}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatalf("second startup should use saved workspace config: %v", err)
 	}
 	if strings.Contains(output.String(), "Control repo path") {
@@ -391,7 +391,7 @@ func TestStartupRequiresRemoteForNonGitControlRepo(t *testing.T) {
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	controlRepo := filepath.Join(root, "control")
-	err := Run([]string{"--control-repo", controlRepo, workspace}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	err := Run([]string{"--control-repo", controlRepo, "-w", workspace}, strings.NewReader(""), &bytes.Buffer{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "control repo remote is required") {
 		t.Fatalf("Run error = %v, want required-remote error", err)
 	}
@@ -405,7 +405,7 @@ func TestServePromptsForRemoteWhenConfiguredControlRepoIsMissing(t *testing.T) {
 	workspace := filepath.Join(root, "workspace")
 	controlRepo := filepath.Join(root, "control")
 	var output bytes.Buffer
-	err := Run([]string{"serve", "ui", workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
+	err := Run([]string{"serve", "ui", "-w", workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
 		"CICD_CONTROL_REPO": controlRepo,
 	}))
 	if err == nil || !strings.Contains(err.Error(), "control repo remote is required") {
@@ -457,7 +457,7 @@ func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	if err := Run([]string{"runs", workspace}, strings.NewReader(""), &output, nil); err != nil {
+	if err := Run([]string{"-w", workspace, "runs"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{"run-1", "succeeded", "build", "digest"} {
@@ -473,9 +473,9 @@ func TestRunsHelpPrintsCleanupCommandsWithoutWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		"cicd runs [workspace] [run-id]",
-		"cicd runs delete [workspace] <run-id>",
-		"cicd runs clear [--yes] [workspace]",
+		"cicd -w <workspace> runs [run-id]",
+		"cicd -w <workspace> runs delete <run-id>",
+		"cicd -w <workspace> runs clear [--yes]",
 		"prompts for confirmation",
 		"Active runs are preserved",
 	} {
@@ -516,7 +516,7 @@ func TestRunsDeleteRemovesCompletedRunAndArtifacts(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	if err := Run([]string{"runs", "delete", workspace, runID}, strings.NewReader(""), &output, nil); err != nil {
+	if err := Run([]string{"-w", workspace, "runs", "delete", runID}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "Deleted run "+runID) {
@@ -565,7 +565,7 @@ func TestRunsClearConfirmsAndPreservesActiveBuilds(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	if err := Run([]string{"runs", "clear", workspace}, strings.NewReader("no\n"), &output, nil); err != nil {
+	if err := Run([]string{"-w", workspace, "runs", "clear"}, strings.NewReader("no\n"), &output, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "Cleanup cancelled.") {
@@ -576,7 +576,7 @@ func TestRunsClearConfirmsAndPreservesActiveBuilds(t *testing.T) {
 	}
 
 	output.Reset()
-	if err := Run([]string{"runs", "clear", "--yes", workspace}, strings.NewReader(""), &output, nil); err != nil {
+	if err := Run([]string{"-w", workspace, "runs", "clear", "--yes"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "Deleted 1 completed build") {
@@ -625,7 +625,7 @@ func TestRepoAddRegistersRepositoryInControlRepo(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	if err := Run([]string{"repo", "add", workspace, remoteRepo}, strings.NewReader(""), &output, nil); err != nil {
+	if err := Run([]string{"-w", workspace, "repo", "add", remoteRepo}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatalf("repo add: %v", err)
 	}
 	registry, err := os.ReadFile(filepath.Join(controlRepo, controlrepo.RegistryPath))
@@ -674,14 +674,14 @@ func TestStartupSyncsExternalControlRepoAndRefreshesConfiguredTargets(t *testing
 
 	workspace := filepath.Join(root, "workspace")
 	var output bytes.Buffer
-	if err := Run([]string{workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
+	if err := Run([]string{"-w", workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
 		"CICD_CONTROL_REPO": controlRepo,
 	})); err != nil {
 		t.Fatalf("startup after external control-repo update: %v", err)
 	}
 
 	output.Reset()
-	if err := Run([]string{"repo", "list", workspace}, strings.NewReader(""), &output, nil); err != nil {
+	if err := Run([]string{"-w", workspace, "repo", "list"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatalf("repo list: %v", err)
 	}
 	if !strings.Contains(output.String(), targetRemote) || !strings.Contains(output.String(), "1 branches") {
@@ -825,5 +825,44 @@ func TestIsFullCommitSHA(t *testing.T) {
 		if got := isFullCommitSHA(value); got != want {
 			t.Errorf("isFullCommitSHA(%q) = %v, want %v", value, got, want)
 		}
+	}
+}
+
+func TestExtractWorkspaceAcceptsEveryFormAnywhere(t *testing.T) {
+	for _, args := range [][]string{
+		{"-w", "ws", "runs"}, {"runs", "-w", "ws"}, {"--workspace", "ws", "runs"},
+		{"-w=ws", "runs"}, {"runs", "--workspace=ws"},
+	} {
+		rest, workspace, err := extractWorkspace(args)
+		if err != nil || workspace != "ws" || len(rest) != 1 || rest[0] != "runs" {
+			t.Errorf("extractWorkspace(%v) = %v, %q, %v", args, rest, workspace, err)
+		}
+	}
+}
+
+func TestExtractWorkspaceRejectsMissingEmptyAndDuplicate(t *testing.T) {
+	for _, args := range [][]string{{"runs", "-w"}, {"-w", ""}, {"-w=", "runs"}, {"-w", "a", "--workspace", "b"}} {
+		if _, _, err := extractWorkspace(args); err == nil {
+			t.Errorf("extractWorkspace(%v) succeeded, want an error", args)
+		}
+	}
+}
+
+func TestPositionalWorkspaceIsRejected(t *testing.T) {
+	workspace := t.TempDir()
+	for _, args := range [][]string{{workspace}, {"setup", "docker", workspace}, {"serve", "ui", workspace}} {
+		if err := Run(args, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
+			t.Errorf("Run(%v) succeeded, want an error for a positional workspace", args)
+		}
+	}
+}
+
+func TestSetupListsTopicsAndRejectsUnknown(t *testing.T) {
+	var output bytes.Buffer
+	if err := Run([]string{"setup"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "docker") {
+		t.Fatalf("setup output = %q, err = %v", output.String(), err)
+	}
+	if err := Run([]string{"setup", "nope"}, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
+		t.Fatal("expected an error for an unknown setup topic")
 	}
 }

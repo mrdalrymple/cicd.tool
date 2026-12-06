@@ -41,7 +41,7 @@ Keep collected operational facts in the application and expose them through a sm
 
 ## Initial setup and runtime configuration
 
-Launch the compiled executable with a positional workspace path or `CICD_WORKSPACE` (`cicd [workspace]`); an explicit path takes precedence. This workspace is the single root for local runtime persistence and can be a mounted volume in a container deployment. The first launch prompts for the Git-backed control repo (existing checkout or new local repo) only when the workspace config does not already select one. There is no separate `init` command. Public repos need no Git credentials; private repos use the configured Git credential helper or a secure credential reference. Avoid requiring users to configure infrastructure before they use local mode.
+Launch the compiled executable with `-w`/`--workspace <path>` or `CICD_WORKSPACE` (`cicd -w <workspace>`); the option takes precedence. Every command takes the workspace the same way; there is no positional workspace. This workspace is the single root for local runtime persistence and can be a mounted volume in a container deployment. The first launch prompts for the Git-backed control repo (existing checkout or new local repo) only when the workspace config does not already select one. There is no separate `init` command. Public repos need no Git credentials; private repos use the configured Git credential helper or a secure credential reference. Avoid requiring users to configure infrastructure before they use local mode.
 
 Support settings from CLI flags, environment variables, and `config.yaml` under the workspace. Recommended precedence is CLI > environment > workspace config file. Prompt only when a required value is still missing at the point it is needed. Save non-secret choices in the workspace config so subsequent launches can proceed without repeating setup. Keep machine-specific connection settings outside the control repo; only product/workflow configuration belongs in that versioned repo. Tool-authored control-repo edits require Git commit identity and remote write access. Never save raw tokens, passwords, or other secret values in ordinary configuration. Use environment/secret references or a secure credential store; the initial secure interactive credential-store integration remains an open choice.
 
@@ -62,11 +62,11 @@ Workspace-local defaults:
 - Conditional integrations: prompt for registry credentials, proxy/custom CA settings, PostgreSQL, Kubernetes, or worker registration only when the chosen workflow requires them.
 - Kubernetes and remote worker pools: optional advanced configuration, requested only when the user selects those backends.
 
-The workspace path may be provided positionally or through `CICD_WORKSPACE`. The setup flow should be resumable: gather settings incrementally, persist safe selections in the workspace, and validate a configured backend when it is first selected or used. Do not silently substitute a backend when configuration is invalid.
+The workspace path is provided with `-w`/`--workspace` or through `CICD_WORKSPACE`. The setup flow should be resumable: gather settings incrementally, persist safe selections in the workspace, and validate a configured backend when it is first selected or used. Do not silently substitute a backend when configuration is invalid.
 
 ## Main runtime flow
 
-1. On startup, open the workspace selected by the positional argument or `CICD_WORKSPACE`, load its local settings, and prompt for a local control-repo location only when not configured. If that location is not a Git checkout, request a remote URL and clone it there.
+1. On startup, open the workspace selected by `-w`/`--workspace` or `CICD_WORKSPACE`, load its local settings, and prompt for a local control-repo location only when not configured. If that location is not a Git checkout, request a remote URL and clone it there.
 2. Load and validate control-repo configuration. Report path-qualified errors before enabling builds.
 3. Register a target Git repo through the provider-neutral Git adapter. Fetch remote refs into its local repository and refresh the rebuildable branch/head cache.
 4. Receive a manual or provider webhook trigger. For a control-repo push, synchronize the local control checkout fast-forward-only. For a target-repo push, authenticate and validate the event, translate it to a neutral request, refresh local Git refs, ensure the event commit is available, and trigger the build. Deduplicate deliveries where possible.
@@ -163,7 +163,7 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 
 ### Phase 1 foundation delivered
 
-The initial implementation establishes a Go CLI with positional or `CICD_WORKSPACE` startup and a `validate` command. Startup prompts for the control repo only when it is not configured in the workspace; there is no separate `init` command. The workspace contains `config.yaml`, `cicd.db`, and `artifacts/`. Runtime control-repo selection uses CLI > environment > workspace config precedence. Release distribution is expected to use compiled executables, so Go is needed to build from source but not to run a compiled binary; this repository does not yet publish release binaries.
+The initial implementation establishes a Go CLI with `-w`/`--workspace` or `CICD_WORKSPACE` startup and a `validate` command. Startup prompts for the control repo only when it is not configured in the workspace; there is no separate `init` command. The workspace contains `config.yaml`, `cicd.db`, and `artifacts/`. Runtime control-repo selection uses CLI > environment > workspace config precedence. Release distribution is expected to use compiled executables, so Go is needed to build from source but not to run a compiled binary; this repository does not yet publish release binaries.
 
 The pipeline validator implements the stage dependency graph and alias-to-upstream-stage inbox semantics shown in [examples.md](../examples.md). It returns one deterministic valid topological order, and reports missing references and cycles. It recognizes the example's `dependency.<name>` inbox references only to avoid treating package inputs as stage dependencies; package syntax and all execution/artifact semantics remain provisional and are not validated as a stable contract.
 
