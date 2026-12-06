@@ -1,43 +1,113 @@
 # Operations guide
 
-Running, serving, and administering the CI/CD tool. For the shortest path to a first build, see the [README](README.md).
+Running, serving, and administering the CI/CD tool. For the shortest path to a first build, see the [README](../README.md).
+
+## Contents
+
+- [Develop locally on Windows](#develop-locally-on-windows)
+- [Control repo](#control-repo)
+- [Run components](#run-components)
+- [Webhooks and polling](#webhooks-and-polling)
+- [Build queue and workers](#build-queue-and-workers)
+- [Web UI](#web-ui)
+- [Docker contexts](#docker-contexts)
+- [Build-history cleanup](#build-history-cleanup)
+- [Operational information](#operational-information)
+- [API reference](#api-reference)
 
 ## Develop locally on Windows
 
-Run `.\build.bat` (or `.\build.ps1`) to build `.dev\bin\cicd.exe`. Use `.\dev.ps1` to run it with `CICD_WORKSPACE` set to `.dev\workspace` and `CICD_CONTROL_REPO` set to `.dev\control`; it launches the executable directly. `.\dev.bat` starts the executable in a separate console window.
+Build with `.\build.ps1` (or `.\build.bat`) to produce `.dev\bin\cicd.exe`. Two wrappers run it against a local, Git-ignored dev area under `.dev\`:
 
-The running app uses its own clone of the control repo at `.dev\control`; it never reads or writes the workspace's `lab\control` checkout. Edit and push control-repo changes from `lab\control` (or any other clone). The app's clone picks them up by fast-forward when it next syncs: at startup, on a control-repo push webhook, or during polling. Changes that are committed but not pushed are not seen. Do not edit `.dev\control` by hand, since the app manages it and reports a dirty or divergent checkout rather than overwriting it.
+| Wrapper | Behavior |
+| --- | --- |
+| `.\dev.ps1 <args>` | Runs the executable directly in the current console. |
+| `.\dev.bat <args>` | Starts the executable in a separate console window. |
 
-For example, start the user UI and administrator information dashboard together with `.\dev.ps1 serve ui info`. With no component names, `serve` starts all available components; naming one or more starts exactly those components. If no webhook secret is set, the default mode warns and skips the webhook while polling and the other components continue. All HTTP components share `--addr` (default `127.0.0.1:8080`): the main UI is at `/`, Info is at `/info/` with diagnostics at `/info/api/diagnostics`, and the webhook endpoint is `/github/webhook`. When both UIs are enabled, each page has navigation tabs between them.
+Both set `CICD_WORKSPACE` to `.dev\workspace` and `CICD_CONTROL_REPO` to `.dev\control`. Running `.\dev.ps1` with no arguments initializes the dev workspace and sets up its control repo; starting `ui` performs the same check. If `.dev\control` is not a Git checkout, startup asks for a remote to clone.
 
-Info serves its dashboard and diagnostics API by default. Use `--component api` to expose only the diagnostics API, or `--component ui --api-url https://host/api/diagnostics` to serve only the dashboard and proxy API requests. For a protected upstream, provide `--api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token, the upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy. To enable webhooks in default mode, set `CICD_WEBHOOK_SECRET`; explicitly selecting `webhook` without a secret is an error. Run `.\dev.ps1` with no arguments to initialize the dev workspace and set up its control repo; starting `ui` also performs this control-repo check. If `.dev\control` is not a Git checkout, startup asks for a remote to clone. The `.dev\` folder is local and Git-ignored. Outside the dev wrappers, set `CICD_WORKSPACE` to omit the workspace option and `CICD_CONTROL_REPO` to select the control repo; explicit command-line values take precedence.
+The running app uses its own clone of the control repo at `.dev\control`; it never reads or writes the workspace's `lab\control` checkout. Edit and push control-repo changes from `lab\control` (or any other clone). The app's clone picks them up by fast-forward when it next syncs: at startup, on a control-repo push webhook, or during polling.
 
-The control repo is the source of truth. External changes are fast-forwarded into the local checkout at startup and when its GitHub push webhook arrives; configured target repositories are then refreshed into the local cache. Duplicate entries that resolve to the same remote (for example, with and without a trailing `.git`) are warned about and refreshed only once. Repositories removed from `repositories.yaml` are removed from the local repository list and polling snapshots on the next sync; build history is retained. Future cleanup should consider a grace period before purging a removed repository's remaining data, with an archive state and a UI for reviewing and deleting archived repositories. `repo add` is a development convenience: it adds the URL to `repositories.yaml`, commits the change, and pushes it to the control repo's remote. Configure Git credentials and commit identity for that checkout; failed pushes are reported and the local commit is retained.
+- Commits that are not pushed are not seen.
+- Do not edit `.dev\control` by hand. The app manages it and reports a dirty or divergent checkout rather than overwriting it.
+
+Outside the dev wrappers, set `CICD_WORKSPACE` to omit the workspace argument and `CICD_CONTROL_REPO` to select the control repo. Explicit command-line values take precedence.
+
+## Control repo
+
+The control repo is the source of truth. It lists the repositories to build:
 
 ```yaml
 repositories:
   - url: https://github.com/owner/repository
 ```
 
-The first build expects `.cicd/pipeline.yaml` in the target repository. Before a build is queued, the app checks that the requested commit contains valid pipeline YAML and that its Dockerfile and build context paths exist; errors are returned with the missing file or syntax problem. The format is still provisional; see the [pipeline example](examples.md). Repository branches and commits are read through Git and cached as local mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private repositories, configure Git's credential helper or another supported Git credential mechanism.
+- **Sync:** external changes are fast-forwarded into the local checkout at startup and when its GitHub push webhook arrives. Configured target repositories are then refreshed into the local cache.
+- **Duplicates:** entries that resolve to the same remote (for example, with and without a trailing `.git`) produce a warning and are refreshed once.
+- **Removal:** repositories removed from `repositories.yaml` leave the local repository list and polling snapshots on the next sync. Build history is retained. A future cleanup could add a grace period, an archive state, and a UI for reviewing and deleting archived repositories.
+- **`repo add`:** a development convenience. It adds the URL to `repositories.yaml`, commits the change, and pushes it to the control repo's remote. Configure Git credentials and a commit identity for that checkout. A failed push is reported and the local commit is kept.
+- **First startup:** choose a local control-repo location. If it is not a Git checkout, the CLI asks for its remote URL and clones it there. Setting `CICD_CONTROL_REPO` chooses the location non-interactively; a remote is still required when the location is not a checkout.
 
+A target repository defines its build in `.cicd/pipeline.yaml` (see the [pipeline example](../examples.md); the format is still provisional). Before a build is queued, the app checks that the requested commit contains valid pipeline YAML and that its Dockerfile and build-context paths exist, and reports the missing file or syntax problem. Branches and commits are read through Git and cached as mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private ones, configure Git's credential helper or another supported Git credential mechanism.
 
-## Components and queue
+## Run components
 
-The local CLI discovers repository branches and their head commits through Git, starts manual builds, accepts signed GitHub push webhooks or polls branch heads, and shows run/stage results. Each stage gets its own source copy and container; only declared outputs are transferred to dependent stages. Stage outputs and selected artifacts are kept under the workspace's `artifacts` directory.
+`cicd serve` runs a set of components in one process:
 
-Build execution runs in a worker component. Start it alone with `.\dev.bat serve worker`, or combine it with producers in one process. It claims queued jobs from the workspace SQLite database and runs their pipelines. The default is two concurrent builds; configure `build_concurrency` or pass `--worker-concurrency`.
+| Component | Purpose |
+| --- | --- |
+| `ui` | The Builds web UI and its API. |
+| `info` | The administrator Info dashboard and diagnostics API. |
+| `webhook` | GitHub push webhook listener. |
+| `poll` | Polls registered branch heads. |
+| `worker` | Claims queued jobs and runs pipelines. |
 
-To receive webhooks and poll in the same process, run `.\dev.bat serve poll webhook --poll-interval 1m`. Set `CICD_WEBHOOK_SECRET`, and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. Control-repo pushes sync its local checkout and refresh configured targets; target pushes are added to the database queue. The default listener is loopback-only. For another workspace, pass `--workspace C:\cicd-data`.
+With no component names, `serve` starts everything available. Naming one or more starts exactly those, for example `.\dev.ps1 serve ui info`. Run `cicd serve --help` for every option.
 
-If configuring webhooks is inconvenient, run `.\dev.bat serve poll` or combine polling with another component. Polling checks all registered branch heads every five minutes by default and queues builds only for changed heads; use `--poll-interval 1m` to change the interval. Repository fetches are bounded to four concurrent workers. The database queue allows up to 1,000 waiting builds by default; set `queue_size` in the workspace `config.yaml` to a different positive limit (for example, `queue_size: 5000`). This counts waiting jobs, not builds already running. If the limit is reached, webhook requests receive HTTP 503; GitHub does not automatically redeliver failed webhook deliveries, so use a larger limit or arrange delivery reconciliation if missing a webhook-triggered build is unacceptable. Polling does not advance its snapshot when enqueueing fails, so a later poll can enqueue the branch's then-current head; intermediate commits may be skipped if the branch advances meanwhile. Newly registered repositories are recorded as a baseline instead of building their existing history. Run `cicd serve --help` to see all components and options.
+- **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, Info at `/info/` (diagnostics at `/info/api/diagnostics`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
+- **Info variants:** Info serves its dashboard and diagnostics API by default. `--component api` exposes only the API. `--component ui --api-url https://host/api/diagnostics` serves only the dashboard and proxies API requests.
+- **Protected upstream:** give `--api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token. The upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy.
+- **Webhook secret:** set `CICD_WEBHOOK_SECRET` to enable webhooks in the default mode. Without it the default mode warns and skips the webhook while everything else continues. Naming `webhook` explicitly without a secret is an error.
+- **Workspace:** pass `--workspace C:\cicd-data` to use a workspace other than `CICD_WORKSPACE`.
 
-The worker and producers must use the same local workspace database. A worker crash leaves its claimed job leased; another worker retries it after the lease expires, so a partially executed pipeline may run again. Keep pipeline side effects safe to repeat. Pipeline failures are recorded as failed jobs and are not automatically retried.
+## Webhooks and polling
 
-On first startup, choose a local control-repo location. If it is not already a Git checkout, the CLI asks for its remote URL and clones it there. Set `CICD_CONTROL_REPO` to choose the location non-interactively; a remote is still required if that location is not a checkout.
+To receive webhooks and poll in one process:
 
-The local UI/API binds to loopback by default; the build queue is stored in the workspace SQLite database. The Builds page uses searchable, scrollable columns: select a repository to reveal branches, then a branch to browse its commits. It shows 20 commits at a time (up to 100 loaded); select one to see recorded builds and their stage outcomes, timings, errors, and output hashes below. Each stage expands into container setup/image selection, inbox transfer into the running container, user build steps, and output stashing, with errors shown under the phase that failed. The URL tracks the selection with routes such as `/builds/<repository>/branches/<branch>/commits/<sha>`, so refreshing or sharing the link preserves it; browser Back and Forward navigate previous selections. If a commit has no recorded build and no queued or running job, select **Build this commit** to queue one. The UI and API reject another request for that repository and commit while a job is queued or running. Repository rows retain copy-URL and open-repository actions. Set `CICD_AUTH_TOKEN` to require a bearer token for API access.
+```text
+.\dev.bat serve poll webhook --poll-interval 1m
+```
 
+Set `CICD_WEBHOOK_SECRET` and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The listener is loopback-only by default. A control-repo push syncs its local checkout and refreshes the configured targets; a target-repo push is added to the database queue.
+
+If webhooks are inconvenient, run `.\dev.bat serve poll` alone or combined with other components:
+
+- Polling checks every registered branch head, every five minutes by default (`--poll-interval 1m` changes it), and queues builds only for changed heads.
+- Repository fetches are bounded to four concurrent workers.
+- Newly registered repositories are recorded as a baseline instead of building their existing history.
+- Polling does not advance its snapshot when enqueueing fails, so a later poll can enqueue the branch's then-current head. Intermediate commits may be skipped if the branch moved in the meantime.
+- Each control-repo refresh is logged with the local SHA and any updated SHA. When the SHA changes, the event log records both commits.
+
+## Build queue and workers
+
+Producers (the UI/API, webhook, and polling) add jobs to a queue in the workspace SQLite database. A worker claims and runs them; the default is two concurrent builds (set `build_concurrency` or pass `--worker-concurrency`). Start one alone with `.\dev.bat serve worker`, or combine it with producers.
+
+- **Shared database:** the worker and producers must use the same workspace database.
+- **Queue limit:** up to 1,000 waiting builds by default. Set `queue_size` in the workspace `config.yaml` (for example `queue_size: 5000`) to change it. Only waiting jobs count, not running ones.
+- **When full:** webhook requests receive HTTP 503. GitHub does not redeliver failed deliveries automatically, so raise the limit or reconcile deliveries if a missed webhook build is unacceptable.
+- **Crashes:** a worker crash leaves its claimed job leased, and another worker retries it after the lease expires, so a partly executed pipeline may run again. Keep pipeline side effects safe to repeat.
+- **Failures:** a failed pipeline is recorded as a failed job and is not retried automatically.
+
+## Web UI
+
+The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a bearer token for API access.
+
+- The Builds page has searchable, scrollable columns: choose a repository, then a branch, then a commit. It shows 20 commits at a time (up to 100 loaded).
+- Selecting a commit shows its recorded builds with stage outcomes, timings, errors, and output hashes.
+- Each stage expands into four phases: container setup and image selection, inbox transfer into the running container, user build steps, and output stashing. Errors appear under the phase that failed.
+- The URL follows the selection (for example `/builds/<repository>/branches/<branch>/commits/<sha>`), so refreshing or sharing a link keeps it, and Back and Forward work.
+- A commit with no recorded build and no queued or running job offers **Build this commit**. The UI and API reject another request for that repository and commit while a job is queued or running.
+- Repository rows keep copy-URL and open-repository actions.
 
 ## Docker contexts
 
@@ -50,18 +120,38 @@ docker:
     windows: windows-engine
 ```
 
-The equivalent environment overrides are `CICD_DOCKER_LINUX_CONTEXT` and `CICD_DOCKER_WINDOWS_CONTEXT`. If contexts are not configured, the runner probes available Docker contexts and selects a reachable engine reporting the requested OS; it errors when the match is ambiguous. It never switches Docker Desktop modes. Docker Desktop on Windows runs only one container OS at a time, so concurrent mixed-platform builds need two independently running, addressable engines (or compatible workers). The runner makes a best-effort startup attempt only for recognized local Docker endpoints; remote engines must be started by their administrator. Windows stages use PowerShell; workspace transfers use Docker copy operations so they work across separate daemon endpoints without host bind mounts. Kubernetes, Windows physical-worker dispatch, hosted database/storage integrations, and remote secret stores remain optional deployment integrations.
+Environment overrides: `CICD_DOCKER_LINUX_CONTEXT` and `CICD_DOCKER_WINDOWS_CONTEXT`.
 
+- **No contexts configured:** the runner probes available Docker contexts and picks a reachable engine reporting the requested OS. It errors if the match is ambiguous.
+- **Never switches modes:** it does not switch Docker Desktop between Linux and Windows containers. Docker Desktop on Windows runs one container OS at a time, so concurrent mixed-platform builds need two independently running, addressable engines (or compatible workers).
+- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints. Remote engines must be started by their administrator.
+- **Windows stages:** they use PowerShell. Workspace transfers use Docker copy operations, so they work across separate daemon endpoints without host bind mounts.
+
+Kubernetes, Windows physical-worker dispatch, hosted database and storage integrations, and remote secret stores remain optional deployment integrations.
 
 ## Build-history cleanup
 
-Cleanup is an administrator CLI operation; the UI has no delete action or role-based permissions. Run `cicd runs --help` for command syntax and examples. Delete one completed run and its stored stage outputs and artifacts with `cicd runs delete [workspace] <run-id>`. Clear all completed runs with `cicd runs clear [workspace]`, which prompts for confirmation, or pass `cicd runs clear --yes [workspace]` for an intentional non-interactive cleanup. Active runs are preserved and cannot be individually deleted. The workspace defaults to `CICD_WORKSPACE`.
+Cleanup is an administrator CLI operation. The UI has no delete action or role-based permissions. The workspace defaults to `CICD_WORKSPACE`; run `cicd runs --help` for syntax and examples.
 
+```text
+cicd runs delete [workspace] <run-id>     # one completed run, with its stage outputs and artifacts
+cicd runs clear [workspace]               # all completed runs; asks for confirmation
+cicd runs clear --yes [workspace]         # same, without the prompt
+```
+
+Active runs are preserved and cannot be deleted individually.
 
 ## Operational information
 
-Operational information is available out of the box through `serve info`: it summarizes queue state, queue wait time, build start patterns, worker readiness and Docker diagnostics, and the ten most recent control-repo update events. Worker health is shared through the workspace database, so separately running worker and Info components report the same status. Instance Info shows the last heartbeat and marks workers stale if they have not checked in for 45 seconds; it reports when no worker has checked in during the last 24 hours. Polling logs each control-repo refresh and prints the local SHA and any updated SHA; when the SHA changes, the event log records both commits. We favor useful built-in views with clean reporting boundaries; future integrations (for example, exporting operational data to Splunk) can build on these without delaying current features or requiring users to assemble a monitoring stack.
+`serve info` gives an out-of-the-box view of the running instance:
 
+- queue state, queue wait time, and build start patterns,
+- worker readiness and Docker diagnostics,
+- the ten most recent control-repo update events.
+
+Worker health is shared through the workspace database, so separately running worker and Info components report the same status. Info shows each worker's last heartbeat, marks a worker stale after 45 seconds without a check-in, and reports when no worker has checked in during the last 24 hours.
+
+The design favors useful built-in views with clean reporting boundaries. Future integrations, such as exporting operational data to Splunk, can build on these without delaying current features or requiring users to assemble a monitoring stack.
 
 ## API reference
 
