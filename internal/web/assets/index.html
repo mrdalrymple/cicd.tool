@@ -141,7 +141,9 @@ async function showStage(detail, runID, stage) {
   detail.replaceChildren(element('h4', '', stage.Name + ': ' + stage.Status));
   const times = timing(stage.StartedAt, stage.FinishedAt);
   if (times) detail.append(element('p', 'metadata', times));
-  if (stage.Error) detail.append(element('p', 'stage-phase-error', 'Stage error: ' + stage.Error.split('\n')[0]));
+  // A failed phase shows its own error; repeat the stage's only if it says more.
+  const reported = (stage.Phases || []).some(phase => phase.error && (stage.Error || '').endsWith(phase.error));
+  if (stage.Error && !reported) detail.append(element('p', 'stage-phase-error', 'Stage error: ' + stage.Error));
   if (stage.OutputHash) sections.output_stashing.append(element('p', 'metadata', 'Output ' + stage.OutputHash));
   detail.append(...Object.values(sections));
   const loading = element('p', 'metadata', 'Loading logs...');
