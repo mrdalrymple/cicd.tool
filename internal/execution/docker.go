@@ -30,6 +30,7 @@ type DockerCLI struct {
 	holdMu     sync.Mutex
 	held       <-chan struct{} // closed when the WSL holder process exits
 	holdDistro func(distro string) (<-chan struct{}, error)
+	wslPath    func(ctx context.Context, distro, path string) (string, error)
 }
 
 var _ build.Docker = (*DockerCLI)(nil)
@@ -90,16 +91,16 @@ func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image str
 	return d.ForPlatform("").Build(ctx, contextDir, dockerfile, image)
 }
 
-func (d *DockerCLI) Start(ctx context.Context, image, source string) (string, error) {
-	return d.ForPlatform("").Start(ctx, image, source)
-}
-
-func (d *DockerCLI) CopyTo(ctx context.Context, container, source, destination string) error {
-	return d.ForPlatform("").CopyTo(ctx, container, source, destination)
+func (d *DockerCLI) Start(ctx context.Context, image, source, inbox string) (string, error) {
+	return d.ForPlatform("").Start(ctx, image, source, inbox)
 }
 
 func (d *DockerCLI) Exec(ctx context.Context, container, command string) (string, error) {
 	return d.ForPlatform("").Exec(ctx, container, command)
+}
+
+func (d *DockerCLI) ReleaseWorkspace(ctx context.Context, container string) error {
+	return d.ForPlatform("").ReleaseWorkspace(ctx, container)
 }
 
 func (d *DockerCLI) Remove(ctx context.Context, container string) error {

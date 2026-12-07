@@ -174,19 +174,18 @@ type Docker interface {
 	ImageExists(context.Context, string) (bool, error)
 	// Build and Exec return the combined command output, also when they fail.
 	Build(context.Context, string, string, string) (string, error)
-	Start(context.Context, string, string) (string, error)
-	CopyTo(context.Context, string, string, string) error
+	// Start runs a stage container from an image with the host source directory
+	// mounted as its workspace and the host inbox directory mounted read-only.
+	Start(ctx context.Context, image, source, inbox string) (string, error)
 	Exec(context.Context, string, string) (string, error)
+	// ReleaseWorkspace makes files the container wrote to the workspace
+	// accessible to this process. Call it before reading or deleting them.
+	ReleaseWorkspace(context.Context, string) error
 	Remove(context.Context, string) error
 }
 
 type PlatformDocker interface {
 	ForPlatform(string) Docker
-}
-
-type DockerWorkspaceTransfer interface {
-	CopyWorkspaceTo(context.Context, string, string) error
-	CopyWorkspaceFrom(context.Context, string, string) error
 }
 
 type ArtifactStore interface {
@@ -491,15 +490,18 @@ func (s *Service) stashArtifacts(ctx context.Context, root, runID string, artifa
 
 func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name string, stage pipeline.Stage, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
 	stageRoot := filepath.Join(root, "stage-"+safeName(name))
-	var source, image, containerID string
+	var source, inbox, image, containerID string
 	stageDocker := s.dockerForPlatform(stage.Platform)
-	workspaceTransfer, transfersWorkspace := stageDocker.(DockerWorkspaceTransfer)
 	defer func() {
 		if containerID == "" {
 			return
 		}
 		cleanupContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		// A failed stage may leave files that would block removing the run.
+		if err := stageDocker.ReleaseWorkspace(cleanupContext, containerID); err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("release stage workspace: %w", err))
+		}
 		if err := stageDocker.Remove(cleanupContext, containerID); err != nil {
 			returnErr = errors.Join(returnErr, fmt.Errorf("remove stage container: %w", err))
 		}
@@ -508,6 +510,10 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		source = filepath.Join(stageRoot, "source")
 		if err := copySourceTree(checkout, source); err != nil {
 			return "", fmt.Errorf("prepare isolated source: %w", err)
+		}
+		inbox = filepath.Join(stageRoot, "inbox")
+		if err := os.MkdirAll(inbox, 0o700); err != nil {
+			return "", fmt.Errorf("prepare stage inbox: %w", err)
 		}
 		if err := ensureRelative(stage.Dockerfile); err != nil {
 			return "", fmt.Errorf("dockerfile path: %w", err)
@@ -546,17 +552,12 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 			}
 			detail = "Image not found; built " + image + "."
 		}
-		containerID, err = stageDocker.Start(ctx, image, source)
+		containerID, err = stageDocker.Start(ctx, image, source, inbox)
 		if err != nil {
 			return detail, fmt.Errorf("start stage container: %w", err)
 		}
 		if containerID == "" {
 			return detail, fmt.Errorf("start stage container: Docker returned an empty container ID")
-		}
-		if transfersWorkspace {
-			if err := workspaceTransfer.CopyWorkspaceTo(ctx, containerID, source); err != nil {
-				return detail, fmt.Errorf("copy stage source into container: %w", err)
-			}
 		}
 		if stage.Platform != "" {
 			detail += " Platform " + stage.Platform + "."
@@ -568,11 +569,6 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 	if err := s.runStagePhase(ctx, stageRun, "inbox_transfer", func() (string, error) {
 		if len(stage.Inbox) == 0 {
 			return "No inbox artifacts declared.", nil
-		}
-		output, err := stageDocker.Exec(ctx, containerID, makeInboxDirectoryCommand(stage.Platform))
-		stageRun.appendLog("inbox_transfer", output)
-		if err != nil {
-			return "", fmt.Errorf("prepare container inbox: %w", err)
 		}
 		aliases := make([]string, 0, len(stage.Inbox))
 		for alias := range stage.Inbox {
@@ -588,8 +584,8 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 			if !safeAlias(alias) {
 				return "", fmt.Errorf("inbox alias %q is not a valid path name", alias)
 			}
-			if err := stageDocker.CopyTo(ctx, containerID, upstream, stageInboxPath(stage.Platform, alias)); err != nil {
-				return "", fmt.Errorf("copy inbox %q into stage container: %w", alias, err)
+			if err := copyPath(upstream, filepath.Join(inbox, alias)); err != nil {
+				return "", fmt.Errorf("copy inbox %q: %w", alias, err)
 			}
 			listing, err := listFiles(upstream)
 			if err != nil {
@@ -597,12 +593,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 			}
 			stageRun.appendLog("inbox_transfer", fmt.Sprintf("%s (from stage %s):\n%s", alias, dependency, listing))
 		}
-		output, err = stageDocker.Exec(ctx, containerID, lockInboxCommand(stage.Platform))
-		stageRun.appendLog("inbox_transfer", output)
-		if err != nil {
-			return "", fmt.Errorf("make stage inbox read-only: %w", err)
-		}
-		return "Transferred declared inbox artifacts into the running container.", nil
+		return "Placed declared inbox artifacts in the read-only inbox.", nil
 	}); err != nil {
 		return "", "", err
 	}
@@ -627,10 +618,8 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		return "", "", err
 	}
 	if err := s.runStagePhase(ctx, stageRun, "output_stashing", func() (string, error) {
-		if transfersWorkspace {
-			if err := workspaceTransfer.CopyWorkspaceFrom(ctx, containerID, source); err != nil {
-				return "", fmt.Errorf("copy stage workspace from container: %w", err)
-			}
+		if err := stageDocker.ReleaseWorkspace(ctx, containerID); err != nil {
+			return "", fmt.Errorf("release stage workspace: %w", err)
 		}
 		outputRoot := filepath.Join(stageRoot, "outbox")
 		if err := os.MkdirAll(outputRoot, 0o700); err != nil {
@@ -716,20 +705,6 @@ func stageInboxPath(platform, alias string) string {
 		return `C:\cicd\inbox\` + alias
 	}
 	return "/cicd/inbox/" + alias
-}
-
-func makeInboxDirectoryCommand(platform string) string {
-	if strings.HasPrefix(platform, "windows/") {
-		return `New-Item -ItemType Directory -Force -Path 'C:\cicd\inbox' | Out-Null`
-	}
-	return "mkdir -p /cicd/inbox"
-}
-
-func lockInboxCommand(platform string) string {
-	if strings.HasPrefix(platform, "windows/") {
-		return `Get-ChildItem -LiteralPath 'C:\cicd\inbox' -Recurse -File | ForEach-Object { $_.IsReadOnly = $true }`
-	}
-	return "chmod -R a-w /cicd/inbox"
 }
 
 func (s *Service) runStagePhase(ctx context.Context, stage *StageRun, name string, execute func() (string, error)) error {

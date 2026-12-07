@@ -133,8 +133,9 @@ Environment overrides: `CICD_DOCKER_LINUX_CONTEXT` and `CICD_DOCKER_WINDOWS_CONT
 
 - **No contexts configured:** the runner probes available Docker contexts and picks a reachable engine reporting the requested OS. It errors if the match is ambiguous.
 - **Never switches modes:** it does not switch Docker Desktop between Linux and Windows containers. Docker Desktop on Windows runs one container OS at a time, so concurrent mixed-platform builds need two independently running, addressable engines (or compatible workers).
-- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints: once while idle, and again when a build needs the engine (at most once a minute). Remote engines must be started by their administrator.
-- **Windows stages:** they use PowerShell. Workspace transfers use Docker copy operations, so they work across separate daemon endpoints without host bind mounts. The stage container is briefly stopped around each copy (and restarted when steps still need to run), because Docker cannot access the files of a running Hyper-V isolated container (the default on Windows 10 and 11). Processes still running in the container do not survive a copy.
+- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints: once while idle, and again when a build needs the engine (at most once a minute).
+- **Local engines only:** stage files are mounted from this machine, so a context pointing to a remote daemon is rejected.
+- **Windows stages:** they use PowerShell.
 
 Kubernetes, Windows physical-worker dispatch, hosted database and storage integrations, and remote secret stores remain optional deployment integrations.
 

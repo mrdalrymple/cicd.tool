@@ -2,12 +2,12 @@ package execution
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -78,19 +78,31 @@ func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image
 	return string(output), nil
 }
 
-func (d dockerPlatform) Start(ctx context.Context, image, source string) (string, error) {
-	var output []byte
-	var err error
+// Start mounts the host directories into the container, which is why only
+// engines on this machine are supported.
+func (d dockerPlatform) Start(ctx context.Context, image, source, inbox string) (string, error) {
+	workspace := dockerWorkspacePath(d.platform)
+	inboxTarget := "/cicd/inbox"
+	entrypoint, keepAlive := "sh", []string{"-c", "while :; do sleep 3600; done"}
 	if strings.HasPrefix(d.platform, "windows/") {
-		// No --rm: file transfers stop the container and it must survive that.
-		output, err = d.cli.runForPlatform(ctx, d.platform, "run", "--detach",
-			"--workdir", `C:\workspace`, "--entrypoint", "cmd.exe",
-			image, "/S", "/C", "ping -t 127.0.0.1 >NUL")
-	} else {
-		output, err = d.cli.runForPlatform(ctx, d.platform, "run", "--detach", "--rm",
-			"--workdir", "/workspace", "--entrypoint", "sh",
-			image, "-c", "while :; do sleep 3600; done")
+		inboxTarget = `C:\cicd\inbox`
+		entrypoint, keepAlive = "cmd.exe", []string{"/S", "/C", "ping -t 127.0.0.1 >NUL"}
 	}
+	workspaceMount, err := d.bindMount(ctx, source, workspace)
+	if err != nil {
+		return "", err
+	}
+	inboxMount, err := d.bindMount(ctx, inbox, inboxTarget)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"run", "--detach", "--rm",
+		"--mount", workspaceMount, "--mount", inboxMount + ",readonly",
+		// Mounted files belong to the host user, which Git otherwise rejects
+		// as "dubious ownership". The container only holds this build.
+		"--env", "GIT_CONFIG_COUNT=1", "--env", "GIT_CONFIG_KEY_0=safe.directory", "--env", "GIT_CONFIG_VALUE_0=*",
+		"--workdir", workspace, "--entrypoint", entrypoint, image}
+	output, err := d.cli.runForPlatform(ctx, d.platform, append(args, keepAlive...)...)
 	if err != nil {
 		return "", fmt.Errorf("start stage container: %w", err)
 	}
@@ -101,68 +113,63 @@ func (d dockerPlatform) Start(ctx context.Context, image, source string) (string
 	return containerID, nil
 }
 
-func (d dockerPlatform) CopyWorkspaceTo(ctx context.Context, container, source string) error {
-	sourceContents := strings.TrimRight(source, `/\`) + string(filepath.Separator) + "."
-	if err := d.copyInto(ctx, container, sourceContents, dockerWorkspacePath(d.platform)); err != nil {
-		return fmt.Errorf("copy workspace into stage container: %w", err)
+// bindMount builds a --mount value. The source is resolved on the machine that
+// runs the daemon, so it is translated for an engine inside WSL.
+func (d dockerPlatform) bindMount(ctx context.Context, source, target string) (string, error) {
+	source, err := filepath.Abs(source)
+	if err != nil {
+		return "", fmt.Errorf("resolve mount source: %w", err)
 	}
-	return nil
-}
-
-// CopyWorkspaceFrom replaces destination with the container workspace. A Windows
-// container is left stopped, so no command can run in it afterwards.
-func (d dockerPlatform) CopyWorkspaceFrom(ctx context.Context, container, destination string) error {
-	source := dockerWorkspacePath(d.platform) + "/."
-	if strings.HasPrefix(d.platform, "windows/") {
-		if err := d.stop(ctx, container); err != nil {
-			return err
+	targetOS, err := dockerPlatformOS(d.platform)
+	if err != nil {
+		return "", err
+	}
+	engine, err := d.cli.contextForPlatform(ctx, targetOS)
+	if err != nil {
+		return "", err
+	}
+	if d.cli.servedByWSL(engine) {
+		translate := d.cli.wslPath
+		if translate == nil {
+			translate = wslPath
 		}
-		// A stopped Windows container rejects a source ending in "\.". Copying
-		// the directory itself to a path that does not exist is equivalent.
-		source = dockerWorkspacePath(d.platform)
-		if err := os.RemoveAll(destination); err != nil {
-			return fmt.Errorf("clear workspace copy destination: %w", err)
-		}
-	}
-	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", container+":"+source, destination); err != nil {
-		return fmt.Errorf("copy workspace from stage container: %w", err)
-	}
-	return nil
-}
-
-func (d dockerPlatform) CopyTo(ctx context.Context, container, source, destination string) error {
-	if err := d.copyInto(ctx, container, source, destination); err != nil {
-		return fmt.Errorf("copy %q into stage container: %w", source, err)
-	}
-	return nil
-}
-
-// copyInto copies host files into a running container. Docker cannot access the
-// filesystem of a running Hyper-V container (the default isolation on Windows
-// client editions), so Windows containers are stopped for the copy.
-func (d dockerPlatform) copyInto(ctx context.Context, container, source, destination string) error {
-	windows := strings.HasPrefix(d.platform, "windows/")
-	if windows {
-		if err := d.stop(ctx, container); err != nil {
-			return err
+		if source, err = translate(ctx, d.cli.WSLDistro, source); err != nil {
+			return "", fmt.Errorf("translate mount source for WSL distro %q: %w", d.cli.WSLDistro, err)
 		}
 	}
-	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", source, container+":"+destination); err != nil {
-		return err
+	// --mount takes one CSV record, so paths containing commas need quoting.
+	var value strings.Builder
+	writer := csv.NewWriter(&value)
+	if err := writer.Write([]string{"type=bind", "source=" + source, "target=" + target}); err != nil {
+		return "", err
 	}
-	if windows {
-		if _, err := d.cli.runForPlatform(ctx, d.platform, "start", container); err != nil {
-			return fmt.Errorf("restart stage container: %w", err)
-		}
-	}
-	return nil
+	writer.Flush()
+	return strings.TrimSuffix(value.String(), "\n"), writer.Error()
 }
 
-func (d dockerPlatform) stop(ctx context.Context, container string) error {
-	if _, err := d.cli.runForPlatform(ctx, d.platform, "stop", container); err != nil {
-		return fmt.Errorf("stop stage container: %w", err)
+func wslPath(ctx context.Context, distro, path string) (string, error) {
+	output, err := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "wslpath", "-a", path).Output()
+	if err != nil {
+		return "", err
 	}
-	return nil
+	translated := strings.TrimSpace(string(output))
+	if translated == "" {
+		return "", fmt.Errorf("wslpath returned nothing for %q", path)
+	}
+	return translated, nil
+}
+
+// ReleaseWorkspace gives files written by a Linux container, which usually runs
+// as root, the owner of the mounted directory. Windows hosts need no change.
+// Using the owner as seen inside the container also suits rootless engines.
+func (d dockerPlatform) ReleaseWorkspace(ctx context.Context, container string) error {
+	if runtime.GOOS == "windows" || strings.HasPrefix(d.platform, "windows/") {
+		return nil
+	}
+	_, err := d.cli.runForPlatform(ctx, d.platform, "exec", "--user", "0",
+		"--workdir", dockerWorkspacePath(d.platform), container,
+		"sh", "-ec", `chown -R "$(stat -c %u:%g .)" .`)
+	return err
 }
 
 func (d dockerPlatform) Exec(ctx context.Context, container, command string) (string, error) {
@@ -229,11 +236,15 @@ func (d *DockerCLI) checkPlatformReady(ctx context.Context, platform string) err
 	return nil
 }
 
+func (d *DockerCLI) servedByWSL(engine dockerEngineContext) bool {
+	return d.WSLDistro != "" && engine.name != "" && engine.name == d.Contexts["linux"]
+}
+
 // keepWSLRunning holds one process open in the distro that hosts the engine.
 // WSL stops an idle distro even while Docker is serving it over TCP, which would
 // take the engine away between, or during, builds.
 func (d *DockerCLI) keepWSLRunning(engine dockerEngineContext) error {
-	if d.WSLDistro == "" || engine.name == "" || engine.name != d.Contexts["linux"] {
+	if !d.servedByWSL(engine) {
 		return nil
 	}
 	d.holdMu.Lock()
@@ -306,6 +317,9 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 		if err != nil {
 			return dockerEngineContext{}, fmt.Errorf("configured Docker context %q for %s: %w", name, targetOS, err)
 		}
+		if err := requireLocalEngine(engine); err != nil {
+			return dockerEngineContext{}, err
+		}
 		return engine, nil
 	}
 
@@ -341,7 +355,7 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 	var currentOS string
 	for _, name := range names {
 		engine, inspectErr := d.inspectContext(ctx, name)
-		if inspectErr != nil {
+		if inspectErr != nil || !isLocalDockerEndpoint(engine.host) {
 			continue
 		}
 		probeContext, cancel := context.WithTimeout(ctx, dockerContextTimeout)
@@ -466,12 +480,6 @@ func (d *DockerCLI) serverOS(ctx context.Context, engine dockerEngineContext) (s
 }
 
 func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
-	if _, err := d.run(ctx, "info", "--format", "{{.OSType}}"); err == nil {
-		return nil
-	} else if errors.Is(err, exec.ErrNotFound) {
-		return fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH", err)
-	}
-
 	engines, err := d.configuredContexts(ctx)
 	if err != nil {
 		return err
@@ -484,6 +492,9 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 		engine, err := d.inspectContext(ctx, current)
 		if err != nil {
 			return fmt.Errorf("inspect Docker context %q: %w", current, err)
+		}
+		if err := requireLocalEngine(engine); err != nil {
+			return err
 		}
 		engines = append(engines, engine)
 	}
@@ -531,6 +542,9 @@ func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineConte
 		if err != nil {
 			return nil, fmt.Errorf("inspect configured Docker context %q for %s: %w", name, targetOS, err)
 		}
+		if err := requireLocalEngine(engine); err != nil {
+			return nil, err
+		}
 		if !seen[engine.host] {
 			contexts = append(contexts, engine)
 			seen[engine.host] = true
@@ -561,7 +575,7 @@ func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineConte
 	}
 	for _, name := range names {
 		engine, err := d.inspectContext(ctx, name)
-		if err != nil {
+		if err != nil || !isLocalDockerEndpoint(engine.host) {
 			continue
 		}
 		if !seen[engine.host] {
@@ -575,9 +589,6 @@ func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineConte
 // startEngine attempts to start a local engine once, or again when retryAfter is
 // positive and that long has passed since the previous attempt.
 func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext, retryAfter time.Duration) (bool, error) {
-	if !isLocalDockerEndpoint(engine.host) {
-		return false, fmt.Errorf("context endpoint %q is not local; start the Docker daemon on its host, then retry", engine.host)
-	}
 	d.startsMu.Lock()
 	if d.starts == nil {
 		d.starts = make(map[string]*dockerStartAttempt)
@@ -612,7 +623,7 @@ func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineCon
 	defer cancel()
 	switch runtime.GOOS {
 	case "windows":
-		if d.WSLDistro != "" && engine.name != "" && engine.name == d.Contexts["linux"] {
+		if d.servedByWSL(engine) {
 			return runStartCommand(startContext, "wsl.exe", "-d", d.WSLDistro, "-u", "root", "--", "systemctl", "start", "docker")
 		}
 		if _, err := d.run(startContext, "desktop", "start", "--detach"); err == nil {
@@ -670,16 +681,21 @@ func (d *DockerCLI) waitForEngine(ctx context.Context, engine dockerEngineContex
 	}
 }
 
+func requireLocalEngine(engine dockerEngineContext) error {
+	if isLocalDockerEndpoint(engine.host) {
+		return nil
+	}
+	return fmt.Errorf("Docker context %q points to remote endpoint %q; only Docker engines on this machine are supported", engine.name, engine.host)
+}
+
 func isLocalDockerEndpoint(host string) bool {
 	endpoint, err := url.Parse(host)
 	if err != nil {
 		return false
 	}
 	switch endpoint.Scheme {
-	case "unix":
-		return runtime.GOOS != "windows"
-	case "npipe":
-		return runtime.GOOS == "windows"
+	case "unix", "npipe":
+		return true
 	case "tcp":
 		address := endpoint.Hostname()
 		ip := net.ParseIP(address)

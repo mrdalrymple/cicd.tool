@@ -148,10 +148,6 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 				return nil, nil
 			case strings.Contains(strings.Join(args, " "), "powershell.exe"):
 				return nil, nil
-			case strings.Contains(strings.Join(args, " "), " cp "),
-				strings.Contains(strings.Join(args, " "), " stop "),
-				strings.Contains(strings.Join(args, " "), " start "):
-				return nil, nil
 			default:
 				t.Fatalf("unexpected Docker command: %v", args)
 				return nil, nil
@@ -165,37 +161,20 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	if _, err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image"); err != nil {
 		t.Fatal(err)
 	}
-	container, err := windowsDocker.Start(context.Background(), "image", "source")
+	source, inbox := t.TempDir(), t.TempDir()
+	container, err := windowsDocker.Start(context.Background(), "image", source, inbox)
 	if err != nil {
-		t.Fatal(err)
-	}
-	transfer, ok := windowsDocker.(interface {
-		CopyWorkspaceTo(context.Context, string, string) error
-		CopyWorkspaceFrom(context.Context, string, string) error
-	})
-	if !ok {
-		t.Fatal("Windows Docker adapter does not support workspace transfer")
-	}
-	if err := transfer.CopyWorkspaceTo(context.Background(), container, "source"); err != nil {
-		t.Fatal(err)
-	}
-	destination := t.TempDir()
-	if err := transfer.CopyWorkspaceFrom(context.Background(), container, destination); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := windowsDocker.Exec(context.Background(), container, "Write-Output 'ok'"); err != nil {
 		t.Fatal(err)
 	}
 
-	hostSeparator := string(filepath.Separator)
 	for _, want := range []string{
 		"--context windows-engine build --platform windows/amd64",
-		"--context windows-engine run --detach --workdir C:\\workspace --entrypoint cmd.exe",
+		"--context windows-engine run --detach --rm --mount type=bind,source=" + source + `,target=C:\workspace` +
+			" --mount type=bind,source=" + inbox + `,target=C:\cicd\inbox,readonly`,
 		"--context windows-engine exec -i --workdir C:\\workspace windows-container powershell.exe -NoProfile -NonInteractive -Command",
-		"--context windows-engine cp source" + hostSeparator + ". windows-container:C:\\workspace",
-		"--context windows-engine stop windows-container",
-		"--context windows-engine start windows-container",
-		"--context windows-engine cp windows-container:C:\\workspace " + destination,
 	} {
 		found := false
 		for _, command := range commands {
@@ -206,6 +185,55 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 		}
 		if !found {
 			t.Errorf("Docker commands %q do not include %q", commands, want)
+		}
+	}
+}
+
+func TestMountSourcesAreTranslatedForTheWSLEngine(t *testing.T) {
+	var run string
+	docker := &DockerCLI{
+		Contexts:  map[string]string{"linux": "wsl-engine"},
+		WSLDistro: "Ubuntu",
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] == "context" {
+				return []byte(`[{"Endpoints":{"docker":{"Host":"tcp://127.0.0.1:2375"}}}]`), nil
+			}
+			run = strings.Join(args, " ")
+			return []byte("container"), nil
+		},
+		wslPath: func(_ context.Context, _, path string) (string, error) {
+			return "/mnt/c/" + filepath.Base(path), nil
+		},
+	}
+	if _, err := docker.ForPlatform("linux/amd64").Start(context.Background(), "image", "source", "in,box"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"--mount type=bind,source=/mnt/c/source,target=/workspace",
+		`--mount type=bind,"source=/mnt/c/in,box",target=/cicd/inbox,readonly`,
+	} {
+		if !strings.Contains(run, want) {
+			t.Errorf("run command %q does not include %q", run, want)
+		}
+	}
+}
+
+func TestRemoteDockerEnginesAreRejected(t *testing.T) {
+	docker := &DockerCLI{
+		Contexts: map[string]string{"linux": "elsewhere"},
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] != "context" {
+				t.Fatalf("remote engine was used: %v", args)
+			}
+			return []byte(`[{"Endpoints":{"docker":{"Host":"ssh://build@example.com"}}}]`), nil
+		},
+	}
+	for name, check := range map[string]func(context.Context) error{
+		"stage":  docker.ForPlatform("linux/amd64").CheckBuildReadiness,
+		"worker": docker.CheckBuildReadiness,
+	} {
+		if err := check(context.Background()); err == nil || !strings.Contains(err.Error(), "only Docker engines on this machine") {
+			t.Errorf("%s readiness = %v; want remote engine rejection", name, err)
 		}
 	}
 }

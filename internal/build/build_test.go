@@ -62,9 +62,10 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 		t.Fatalf("container image builds = %d, want one build per stage", docker.builds)
 	}
 	wantDockerEvents := []string{
-		"image-check", "image-build", "container-start", "stage-run", "container-remove",
-		"image-check", "image-build", "container-start", "inbox-ready", "inbox-copy",
-		"inbox-lock", "stage-run", "container-remove",
+		"image-check", "image-build", "container-start", "stage-run", "workspace-release",
+		"container-remove",
+		"image-check", "image-build", "container-start", "stage-run", "workspace-release",
+		"container-remove",
 	}
 	if !reflect.DeepEqual(docker.events, wantDockerEvents) {
 		t.Fatalf("Docker lifecycle events = %v, want %v", docker.events, wantDockerEvents)
@@ -341,7 +342,7 @@ type fakeDocker struct {
 
 type fakeDockerContainer struct {
 	source string
-	inbox  map[string]string
+	inbox  string
 }
 
 func (d *fakeDocker) CheckBuildReadiness(context.Context) error { return d.readinessErr }
@@ -360,40 +361,28 @@ func (d *fakeDocker) Build(context.Context, string, string, string) (string, err
 	return "image build output", nil
 }
 
-func (d *fakeDocker) Start(_ context.Context, _, source string) (string, error) {
+func (d *fakeDocker) Start(_ context.Context, _, source, inbox string) (string, error) {
 	d.events = append(d.events, "container-start")
 	if d.containers == nil {
 		d.containers = make(map[string]*fakeDockerContainer)
 	}
 	d.nextID++
 	id := "container-" + strconv.Itoa(d.nextID)
-	d.containers[id] = &fakeDockerContainer{source: source, inbox: make(map[string]string)}
+	d.containers[id] = &fakeDockerContainer{source: source, inbox: inbox}
 	return id, nil
 }
 
-func (d *fakeDocker) CopyTo(_ context.Context, container, source, destination string) error {
-	d.events = append(d.events, "inbox-copy")
-	d.containers[container].inbox[filepath.Base(destination)] = source
+func (d *fakeDocker) ReleaseWorkspace(context.Context, string) error {
+	d.events = append(d.events, "workspace-release")
 	return nil
 }
 
 func (d *fakeDocker) Exec(_ context.Context, container, command string) (string, error) {
-	if strings.Contains(command, "/cicd/inbox") {
-		return "", d.exec(container, command)
-	}
 	return "output of " + command, d.exec(container, command)
 }
 
 func (d *fakeDocker) exec(container, command string) error {
 	current := d.containers[container]
-	if command == "mkdir -p /cicd/inbox" {
-		d.events = append(d.events, "inbox-ready")
-		return nil
-	}
-	if command == "chmod -R a-w /cicd/inbox" {
-		d.events = append(d.events, "inbox-lock")
-		return nil
-	}
 	d.events = append(d.events, "stage-run")
 	d.runs = append(d.runs, command)
 	if command == d.failStage {
@@ -405,10 +394,7 @@ func (d *fakeDocker) exec(container, command string) error {
 		}
 		return os.WriteFile(filepath.Join(current.source, "app.bin"), []byte("build output"), 0o700)
 	}
-	inputRoot, exists := current.inbox["binaries"]
-	if !exists {
-		return os.ErrNotExist
-	}
+	inputRoot := filepath.Join(current.inbox, "binaries")
 	input, err := os.ReadFile(filepath.Join(inputRoot, "app.bin"))
 	if err != nil {
 		return err
