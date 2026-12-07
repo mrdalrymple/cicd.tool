@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -81,7 +82,8 @@ func (d dockerPlatform) Start(ctx context.Context, image, source string) (string
 	var output []byte
 	var err error
 	if strings.HasPrefix(d.platform, "windows/") {
-		output, err = d.cli.runForPlatform(ctx, d.platform, "run", "--detach", "--rm",
+		// No --rm: file transfers stop the container and it must survive that.
+		output, err = d.cli.runForPlatform(ctx, d.platform, "run", "--detach",
 			"--workdir", `C:\workspace`, "--entrypoint", "cmd.exe",
 			image, "/S", "/C", "ping -t 127.0.0.1 >NUL")
 	} else {
@@ -101,28 +103,64 @@ func (d dockerPlatform) Start(ctx context.Context, image, source string) (string
 
 func (d dockerPlatform) CopyWorkspaceTo(ctx context.Context, container, source string) error {
 	sourceContents := strings.TrimRight(source, `/\`) + string(filepath.Separator) + "."
-	destination := container + ":" + dockerWorkspacePath(d.platform)
-	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", sourceContents, destination); err != nil {
+	if err := d.copyInto(ctx, container, sourceContents, dockerWorkspacePath(d.platform)); err != nil {
 		return fmt.Errorf("copy workspace into stage container: %w", err)
 	}
 	return nil
 }
 
+// CopyWorkspaceFrom replaces destination with the container workspace. A Windows
+// container is left stopped, so no command can run in it afterwards.
 func (d dockerPlatform) CopyWorkspaceFrom(ctx context.Context, container, destination string) error {
-	separator := "/"
+	source := dockerWorkspacePath(d.platform) + "/."
 	if strings.HasPrefix(d.platform, "windows/") {
-		separator = `\`
+		if err := d.stop(ctx, container); err != nil {
+			return err
+		}
+		// A stopped Windows container rejects a source ending in "\.". Copying
+		// the directory itself to a path that does not exist is equivalent.
+		source = dockerWorkspacePath(d.platform)
+		if err := os.RemoveAll(destination); err != nil {
+			return fmt.Errorf("clear workspace copy destination: %w", err)
+		}
 	}
-	source := container + ":" + dockerWorkspacePath(d.platform) + separator + "."
-	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", source, destination); err != nil {
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", container+":"+source, destination); err != nil {
 		return fmt.Errorf("copy workspace from stage container: %w", err)
 	}
 	return nil
 }
 
 func (d dockerPlatform) CopyTo(ctx context.Context, container, source, destination string) error {
-	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", source, container+":"+destination); err != nil {
+	if err := d.copyInto(ctx, container, source, destination); err != nil {
 		return fmt.Errorf("copy %q into stage container: %w", source, err)
+	}
+	return nil
+}
+
+// copyInto copies host files into a running container. Docker cannot access the
+// filesystem of a running Hyper-V container (the default isolation on Windows
+// client editions), so Windows containers are stopped for the copy.
+func (d dockerPlatform) copyInto(ctx context.Context, container, source, destination string) error {
+	windows := strings.HasPrefix(d.platform, "windows/")
+	if windows {
+		if err := d.stop(ctx, container); err != nil {
+			return err
+		}
+	}
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "cp", source, container+":"+destination); err != nil {
+		return err
+	}
+	if windows {
+		if _, err := d.cli.runForPlatform(ctx, d.platform, "start", container); err != nil {
+			return fmt.Errorf("restart stage container: %w", err)
+		}
+	}
+	return nil
+}
+
+func (d dockerPlatform) stop(ctx context.Context, container string) error {
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "stop", container); err != nil {
+		return fmt.Errorf("stop stage container: %w", err)
 	}
 	return nil
 }

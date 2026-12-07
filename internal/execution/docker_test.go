@@ -148,7 +148,9 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 				return nil, nil
 			case strings.Contains(strings.Join(args, " "), "powershell.exe"):
 				return nil, nil
-			case strings.Contains(strings.Join(args, " "), " cp "):
+			case strings.Contains(strings.Join(args, " "), " cp "),
+				strings.Contains(strings.Join(args, " "), " stop "),
+				strings.Contains(strings.Join(args, " "), " start "):
 				return nil, nil
 			default:
 				t.Fatalf("unexpected Docker command: %v", args)
@@ -177,7 +179,8 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	if err := transfer.CopyWorkspaceTo(context.Background(), container, "source"); err != nil {
 		t.Fatal(err)
 	}
-	if err := transfer.CopyWorkspaceFrom(context.Background(), container, "source"); err != nil {
+	destination := t.TempDir()
+	if err := transfer.CopyWorkspaceFrom(context.Background(), container, destination); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := windowsDocker.Exec(context.Background(), container, "Write-Output 'ok'"); err != nil {
@@ -187,10 +190,12 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	hostSeparator := string(filepath.Separator)
 	for _, want := range []string{
 		"--context windows-engine build --platform windows/amd64",
-		"--context windows-engine run --detach --rm --workdir C:\\workspace --entrypoint cmd.exe",
+		"--context windows-engine run --detach --workdir C:\\workspace --entrypoint cmd.exe",
 		"--context windows-engine exec -i --workdir C:\\workspace windows-container powershell.exe -NoProfile -NonInteractive -Command",
 		"--context windows-engine cp source" + hostSeparator + ". windows-container:C:\\workspace",
-		"--context windows-engine cp windows-container:C:\\workspace" + hostSeparator + ". source",
+		"--context windows-engine stop windows-container",
+		"--context windows-engine start windows-container",
+		"--context windows-engine cp windows-container:C:\\workspace " + destination,
 	} {
 		found := false
 		for _, command := range commands {
