@@ -211,6 +211,13 @@ Deleted-ref webhook behavior remains open. The current GitHub adapter rejects de
 
 ### Phase 3 — Kubernetes/worker execution and local web UI
 
+Intended source transfer for Kubernetes (not yet implemented): the stage pod clones the repository itself, where local Docker mounts a host copy. Recommended design, still to be confirmed:
+
+- Clone the run's exact commit, not a branch, so every stage builds the same source.
+- Give the read-only Git credential, from a Kubernetes Secret, only to an init container that clones into a volume shared with the build container. Build steps run repository code and must not be able to read it.
+- Leave no credential in `.git/config`, logs, or the shared volume.
+- Move inbox and outbox files through the artifact store; cloning only provides source.
+
 - Add Kubernetes execution for scalable Linux workloads and a registered Windows worker-agent path for Windows container workloads.
 - Add a web UI focused on repository/build search and run detail visualization.
 - Add an administrator-oriented `serve info` view for queue and build timing trends, backed by an observer-friendly operational reporting interface.
