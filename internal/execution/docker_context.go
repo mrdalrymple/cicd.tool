@@ -148,7 +148,9 @@ func (d dockerPlatform) bindMount(ctx context.Context, source, target string) (s
 }
 
 func wslPath(ctx context.Context, distro, path string) (string, error) {
-	output, err := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "wslpath", "-a", path).Output()
+	command := exec.CommandContext(ctx, "wsl.exe", "-d", distro, "--exec", "wslpath", "-a", path)
+	detachConsole(command)
+	output, err := command.Output()
 	if err != nil {
 		return "", err
 	}
@@ -270,6 +272,7 @@ func (d *DockerCLI) keepWSLRunning(engine dockerEngineContext) error {
 
 func holdWSLDistro(distro string) (<-chan struct{}, error) {
 	command := exec.Command("wsl.exe", "-d", distro, "--exec", "cat")
+	detachConsole(command)
 	// cat runs until its input closes, which happens however this process ends,
 	// so the distro is never held after the service is gone.
 	input, err := command.StdinPipe()

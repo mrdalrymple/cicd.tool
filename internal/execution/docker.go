@@ -65,6 +65,7 @@ func launchDockerDesktopWindows() error {
 
 func runStartCommand(ctx context.Context, executable string, args ...string) error {
 	command := exec.CommandContext(ctx, executable, args...)
+	detachConsole(command)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s %s: %w: %s", executable, strings.Join(args, " "), err, strings.TrimSpace(string(output)))
