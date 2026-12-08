@@ -25,7 +25,7 @@ button,input{font:inherit}
 .info-icon{display:inline-flex;margin-left:.35rem;vertical-align:middle;color:#555;cursor:help}
 .info-icon[hidden]{display:none}
 .count{font-weight:400;color:#555}
-#branches-status:empty,#commits-status:empty{display:none}
+#repository-status:empty,#branches-status:empty,#commits-status:empty{display:none}
 .repository-select:hover,.branch:hover,.commit:hover{background:#f2f6fb}
 button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9dc}
 .repository-actions{display:inline-flex;gap:.15rem;flex:none}
@@ -61,7 +61,7 @@ article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 
 <section id="blocked" aria-label="Blocked builds"></section>
 <div class="repository-explorer">
 <section class="explorer-panel" aria-labelledby="repositories-heading">
-<h2 id="repositories-heading">Repositories</h2>
+<h2 id="repositories-heading">Repositories <span id="repositories-count" class="count"></span></h2>
 <label for="repository-filter">Filter repositories</label>
 <input id="repository-filter" class="repository-filter" type="search" autocomplete="off">
 <p id="repository-status" role="status">Loading repositories...</p>
@@ -298,8 +298,8 @@ function renderRepositories() {
     item.append(select, actions);
     list.append(item);
   }
-  if (!visible.length && repositories.length) status.textContent = 'No repositories match that filter.';
-  else status.textContent = repositories.length + ' repositories';
+  document.getElementById('repositories-count').textContent = '(' + repositories.length + ')';
+  status.textContent = !visible.length && repositories.length ? 'No repositories match that filter.' : '';
 }
 function selectRepository(repository, updateHistory = true) {
   selectedRepository = repository;
@@ -615,6 +615,7 @@ fetch('/api/repositories')
     return response.json();
   }).then(data => {
     repositories = data;
+    document.getElementById('repositories-count').textContent = '(' + repositories.length + ')';
     refreshBlocked();
     setInterval(refreshBlocked, 5000);
     if (repositories.length === 0) {
