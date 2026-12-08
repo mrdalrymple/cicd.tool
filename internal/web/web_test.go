@@ -39,6 +39,10 @@ func (testStore) RunsForCommit(context.Context, string, string) ([]build.Run, er
 		Status: "succeeded", Trigger: "manual", StartedAt: time.Unix(1, 0).UTC(), Attempts: 1}}, nil
 }
 
+func (testStore) LatestRunStatuses(context.Context, string) (map[string]string, error) {
+	return map[string]string{strings.Repeat("a", 40): "succeeded", strings.Repeat("b", 40): "failed"}, nil
+}
+
 func (testStore) StageLogs(_ context.Context, runID, name string) (map[string]string, bool, error) {
 	if runID != "run-1" || name != "build" {
 		return nil, false, nil
@@ -183,7 +187,8 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet,
 		"/api/repositories/repo-1/commits?branch=main", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"message":"first"`) {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"message":"first"`) ||
+		!strings.Contains(response.Body.String(), `"build_status":{"`+strings.Repeat("a", 40)+`":"succeeded"}`) {
 		t.Fatalf("repository commits response = %d %q", response.Code, response.Body.String())
 	}
 	response = httptest.NewRecorder()

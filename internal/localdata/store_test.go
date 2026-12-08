@@ -356,3 +356,30 @@ func TestStoreReturnsStageLogsAndExecutionOrder(t *testing.T) {
 		t.Fatalf("unknown stage found = %v, err = %v", found, err)
 	}
 }
+
+func TestLatestRunStatusesReportsNewestRunPerCommit(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, run := range []build.Run{
+		// Saved newest first, within one second, so order must come from the time.
+		{ID: "new", Repository: "repo", Commit: "a", Status: "succeeded", StartedAt: start.Add(time.Millisecond)},
+		{ID: "old", Repository: "repo", Commit: "a", Status: "failed", StartedAt: start},
+		{ID: "other", Repository: "elsewhere", Commit: "b", Status: "failed", StartedAt: start},
+	} {
+		if err := store.SaveRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statuses, err := store.LatestRunStatuses(ctx, "repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 1 || statuses["a"] != "succeeded" {
+		t.Fatalf("statuses = %v, want only commit a succeeded", statuses)
+	}
+}

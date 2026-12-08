@@ -13,6 +13,7 @@ type Store interface {
 	Repositories(context.Context) ([]build.Repository, error)
 	Runs(context.Context, string) ([]build.Run, error)
 	RunsForCommit(context.Context, string, string) ([]build.Run, error)
+	LatestRunStatuses(context.Context, string) (map[string]string, error)
 	Stages(context.Context, string) ([]build.StageRun, error)
 	StageLogs(context.Context, string, string) (map[string]string, bool, error)
 }

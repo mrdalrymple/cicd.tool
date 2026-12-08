@@ -113,7 +113,18 @@ func (h Handler) repositoryCommits(writer http.ResponseWriter, request *http.Req
 	if commits == nil {
 		commits = []build.Commit{}
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"commits": commits})
+	statuses, err := h.Store.LatestRunStatuses(request.Context(), repository.ID)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	buildStatus := map[string]string{}
+	for _, commit := range commits {
+		if status, ok := statuses[commit.SHA]; ok {
+			buildStatus[commit.SHA] = status
+		}
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"commits": commits, "build_status": buildStatus})
 }
 
 func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request, repository build.Repository, commit string) {

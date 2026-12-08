@@ -336,6 +336,31 @@ func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) 
 	return result, nil
 }
 
+// LatestRunStatuses returns the status of the most recently started run of each
+// commit in a repository. Commits without a run are absent.
+func (s *Store) LatestRunStatuses(ctx context.Context, repositoryID string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT commit_sha,status FROM runs
+		WHERE repository_id=? ORDER BY julianday(started_at) DESC`, repositoryID)
+	if err != nil {
+		return nil, fmt.Errorf("list build statuses for repository %q: %w", repositoryID, err)
+	}
+	defer rows.Close()
+	result := map[string]string{}
+	for rows.Next() {
+		var commit, status string
+		if err := rows.Scan(&commit, &status); err != nil {
+			return nil, fmt.Errorf("read build status: %w", err)
+		}
+		if _, seen := result[commit]; !seen {
+			result[commit] = status
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate build statuses: %w", err)
+	}
+	return result, nil
+}
+
 // StageLogs returns a stage's collected output by phase name. The boolean is
 // false when the run has no such stage.
 func (s *Store) StageLogs(ctx context.Context, runID, name string) (map[string]string, bool, error) {

@@ -104,7 +104,7 @@
           {"name": "branch", "in": "query", "required": true, "description": "Branch name; must be one of the repository's branches.", "schema": {"type": "string"}}
         ],
         "responses": {
-          "200": {"description": "Commits on the branch.", "content": {"application/json": {"schema": {"type": "object", "properties": {"commits": {"type": "array", "items": {"$ref": "#/components/schemas/Commit"}}}}}}},
+          "200": {"description": "Commits on the branch.", "content": {"application/json": {"schema": {"type": "object", "properties": {"commits": {"type": "array", "items": {"$ref": "#/components/schemas/Commit"}}, "build_status": {"type": "object", "description": "Status of the most recent build, keyed by commit SHA. Commits without a build are absent.", "additionalProperties": {"type": "string"}}}}}}},
           "400": {"$ref": "#/components/responses/Error"},
           "404": {"$ref": "#/components/responses/Error"},
           "500": {"$ref": "#/components/responses/Error"},
