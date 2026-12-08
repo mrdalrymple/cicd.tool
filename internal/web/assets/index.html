@@ -39,11 +39,10 @@ article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 
 .stage-phase-error,.build-error{color:#a00}
 .build-stages{display:grid;grid-template-columns:14rem minmax(0,1fr);gap:1rem;border-top:1px solid #ddd;padding-top:.75rem}
 .stage-list{display:flex;flex-direction:column;gap:.35rem;margin:0;padding:0;list-style:none}
-.stage-select{width:100%;padding:.5rem;text-align:left;overflow-wrap:anywhere;border:1px solid transparent;border-radius:.25rem;background:none;cursor:pointer}
+.stage-select{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;width:100%;padding:.5rem;text-align:left;overflow-wrap:anywhere;border:1px solid transparent;border-radius:.25rem;background:none;cursor:pointer}
 .stage-select:hover{background:#f2f6fb}
-.stage-status{display:block;color:#555;font-size:.85rem}
-.stage-status-failed{color:#a00}
-.stage-status-succeeded{color:#1a7f37}
+article h3,.stage-detail h4,.stage-section summary{overflow-wrap:anywhere}
+article h3 .build-icon,.stage-detail h4 .build-icon,.stage-section summary .build-icon{margin:0 0 0 .4rem;vertical-align:text-bottom}
 .stage-detail{min-width:0}
 .stage-detail h4{margin:.25rem 0}
 .stage-section{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;margin:.5rem 0}
@@ -123,6 +122,29 @@ function element(tag, className, text) {
   if (text) node.textContent = text;
   return node;
 }
+const circle = '<circle cx="12" cy="12" r="9"></circle>';
+const statusShapes = {
+  succeeded: '<path d="m8 12 3 3 5-6"></path>',
+  failed: '<path d="m9 9 6 6M15 9l-6 6"></path>',
+  running: '<path d="M12 7v5l3 2"></path>'
+};
+// Any other status (none, pending, skipped) shows as an empty circle.
+function setStatusIcon(icon, status, label) {
+  icon.className = 'build-icon build-icon-' + (statusShapes[status] ? status : 'none');
+  icon.title = label;
+  icon.setAttribute('role', 'img');
+  icon.setAttribute('aria-label', label);
+  icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + circle + (statusShapes[status] || '') + '</svg>';
+}
+function statusIcon(status) {
+  const icon = element('span');
+  const label = !status || status === 'pending' ? 'Not run' : status[0].toUpperCase() + status.slice(1);
+  setStatusIcon(icon, status, label);
+  return icon;
+}
+function setBuildIcon(icon, status) {
+  setStatusIcon(icon, status, status ? 'Latest build: ' + status : 'No build');
+}
 function timing(started, finished) {
   // Unset times arrive as the year-one zero value.
   const isSet = value => value && !value.startsWith('0001-');
@@ -133,8 +155,10 @@ function timing(started, finished) {
 function stageSection(title, stage, phaseName) {
   const phase = (stage.Phases || []).find(candidate => candidate.name === phaseName);
   const section = element('details', 'stage-section');
-  const status = phase ? phase.status : 'not recorded';
-  section.append(element('summary', '', title + ': ' + status));
+  const status = phase ? phase.status : '';
+  const summary = element('summary', '', title);
+  summary.append(statusIcon(status));
+  section.append(summary);
   section.open = phaseName === 'stage_run' || status === 'failed';
   if (!phase) return section;
   section.append(element('p', 'metadata', phaseLabel(phase.name) +
@@ -150,7 +174,9 @@ async function showStage(detail, runID, stage) {
     stage_run: stageSection('Logs', stage, 'stage_run'),
     output_stashing: stageSection('Outbox', stage, 'output_stashing')
   };
-  detail.replaceChildren(element('h4', '', stage.Name + ': ' + stage.Status));
+  const heading = element('h4', '', stage.Name);
+  heading.append(statusIcon(stage.Status));
+  detail.replaceChildren(heading);
   const times = timing(stage.StartedAt, stage.FinishedAt);
   if (times) detail.append(element('p', 'metadata', times));
   // A failed phase shows its own error; repeat the stage's only if it says more.
@@ -187,11 +213,12 @@ function stageBrowser(runID, stages) {
     for (const [name, button] of buttons) button.setAttribute('aria-pressed', String(name === stage.Name));
     showStage(detail, runID, stage);
   };
-  stages.forEach((stage, index) => {
+  // Stages arrive in dependency order, with ties broken by name.
+  stages.forEach(stage => {
     const item = element('li');
-    const button = element('button', 'stage-select', (index + 1) + '. ' + stage.Name);
+    const button = element('button', 'stage-select');
     button.type = 'button';
-    button.append(element('span', 'stage-status stage-status-' + stage.Status, stage.Status));
+    button.append(element('span', '', stage.Name), statusIcon(stage.Status));
     button.addEventListener('click', () => select(stage));
     buttons.set(stage.Name, button);
     item.append(button);
@@ -201,21 +228,6 @@ function stageBrowser(runID, stages) {
   select(stages.find(stage => stage.Name === selectedStages.get(runID)) ||
     stages.find(stage => stage.Status === 'failed') || stages[0]);
   return container;
-}
-const circle = '<circle cx="12" cy="12" r="9"></circle>';
-const buildIcons = {
-  none: ['No build', circle],
-  succeeded: ['Latest build succeeded', circle + '<path d="m8 12 3 3 5-6"></path>'],
-  failed: ['Latest build failed', circle + '<path d="m9 9 6 6M15 9l-6 6"></path>'],
-  running: ['Latest build is running', circle + '<path d="M12 7v5l3 2"></path>']
-};
-function setBuildIcon(icon, status) {
-  const key = status || 'none';
-  const [label, shapes] = buildIcons[key] || ['Latest build: ' + key, circle];
-  icon.className = 'build-icon build-icon-' + key;
-  icon.title = label;
-  icon.setAttribute('aria-label', label);
-  icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + shapes + '</svg>';
 }
 function updateSelectionURL(repositoryID, branch, commit) {
   const url = new URL(location.href);
@@ -379,7 +391,6 @@ function renderCommits(commitList) {
     button.className = 'commit';
     button.dataset.sha = commit.sha;
     const icon = element('span');
-    icon.setAttribute('role', 'img');
     setBuildIcon(icon, buildStatuses[commit.sha]);
     button.append(icon, element('span', '', shortSHA(commit.sha) + ' - ' + commit.message));
     button.title = commit.message;
@@ -443,7 +454,8 @@ async function loadBuilds(sha, updateHistory = true) {
     for (const build of data.builds) {
       const card = document.createElement('article');
       const heading = document.createElement('h3');
-      heading.textContent = build.run.Status + ' build - ' + build.run.ID;
+      heading.textContent = build.run.ID;
+      heading.append(statusIcon(build.run.Status));
       const metadata = document.createElement('p');
       metadata.className = 'metadata';
       metadata.textContent = 'Trigger: ' + build.run.Trigger + ' | Attempts: ' + build.run.Attempts +
