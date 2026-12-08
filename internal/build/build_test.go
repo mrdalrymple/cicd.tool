@@ -266,6 +266,42 @@ func TestImageInputIdentityIncludesDockerfileSelectionAndContent(t *testing.T) {
 	}
 }
 
+func TestImageInputIdentityIgnoresGitMetadata(t *testing.T) {
+	contextDir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(contextDir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity := func() string {
+		hash, err := hashImageInput(contextDir, filepath.Join(contextDir, "Dockerfile"), "Dockerfile")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	write("Dockerfile", "FROM scratch\n")
+	write("src/main.c", "one")
+	first := identity()
+	write(".git/index", "first clone")
+	write("vendor/lib/.git", "gitdir: elsewhere")
+	write("vendor/lib/a.c", "")
+	second := identity()
+	write(".git/index", "second clone")
+	write("vendor/lib/.git", "gitdir: other")
+	if identity() != second {
+		t.Fatal("image identity changed with Git metadata")
+	}
+	write("src/main.c", "two")
+	if identity() == first || identity() == second {
+		t.Fatal("image identity did not include source content")
+	}
+}
+
 type fakeGit struct {
 	repo       Repository
 	operations []string

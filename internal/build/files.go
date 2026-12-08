@@ -129,6 +129,14 @@ func hashDirectory(root string) (string, error) {
 		if err != nil {
 			return err
 		}
+		// Git metadata differs between clones of the same commit, which
+		// would give every build a new image tag.
+		if path != root && entry.Name() == ".git" {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("symbolic link %q is not allowed in build context", path)
 		}
