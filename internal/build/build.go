@@ -562,7 +562,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		if stage.Platform != "" {
 			detail += " Platform " + stage.Platform + "."
 		}
-		return detail + " Container is running.", nil
+		return detail, nil
 	}); err != nil {
 		return "", "", err
 	}
