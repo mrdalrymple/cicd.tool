@@ -54,15 +54,20 @@ func (d dockerPlatform) CheckBuildReadiness(ctx context.Context) error {
 	return d.cli.checkPlatformReady(ctx, d.platform)
 }
 
-func (d dockerPlatform) ImageExists(ctx context.Context, image string) (bool, error) {
-	output, err := d.cli.runForPlatform(ctx, d.platform, "image", "ls", "--quiet", image)
+// ImageHashLabel records the Dockerfile hash on built images so they can be
+// found again by ImageExists.
+const ImageHashLabel = "cicd.dockerfile-hash"
+
+func (d dockerPlatform) ImageExists(ctx context.Context, hash string) (bool, error) {
+	output, err := d.cli.runForPlatform(ctx, d.platform, "image", "ls", "--quiet",
+		"--filter", "label="+ImageHashLabel+"="+hash)
 	if err != nil {
-		return false, fmt.Errorf("check local Docker image %q: %w", image, err)
+		return false, fmt.Errorf("check local Docker images labeled %s=%s: %w", ImageHashLabel, hash, err)
 	}
 	return strings.TrimSpace(string(output)) != "", nil
 }
 
-func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string) (string, error) {
+func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image, hash string) (string, error) {
 	if err := d.CheckBuildReadiness(ctx); err != nil {
 		return "", err
 	}
@@ -70,7 +75,7 @@ func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image
 	if d.platform != "" {
 		args = append(args, "--platform", d.platform)
 	}
-	args = append(args, "--tag", image, "--file", dockerfile, contextDir)
+	args = append(args, "--tag", image, "--label", ImageHashLabel+"="+hash, "--file", dockerfile, contextDir)
 	output, err := d.cli.runForPlatform(ctx, d.platform, args...)
 	if err != nil {
 		return string(output), fmt.Errorf("docker build: %w", err)

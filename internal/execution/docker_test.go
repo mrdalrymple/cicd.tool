@@ -158,7 +158,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	if err := windowsDocker.CheckBuildReadiness(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image"); err != nil {
+	if _, err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image", "abc123"); err != nil {
 		t.Fatal(err)
 	}
 	source, inbox := t.TempDir(), t.TempDir()
@@ -171,7 +171,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	}
 
 	for _, want := range []string{
-		"--context windows-engine build --platform windows/amd64",
+		"--context windows-engine build --platform windows/amd64 --tag image --label cicd.dockerfile-hash=abc123",
 		"--context windows-engine run --detach --rm --mount type=bind,source=" + source + `,target=C:\workspace` +
 			" --mount type=bind,source=" + inbox + `,target=C:\cicd\inbox,readonly`,
 		"--context windows-engine exec -i --workdir C:\\workspace windows-container powershell.exe -NoProfile -NonInteractive -Command",

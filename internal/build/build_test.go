@@ -222,83 +222,31 @@ func TestTriggerRejectsNonImmutableCommitReference(t *testing.T) {
 	}
 }
 
-func TestImageInputIdentityIncludesDockerfileSelectionAndContent(t *testing.T) {
-	root := t.TempDir()
-	contextDir := filepath.Join(root, "context")
-	if err := os.MkdirAll(contextDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	dockerfile := filepath.Join(root, "Dockerfile")
+func TestImageInputIdentityIsDockerfileContentAndPlatform(t *testing.T) {
+	dockerfile := filepath.Join(t.TempDir(), "Dockerfile")
 	if err := os.WriteFile(dockerfile, []byte("FROM scratch\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	first, err := hashImageInput(contextDir, dockerfile, "Dockerfile")
-	if err != nil {
-		t.Fatal(err)
+	hash := func(platform string) string {
+		t.Helper()
+		value, err := hashImageInput(dockerfile, platform)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
 	}
-	second, err := hashImageInput(contextDir, dockerfile, "build/Dockerfile")
-	if err != nil {
-		t.Fatal(err)
+	first := hash("")
+	if hash("") != first {
+		t.Fatal("image identity is not stable for unchanged input")
 	}
-	if first == second {
-		t.Fatal("image identity did not include Dockerfile selection")
-	}
-	linuxImage, err := hashImageInput(contextDir, dockerfile, "Dockerfile", "linux/amd64")
-	if err != nil {
-		t.Fatal(err)
-	}
-	windowsImage, err := hashImageInput(contextDir, dockerfile, "Dockerfile", "windows/amd64")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if linuxImage == windowsImage {
+	if hash("linux/amd64") == hash("windows/amd64") {
 		t.Fatal("image identity did not include the target platform")
 	}
 	if err := os.WriteFile(dockerfile, []byte("FROM alpine\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	third, err := hashImageInput(contextDir, dockerfile, "Dockerfile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first == third {
-		t.Fatal("image identity did not include Dockerfile content outside build context")
-	}
-}
-
-func TestImageInputIdentityIgnoresGitMetadata(t *testing.T) {
-	contextDir := t.TempDir()
-	write := func(name, content string) {
-		path := filepath.Join(contextDir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	identity := func() string {
-		hash, err := hashImageInput(contextDir, filepath.Join(contextDir, "Dockerfile"), "Dockerfile")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return hash
-	}
-	write("Dockerfile", "FROM scratch\n")
-	write("src/main.c", "one")
-	first := identity()
-	write(".git/index", "first clone")
-	write("vendor/lib/.git", "gitdir: elsewhere")
-	write("vendor/lib/a.c", "")
-	second := identity()
-	write(".git/index", "second clone")
-	write("vendor/lib/.git", "gitdir: other")
-	if identity() != second {
-		t.Fatal("image identity changed with Git metadata")
-	}
-	write("src/main.c", "two")
-	if identity() == first || identity() == second {
-		t.Fatal("image identity did not include source content")
+	if hash("") == first {
+		t.Fatal("image identity did not include Dockerfile content")
 	}
 }
 
@@ -388,7 +336,7 @@ func (d *fakeDocker) ImageExists(context.Context, string) (bool, error) {
 	return d.existingImage, nil
 }
 
-func (d *fakeDocker) Build(context.Context, string, string, string) (string, error) {
+func (d *fakeDocker) Build(context.Context, string, string, string, string) (string, error) {
 	d.events = append(d.events, "image-build")
 	d.builds++
 	if d.failBuild {

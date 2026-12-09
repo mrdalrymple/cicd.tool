@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -123,80 +122,14 @@ func listFiles(root string) (string, error) {
 	return listing.String(), nil
 }
 
-func hashDirectory(root string) (string, error) {
-	var paths []string
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		// Git metadata differs between clones of the same commit, which
-		// would give every build a new image tag.
-		if path != root && entry.Name() == ".git" {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symbolic link %q is not allowed in build context", path)
-		}
-		if path != root {
-			paths = append(paths, path)
-		}
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	sort.Strings(paths)
-	hash := sha256.New()
-	for _, path := range paths {
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return "", err
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			return "", err
-		}
-		kind := "file"
-		if info.IsDir() {
-			kind = "dir"
-		}
-		if _, err := fmt.Fprintf(hash, "%s\x00%s\x00%o\x00", filepath.ToSlash(rel), kind, info.Mode().Perm()); err != nil {
-			return "", err
-		}
-		if info.IsDir() {
-			continue
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return "", err
-		}
-		if _, err := io.Copy(hash, file); err != nil {
-			file.Close()
-			return "", err
-		}
-		if err := file.Close(); err != nil {
-			return "", err
-		}
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
-}
-
-func hashImageInput(contextDir, dockerfile, dockerfilePath string, platform ...string) (string, error) {
-	contextHash, err := hashDirectory(contextDir)
-	if err != nil {
-		return "", err
-	}
+// hashImageInput identifies an image by the Dockerfile's contents and the
+// target platform. The build context is deliberately not part of the identity.
+func hashImageInput(dockerfile string, platform ...string) (string, error) {
 	content, err := os.ReadFile(dockerfile)
 	if err != nil {
 		return "", err
 	}
 	hash := sha256.New()
-	if _, err := fmt.Fprintf(hash, "%s\x00%s\x00", dockerfilePath, contextHash); err != nil {
-		return "", err
-	}
 	if _, err := hash.Write(content); err != nil {
 		return "", err
 	}

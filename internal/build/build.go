@@ -171,9 +171,12 @@ type RepositoryGit interface {
 
 type Docker interface {
 	CheckBuildReadiness(context.Context) error
-	ImageExists(context.Context, string) (bool, error)
+	// ImageExists reports whether an image labeled with the input hash is
+	// already in the engine's image store.
+	ImageExists(ctx context.Context, hash string) (bool, error)
+	// Build labels the image with the input hash so ImageExists can find it.
 	// Build and Exec return the combined command output, also when they fail.
-	Build(context.Context, string, string, string) (string, error)
+	Build(ctx context.Context, contextDir, dockerfile, image, hash string) (string, error)
 	// Start runs a stage container from an image with the host source directory
 	// mounted as its workspace and the host inbox directory mounted read-only.
 	Start(ctx context.Context, image, source, inbox string) (string, error)
@@ -532,12 +535,12 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		if err := stageDocker.CheckBuildReadiness(ctx); err != nil {
 			return "", fmt.Errorf("Docker engine for platform %q is unavailable: %w", stage.Platform, err)
 		}
-		hash, err := hashImageInput(contextDir, dockerfile, stage.Dockerfile, stage.Platform)
+		hash, err := hashImageInput(dockerfile, stage.Platform)
 		if err != nil {
-			return "", fmt.Errorf("hash container context: %w", err)
+			return "", fmt.Errorf("hash Dockerfile: %w", err)
 		}
 		image = "cicd-" + hash[:24]
-		exists, err := stageDocker.ImageExists(ctx, image)
+		exists, err := stageDocker.ImageExists(ctx, hash)
 		if err != nil {
 			return "Could not check image " + image + ".", fmt.Errorf("check for existing container image: %w", err)
 		}
@@ -545,7 +548,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		if exists {
 			detail = "Image already exists; reusing " + image + "."
 		} else {
-			output, err := stageDocker.Build(ctx, contextDir, dockerfile, image)
+			output, err := stageDocker.Build(ctx, contextDir, dockerfile, image, hash)
 			stageRun.appendLog("container_setup", output)
 			if err != nil {
 				return "Image not found; building " + image + ".", fmt.Errorf("build container image: %w", err)

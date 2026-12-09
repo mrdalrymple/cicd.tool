@@ -84,12 +84,12 @@ func dockerStartInstructions(goos string) string {
 	}
 }
 
-func (d *DockerCLI) ImageExists(ctx context.Context, image string) (bool, error) {
-	return d.ForPlatform("").ImageExists(ctx, image)
+func (d *DockerCLI) ImageExists(ctx context.Context, hash string) (bool, error) {
+	return d.ForPlatform("").ImageExists(ctx, hash)
 }
 
-func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string) (string, error) {
-	return d.ForPlatform("").Build(ctx, contextDir, dockerfile, image)
+func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image, hash string) (string, error) {
+	return d.ForPlatform("").Build(ctx, contextDir, dockerfile, image, hash)
 }
 
 func (d *DockerCLI) Start(ctx context.Context, image, source, inbox string) (string, error) {

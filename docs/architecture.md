@@ -105,7 +105,7 @@ Keep the version function deterministic and auditable: same immutable context an
 
 Keep image construction behind an `ImageBuilder` boundary, distinct from the stage execution scheduler. The first implementation should detect the Docker executable and use the Docker CLI to build into the local Docker image store. Finding the executable is not enough: verify that the Docker daemon is reachable, make one bounded best-effort attempt to start Docker Desktop or the Docker service, then report a clear, actionable error with platform-specific recovery steps if it remains unavailable. Do not silently switch to another builder or container mode. Future adapters can submit work to a worker pool, remote build service, or another compatible technique without changing pipeline planning or image identity.
 
-Use the Dockerfile and complete relevant build context/options to calculate an immutable image build-context digest. Exclude `.git` entries from the digest: their contents differ between clones of the same commit and would defeat image reuse. A proposed local naming convention is:
+Image identity is a SHA-256 of the Dockerfile contents and the target platform; the build context is deliberately excluded (see requirements.md). Each build labels the image `cicd.dockerfile-hash=<hash>`, and before building the local Docker adapter looks for an image with that label (`docker image ls --filter label=...`) and reuses it when found. The older, not-yet-implemented context-digest proposal below is superseded for cache identity. A proposed local naming convention is:
 
 ```text
 cicd/<provider>-<owner>-<repo>-<repo-id8>-<dockerfile-slug>:ctx-<digest12>
