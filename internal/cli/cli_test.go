@@ -750,7 +750,7 @@ func initializeTargetRepo(t *testing.T, root string) string {
 func TestRunCommandUsesWorkspaceEnvironment(t *testing.T) {
 	workspace := t.TempDir()
 	err := Run([]string{"run", "https://github.com/acme/tool.git", strings.Repeat("a", 40)},
-		strings.NewReader(""), &bytes.Buffer{}, testEnv(map[string]string{"CICD_WORKSPACE": workspace}))
+		strings.NewReader(""), &bytes.Buffer{}, testEnv(map[string]string{"CICD_WORKSPACE": workspace, "CICD_CONTROL_REPO": emptyControlRepo(t)}))
 	if err == nil || !strings.Contains(err.Error(), "find repository") {
 		t.Fatalf("Run error = %v, want repository lookup error after opening environment workspace", err)
 	}
@@ -777,6 +777,28 @@ func TestQueueLimitUsesHigherDefaultAndConfiguredValue(t *testing.T) {
 	}
 }
 
+func emptyControlRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if output, err := exec.Command("git", "init", "--quiet", dir).CombinedOutput(); err != nil {
+		t.Fatalf("initialize test control repo: %v: %s", err, output)
+	}
+	return dir
+}
+
+func TestBuildingCommandsRefuseToStartWithoutAControlRepo(t *testing.T) {
+	for _, args := range [][]string{
+		{"run", "https://github.com/acme/tool.git", strings.Repeat("a", 40)},
+		{"serve", "worker"},
+	} {
+		err := Run(args, strings.NewReader(""), &bytes.Buffer{},
+			testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir()}))
+		if err == nil || !strings.Contains(err.Error(), "CICD_CONTROL_REPO") {
+			t.Errorf("Run(%v) error = %v, want a missing control repo error", args, err)
+		}
+	}
+}
+
 func testEnv(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, ok := values[key]
@@ -799,7 +821,7 @@ func TestRunCommandResolvesBranchToFullCommit(t *testing.T) {
 
 	var output bytes.Buffer
 	_ = Run([]string{"run", remote, branch}, strings.NewReader(""), &output,
-		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir()}))
+		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir(), "CICD_CONTROL_REPO": emptyControlRepo(t)}))
 	if !strings.Contains(output.String(), "Resolved "+branch+" to "+commit) {
 		t.Fatalf("output = %q, want the branch resolved to %s", output.String(), commit)
 	}
@@ -808,7 +830,7 @@ func TestRunCommandResolvesBranchToFullCommit(t *testing.T) {
 func TestRunCommandReportsUnknownRef(t *testing.T) {
 	remote := initializeTargetRepo(t, t.TempDir())
 	err := Run([]string{"run", remote, "no-such-branch"}, strings.NewReader(""), &bytes.Buffer{},
-		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir()}))
+		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir(), "CICD_CONTROL_REPO": emptyControlRepo(t)}))
 	if err == nil || !strings.Contains(err.Error(), "no-such-branch") {
 		t.Fatalf("Run error = %v, want an unknown-ref error", err)
 	}

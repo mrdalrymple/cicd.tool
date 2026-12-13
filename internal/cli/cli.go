@@ -508,11 +508,11 @@ func refreshConfiguredRepositories(
 	return nil
 }
 
-// imageNamer reads image naming settings from the control repo checkout. It
-// returns nil when none is configured; a build then fails at container setup.
+// imageNamer reads image naming settings from the control repo checkout, so a
+// command that builds refuses to start without one.
 func imageNamer(controlRepoPath string) (build.ImageNamer, error) {
 	if controlRepoPath == "" {
-		return nil, nil
+		return nil, fmt.Errorf("naming container images needs the control repo; set control_repo in the workspace config or CICD_CONTROL_REPO")
 	}
 	controlRepository, err := controlrepo.Open(controlRepoPath)
 	if err != nil {
