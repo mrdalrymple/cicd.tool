@@ -207,7 +207,8 @@ func (names imageNames) claim(stageName string, container containerSpec) error {
 		name = imagename.DockerfileName(container.Dockerfile)
 	}
 	dockerfile := path.Clean(container.Dockerfile)
-	key := [2]string{name, container.Platform}
+	// Compare names as every layout can write them.
+	key := [2]string{imagename.Part(name), container.Platform}
 	first, taken := names[key]
 	if !taken {
 		names[key] = struct{ stage, dockerfile string }{stageName, dockerfile}

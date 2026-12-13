@@ -38,6 +38,9 @@ func (s *Service) ensureImage(ctx context.Context, docker Docker, repo Repositor
 	if name == "" {
 		name = imagename.DockerfileName(stage.Dockerfile)
 	}
+	if stage.Name != "" && location.Layout != imagename.Nested && imagename.Part(stage.Name) != stage.Name {
+		return "", "", fmt.Errorf("container.name %q: the %s image layout reserves \"_\" and repeated \"-\"", stage.Name, location.Layout)
+	}
 	image, err := location.Reference(name, stage.Platform, hash)
 	if err != nil {
 		return "", "", fmt.Errorf("name container image: %w", err)

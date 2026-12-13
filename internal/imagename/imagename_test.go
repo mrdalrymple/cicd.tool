@@ -1,6 +1,7 @@
 package imagename
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -50,10 +51,10 @@ func TestReferences(t *testing.T) {
 	}{
 		{"cicd", "", "linux/amd64", "cicd/acme/tool/linux:linux-amd64-6f02c1e39a12", "cicd/acme/tool/linux:latest-linux-amd64"},
 		{"cicd", "", "", "cicd/acme/tool/linux:6f02c1e39a12", "cicd/acme/tool/linux:latest"},
-		{"ghcr.io/org", "flat", "", "ghcr.io/org/acme__tool__linux:6f02c1e39a12", "ghcr.io/org/acme__tool__linux:latest"},
-		{"docker.io/me", "", "linux/amd64", "me/acme__tool__linux:linux-amd64-6f02c1e39a12", "me/acme__tool__linux:latest-linux-amd64"},
-		{"docker.io/me/ci", "single", "linux/amd64", "me/ci:acme.tool.linux-linux-amd64-6f02c1e39a12", "me/ci:acme.tool.linux-latest-linux-amd64"},
-		{"registry.example/ci", "single", "", "registry.example/ci:acme.tool.linux-6f02c1e39a12", "registry.example/ci:acme.tool.linux-latest"},
+		{"ghcr.io/org", "flat", "", "ghcr.io/org/acme_tool_linux:6f02c1e39a12", "ghcr.io/org/acme_tool_linux:latest"},
+		{"docker.io/me", "", "linux/amd64", "me/acme_tool_linux:linux-amd64-6f02c1e39a12", "me/acme_tool_linux:latest-linux-amd64"},
+		{"docker.io/me/ci", "single", "linux/amd64", "me/ci:acme_tool_linux-linux-amd64-6f02c1e39a12", "me/ci:acme_tool_linux-latest-linux-amd64"},
+		{"registry.example/ci", "single", "", "registry.example/ci:acme_tool_linux-6f02c1e39a12", "registry.example/ci:acme_tool_linux-latest"},
 	} {
 		layout, err := ResolveLayout(test.prefix, test.layout)
 		if err != nil {
@@ -77,6 +78,33 @@ func TestReferences(t *testing.T) {
 		if _, err := location.Reference("linux", "", hash); err == nil {
 			t.Errorf("expected a length error for layout %s", location.Layout)
 		}
+	}
+}
+
+// The joiner is reserved, so a repository and name split in different places
+// cannot produce the same reference, and Docker Hub accepts the result.
+func TestFlatNamesAreUnambiguousAndValidOnDockerHub(t *testing.T) {
+	hub := regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	seen := map[string]string{}
+	for _, test := range [][2]string{
+		{"owner/cicd", "project-app.linux"},
+		{"owner/cicd.project-app", "linux"},
+		{"owner/cicd_project", "app__linux"},
+		{"owner/cicd", "project_app--linux"},
+	} {
+		location := Location{Prefix: "r.example", Layout: Flat, RepositoryPath: test[0]}
+		reference, err := location.Reference(test[1], "", strings.Repeat("a", 12))
+		if err != nil {
+			t.Fatal(err)
+		}
+		repository := strings.TrimPrefix(strings.Split(reference, ":")[0], "r.example/")
+		if !hub.MatchString(repository) {
+			t.Errorf("%v: %q is not a Docker Hub repository name", test, repository)
+		}
+		if other, taken := seen[repository]; taken {
+			t.Errorf("%v and %s share %q", test, other, repository)
+		}
+		seen[repository] = test[0] + " " + test[1]
 	}
 }
 

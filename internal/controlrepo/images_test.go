@@ -58,16 +58,16 @@ func TestImageLocationDefaultsAndRejectsSharedNames(t *testing.T) {
 	}
 }
 
-// Paths that differ when nested can collide once their slashes are replaced.
+// Paths that differ when nested can be written the same once "_" is reserved.
 func TestImageLocationComparesNamesAsTheLayoutWritesThem(t *testing.T) {
 	repo := imageRepository(t, `images:
   prefix: docker.io/me/ci
   layout: single
 repositories:
-  - url: https://github.com/acme.tools/app
-  - url: https://github.com/acme/tools.app
+  - url: https://github.com/acme/tools_app
+  - url: https://github.com/acme/tools-app
 `)
-	if _, err := repo.ImageLocation(context.Background(), "https://github.com/acme/tools.app"); err == nil {
+	if _, err := repo.ImageLocation(context.Background(), "https://github.com/acme/tools-app"); err == nil {
 		t.Fatal("expected a shared name error")
 	}
 }
@@ -76,6 +76,7 @@ func TestImageConfigIsValidatedAndOmittedWhenUnset(t *testing.T) {
 	for _, registry := range []string{
 		"images:\n  prefix: Acme\nrepositories: []\n",
 		"images:\n  layout: deep\nrepositories: []\n",
+		"images:\n  layout: flat\nrepositories:\n  - url: https://github.com/acme/app\n    image_path: my_tools\n",
 		"repositories:\n  - url: https://github.com/acme/app\n    image_path: ../app\n",
 	} {
 		if _, err := imageRepository(t, registry).Repositories(context.Background()); err == nil {

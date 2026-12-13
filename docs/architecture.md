@@ -109,8 +109,8 @@ Image identity is a SHA-256 of the Dockerfile contents and the target platform; 
 
 ```text
 nested  cicd/mrdalrymple/cicd.project-app/linux:linux-amd64-6f02c1e39a12
-flat    acme/mrdalrymple__cicd.project-app__linux:linux-amd64-6f02c1e39a12
-single  acme/ci:mrdalrymple.cicd.project-app.linux-linux-amd64-6f02c1e39a12
+flat    acme/mrdalrymple_cicd.project-app_linux:linux-amd64-6f02c1e39a12
+single  acme/ci:mrdalrymple_cicd.project-app_linux-linux-amd64-6f02c1e39a12
 ```
 
 The layout (`images.layout`) describes what a registry allows rather than which registry it is, so new registries need no code. Only the default looks at the host: a Docker Hub prefix is `flat`. Docker Hub references are written without `docker.io/`, the only form the local image store matches.
@@ -250,7 +250,7 @@ SQLite is the default cache; PostgreSQL remains an optional deployment choice. T
 - **Windows image building:** Windows container images require a reachable Windows-capable Docker host. The advanced Windows-agent path must verify its Docker daemon and platform capability before accepting work; a Linux Kubernetes pool is not a substitute.
 - **Initial setup and credentials:** Keep setup progressive and local settings restart-safe, but persist secrets only through a supported credential store or external references.
 - **Local Docker availability:** The Docker executable may be installed without a reachable daemon. Detect and report this distinction clearly, and keep workers from claiming jobs until their selected executor is ready; keep remote builders behind the same adapter boundary.
-- **Image discoverability and collisions:** Repository paths drop the URL host, so same-named repositories on two hosts need an `image_path`. The `flat` and `single` layouts join parts with `__` or `.`, which repository and Dockerfile names may also contain; registered repository names are checked for this, but not every combination of repository and image name. Pipeline validation rejects different Dockerfiles under one name and platform, which would otherwise share a moving `latest` tag.
+- **Image discoverability and collisions:** Repository paths drop the URL host, so same-named repositories on two hosts need an `image_path`. The `flat` and `single` layouts join parts with `_` and keep it out of the parts, so two repositories cannot join into one name. A single character is used because Docker Hub's API rejects repeated separators. Pipeline validation rejects different Dockerfiles under one name and platform, which would otherwise share a moving `latest` tag.
 - **Artifact transfer:** Remote workers and Kubernetes pods may not share local files. Choose a durable transfer mechanism that works across nodes and does not rely on controller-local paths.
 - **Scheduling overload:** Use bounded work queues and resource-aware admission so bursts of webhooks do not degrade UI/API responsiveness or overwhelm Kubernetes.
 - **Cross-repository reproducibility:** Resolve mutable references to immutable runs and artifact digests, and retain provenance manifests so downstream builds are identifiable by their full input set.

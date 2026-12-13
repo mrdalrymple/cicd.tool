@@ -22,9 +22,9 @@ type Layout string
 const (
 	// Nested is <prefix>/<owner>/<repo>/<name>:<tag>.
 	Nested Layout = "nested"
-	// Flat is <prefix>/<owner>__<repo>__<name>:<tag>, one level under prefix.
+	// Flat is <prefix>/<owner>_<repo>_<name>:<tag>, one level under prefix.
 	Flat Layout = "flat"
-	// Single is <prefix>:<owner>.<repo>.<name>-<tag>; prefix is the one
+	// Single is <prefix>:<owner>_<repo>_<name>-<tag>; prefix is the one
 	// repository holding every image.
 	Single Layout = "single"
 )
@@ -41,6 +41,7 @@ var (
 	disallowed = regexp.MustCompile(`[^a-z0-9._-]+`)
 	separators = regexp.MustCompile(`[._-]+`)
 	dockerfile = regexp.MustCompile(`(?i)dockerfile`)
+	joinable   = regexp.MustCompile(`[_-]+`)
 )
 
 // ValidateName checks a single path segment chosen by a user.
@@ -177,6 +178,16 @@ func DockerfileName(dockerfilePath string) string {
 	return strings.Join(parts, "-")
 }
 
+// joiner separates the parts of a Flat or Single name. Part keeps it out of the
+// parts themselves, so different parts can never join into the same name.
+const joiner = "_"
+
+// Part is a path segment or name as Flat and Single write it: each run of "_"
+// and "-" becomes one "-". Docker Hub also rejects repeated separators.
+func Part(value string) string {
+	return joinable.ReplaceAllString(value, "-")
+}
+
 // Location is where one repository's images are named.
 type Location struct {
 	Prefix         string
@@ -187,13 +198,14 @@ type Location struct {
 // Key is the repository path as it appears in references. Two repositories
 // with the same key would share images.
 func (l Location) Key() string {
-	switch l.Layout {
-	case Flat:
-		return strings.ReplaceAll(l.RepositoryPath, "/", "__")
-	case Single:
-		return strings.ReplaceAll(l.RepositoryPath, "/", ".")
+	if l.Layout == Nested {
+		return l.RepositoryPath
 	}
-	return l.RepositoryPath
+	segments := strings.Split(l.RepositoryPath, "/")
+	for i := range segments {
+		segments[i] = Part(segments[i])
+	}
+	return strings.Join(segments, joiner)
 }
 
 // Reference returns the image a build looks up, tagged with the platform and
@@ -227,10 +239,10 @@ func (l Location) reference(name, tag string) (string, error) {
 	case Nested:
 		repository = prefix + "/" + l.Key() + "/" + name
 	case Flat:
-		repository = prefix + "/" + l.Key() + "__" + name
+		repository = prefix + "/" + l.Key() + joiner + Part(name)
 	case Single:
 		repository = prefix
-		tag = l.Key() + "." + name + "-" + tag
+		tag = l.Key() + joiner + Part(name) + "-" + tag
 	default:
 		return "", fmt.Errorf("unknown image layout %q", l.Layout)
 	}

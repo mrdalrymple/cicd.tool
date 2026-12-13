@@ -62,8 +62,10 @@ Choose `layout` by what your registry allows:
 | `layout` | `prefix` is | Image |
 | --- | --- | --- |
 | `nested` | the start of the path | `<prefix>/owner/repository/linux:linux-amd64-<hash>` |
-| `flat` | the start of the path | `<prefix>/owner__repository__linux:linux-amd64-<hash>` |
-| `single` | the one repository for all images | `<prefix>:owner.repository.linux-linux-amd64-<hash>` |
+| `flat` | the start of the path | `<prefix>/owner_repository_linux:linux-amd64-<hash>` |
+| `single` | the one repository for all images | `<prefix>:owner_repository_linux-linux-amd64-<hash>` |
+
+In `flat` and `single`, `_` separates the parts, so a `_` inside a repository or Dockerfile name is written `-`, and `container.name` and `image_path` must not contain `_` or `--`.
 
 Without `layout`, a `docker.io` prefix is `flat` and anything else `nested`. For Docker Hub use `prefix: docker.io/<namespace>`, or, to keep everything in one repository (for example your only private one), `prefix: docker.io/<namespace>/<repository>` with `layout: single`. Docker lists these without `docker.io/`. Changing the layout renames images, so each is built once more. Check your Hub account's default repository privacy before pushing images there.
 

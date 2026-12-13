@@ -80,7 +80,8 @@ func registrationPath(registration Registration) (string, error) {
 }
 
 func validateImageConfig(registry Registry) error {
-	if _, _, err := registry.Images.resolve(); err != nil {
+	_, layout, err := registry.Images.resolve()
+	if err != nil {
 		return err
 	}
 	for _, registration := range registry.Repositories {
@@ -89,6 +90,10 @@ func validateImageConfig(registry Registry) error {
 		}
 		if err := imagename.ValidatePath(registration.ImagePath); err != nil {
 			return fmt.Errorf("image_path for %q: %w", registration.URL, err)
+		}
+		// A chosen name is rejected rather than rewritten.
+		if layout != imagename.Nested && imagename.Part(registration.ImagePath) != registration.ImagePath {
+			return fmt.Errorf("image_path for %q: the %s layout reserves \"_\" and repeated \"-\"", registration.URL, layout)
 		}
 	}
 	return nil
