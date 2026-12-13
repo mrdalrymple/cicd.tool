@@ -16,7 +16,7 @@ func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
 	working := filepath.Join(root, "working")
-	runGit(t, "", "init", "--bare", remote)
+	runGit(t, "", "init", "--bare", "-b", "main", remote)
 	runGit(t, "", "init", "-b", "main", working)
 	runGit(t, working, "config", "user.email", "test@example.com")
 	runGit(t, working, "config", "user.name", "Test")
@@ -37,6 +37,9 @@ func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
 	if repository.FullName != "remote" || len(repository.Branches) != 1 ||
 		repository.Branches[0].Name != "main" || repository.Branches[0].Head != firstCommit {
 		t.Fatalf("refreshed repository = %#v", repository)
+	}
+	if repository.DefaultBranch != "main" {
+		t.Fatalf("default branch = %q, want main", repository.DefaultBranch)
 	}
 	if err := git.EnsureCommit(context.Background(), remote, firstCommit); err != nil {
 		t.Fatalf("ensure first commit: %v", err)

@@ -89,7 +89,7 @@ The pipeline schema version is optional: omission means version 1. Require an ex
 
 Model the pipeline as a directed acyclic graph. Validate missing dependencies, cycles, invalid paths, and incompatible artifact declarations before scheduling. Execute one stage per isolated container. A stage receives a fresh checkout plus only its declared inputs; it exports only declared outputs. Use a workspace outside the repository checkout, with a proposed structure of `source/`, `inbox/`, `outbox/`, and `scratch/`.
 
-Record each stage as four ordered phases: **container setup** prepares the isolated source, checks for the context-derived image, builds only when it is absent, and starts the container; **inbox transfer** copies declared upstream artifacts into the running container as read-only inputs; **stage run** executes user-configured steps in that container; and **output stashing** collects and stores declared outbox files before removing the container. Persist phase status, timing, useful detail, and any error with the stage result. Present failures under their owning phase so image lookup/build errors (including invalid Dockerfiles) are not confused with user build-step failures. Final pipeline artifact/package collection is reported separately as artifact stashing.
+Record each stage as four ordered phases: **container setup** prepares the isolated source, looks for the image by its name, builds only when it is absent, and starts the container; **inbox transfer** copies declared upstream artifacts into the running container as read-only inputs; **stage run** executes user-configured steps in that container; and **output stashing** collects and stores declared outbox files before removing the container. Persist phase status, timing, useful detail, and any error with the stage result. Present failures under their owning phase so image lookup/build errors (including invalid Dockerfiles) are not confused with user build-step failures. Final pipeline artifact/package collection is reported separately as artifact stashing.
 
 Collected output is stored per phase on the stage row: image build output, inbox and outbox file listings, and build-step output. It is written when its phase finishes (there is no live streaming yet), keeps at most the last 1 MiB of each phase with a visible truncation notice, and is removed with its run. Run listings omit it; clients read one stage's logs at a time.
 
@@ -105,21 +105,18 @@ Keep the version function deterministic and auditable: same immutable context an
 
 Keep image construction behind an `ImageBuilder` boundary, distinct from the stage execution scheduler. The first implementation should detect the Docker executable and use the Docker CLI to build into the local Docker image store. Finding the executable is not enough: verify that the Docker daemon is reachable, make one bounded best-effort attempt to start Docker Desktop or the Docker service, then report a clear, actionable error with platform-specific recovery steps if it remains unavailable. Do not silently switch to another builder or container mode. Future adapters can submit work to a worker pool, remote build service, or another compatible technique without changing pipeline planning or image identity.
 
-Image identity is a SHA-256 of the Dockerfile contents and the target platform; the build context is deliberately excluded (see requirements.md). Each build labels the image `cicd.dockerfile-hash=<hash>`, and before building the local Docker adapter looks for an image with that label (`docker image ls --filter label=...`) and reuses it when found. The older, not-yet-implemented context-digest proposal below is superseded for cache identity. A proposed local naming convention is:
+Image identity is a SHA-256 of the Dockerfile contents and the target platform; the build context is deliberately excluded (see requirements.md). Images are reused within one repository. The reference is both the human-readable name and the lookup key, so the same scheme works against a remote registry, which cannot search by label:
 
 ```text
-cicd/<provider>-<owner>-<repo>-<repo-id8>-<dockerfile-slug>:ctx-<digest12>
+<prefix>/<repository path>/<name>:<os>-<arch>-<hash12>
+cicd/mrdalrymple/cicd.project-app/linux:linux-amd64-6f02c1e39a12
 ```
 
-For example:
+`internal/imagename` derives and validates the parts. The build service gets `<prefix>/<repository path>` through its `ImageNamer` boundary, which the control-repo checkout implements from `repositories.yaml`, so naming policy stays out of target repositories apart from the optional `container.name`. A build fails at container setup when no control repo is configured. The local Docker adapter checks with `docker image ls --quiet <reference>`.
 
-```text
-cicd/github-acme-mytool-a1b2c3d4-build:ctx-6f02c1e39a12
-```
+When the built commit is the current head of the remote's default branch, the image is also tagged `latest-<os>-<arch>`, whether it was built or reused. The Git adapter reads the default branch from the remote on each refresh.
 
-Use the context-digest tag as the reusable cache identity. For convenient lookup, also add a commit-scoped alias such as `git-<commit12>-ctx-<digest12>`; the context digest prevents distinct Dockerfile/context builds at the same commit from colliding. Docker tags are mutable references, so the full image digest and build-context digest remain authoritative.
-
-Apply native image labels so `docker inspect` can show the complete provenance, including the stable source-repository identifier, source commit, Dockerfile path, full build-context digest, and builder backend. Store the same mapping in the database. Keep names normalized and bounded to Docker naming limits; use a stable repository identifier suffix to avoid collisions after normalization. Never put credentials or secret values in image names, tags, or labels. Treat this naming scheme as a recommendation to validate, not a finalized external contract.
+Each build applies `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `cicd.dockerfile-path`, and `cicd.dockerfile-hash` labels. Never put credentials or secret values in image names, tags, or labels.
 
 The local Docker backend produces images only in the local daemon's store. A remote/worker-pool backend must define how images become available to stage execution (for example, publishing to a configured registry); do not assume one worker's local image store is visible to another.
 
@@ -137,7 +134,7 @@ Recommend an optional explicit pipeline field such as `platform: linux/amd64`. I
 
 For advanced mixed-platform installations, schedule Linux jobs to a configured Kubernetes/Linux pool and Windows container builds to registered physical Windows agents. Agent capabilities must be registered and checked before dispatch. The execution backend abstracts transfer of source and declared inputs/outputs; never assume the controller and agent share a local filesystem or Docker image store.
 
-Use content-addressed image references derived from the image build inputs. The cache key should include the Dockerfile and relevant build context/configuration, not only the Dockerfile. Registry selection, builder implementation, and rebuild policy belong in control-repo configuration.
+Image references are derived from the image build inputs as described under "Container image building". Registry selection, builder implementation, and rebuild policy belong in control-repo configuration.
 
 Cross-repository build dependencies extend the DAG across repositories. Expose upstream outputs as logical packages (for example, `namespace/name`) rather than coupling consumers to producer repository URLs. Resolve selected package versions to immutable completed artifacts before downstream execution. Store a content digest and provenance for each artifact, including producer repository, source commit, run, and artifact manifest. Record which artifact digests populate each downstream inbox. Derive the downstream build's effective input fingerprint from a canonical manifest of source revisions, relevant configuration revisions, all resolved non-secret input parameters, and upstream artifact digests, so changed inputs produce a distinct build identity even when the downstream commit is unchanged. If a version string is injected into build steps or binaries, its resolved value is an input and must affect identity. Never include secret values in the manifest or fingerprint.
 
@@ -250,7 +247,7 @@ SQLite is the default cache; PostgreSQL remains an optional deployment choice. T
 - **Windows image building:** Windows container images require a reachable Windows-capable Docker host. The advanced Windows-agent path must verify its Docker daemon and platform capability before accepting work; a Linux Kubernetes pool is not a substitute.
 - **Initial setup and credentials:** Keep setup progressive and local settings restart-safe, but persist secrets only through a supported credential store or external references.
 - **Local Docker availability:** The Docker executable may be installed without a reachable daemon. Detect and report this distinction clearly, and keep workers from claiming jobs until their selected executor is ready; keep remote builders behind the same adapter boundary.
-- **Image discoverability and collisions:** Use stable repository identity and context-derived tags/digests, not short commit tags alone, to distinguish Dockerfiles and build contexts reliably.
+- **Image discoverability and collisions:** Repository paths drop the URL host, so same-named repositories on two hosts need an `image_path`. Stages that give different Dockerfiles the same name share one moving `latest` tag, although their hash tags stay distinct.
 - **Artifact transfer:** Remote workers and Kubernetes pods may not share local files. Choose a durable transfer mechanism that works across nodes and does not rely on controller-local paths.
 - **Scheduling overload:** Use bounded work queues and resource-aware admission so bursts of webhooks do not degrade UI/API responsiveness or overwhelm Kubernetes.
 - **Cross-repository reproducibility:** Resolve mutable references to immutable runs and artifact digests, and retain provenance manifests so downstream builds are identifiable by their full input set.

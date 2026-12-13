@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"cicd/internal/imagename"
 )
 
 type document struct {
@@ -35,9 +37,11 @@ type Stage struct {
 	Dockerfile string
 	Context    string
 	Platform   string
-	Inbox      map[string]string
-	Steps      []string
-	Outbox     []string
+	// Name replaces the Dockerfile-derived last segment of the image path.
+	Name   string
+	Inbox  map[string]string
+	Steps  []string
+	Outbox []string
 }
 
 type Artifact struct {
@@ -86,15 +90,9 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 				return nil, nil, fmt.Errorf("stage %q inbox alias %q must contain only letters, numbers, underscores, and hyphens", name, alias)
 			}
 		}
-		var container struct {
-			Dockerfile string `yaml:"dockerfile"`
-			Context    string `yaml:"context"`
-			Platform   string `yaml:"platform"`
-		}
-		if raw.Container.Kind != 0 {
-			if err := raw.Container.Decode(&container); err != nil {
-				return nil, nil, fmt.Errorf("stage %q container must declare dockerfile and context: %w", name, err)
-			}
+		container, err := parseContainer(name, raw.Container)
+		if err != nil {
+			return nil, nil, err
 		}
 		if container.Dockerfile == "" {
 			return nil, nil, fmt.Errorf("stage %q container.dockerfile is required", name)
@@ -122,6 +120,7 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 			Dockerfile: container.Dockerfile,
 			Context:    container.Context,
 			Platform:   container.Platform,
+			Name:       container.Name,
 			Inbox:      stageInbox,
 			Steps:      append([]string(nil), raw.Steps...),
 			Outbox:     append([]string(nil), raw.Outbox...),
@@ -169,6 +168,29 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 		}
 	}
 	return result, order, nil
+}
+
+type containerSpec struct {
+	Dockerfile string `yaml:"dockerfile"`
+	Context    string `yaml:"context"`
+	Platform   string `yaml:"platform"`
+	Name       string `yaml:"name"`
+}
+
+func parseContainer(stageName string, node yaml.Node) (containerSpec, error) {
+	var container containerSpec
+	if node.Kind == 0 {
+		return container, nil
+	}
+	if err := node.Decode(&container); err != nil {
+		return container, fmt.Errorf("stage %q container must declare dockerfile and context: %w", stageName, err)
+	}
+	if container.Name != "" {
+		if err := imagename.ValidateName(container.Name); err != nil {
+			return container, fmt.Errorf("stage %q container.name: %w", stageName, err)
+		}
+	}
+	return container, nil
 }
 
 func validatePipelinePath(value string) error {
@@ -265,6 +287,9 @@ func validateDocument(doc document) ([]string, error) {
 
 	for _, name := range stageNames {
 		current := doc.Stages[name]
+		if _, err := parseContainer(name, current.Container); err != nil {
+			return nil, err
+		}
 		inboxDependencies, err := parseInbox(name, current.Inbox)
 		if err != nil {
 			return nil, err

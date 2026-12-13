@@ -182,3 +182,18 @@ stages:
 		t.Fatal("Load accepted an unsupported platform operating system")
 	}
 }
+
+func TestContainerNameReplacesDerivedImageNameAndIsValidated(t *testing.T) {
+	document := func(name string) string {
+		return "stages:\n  build:\n    container:\n      dockerfile: Dockerfile\n      name: " + name + "\n"
+	}
+	spec, _, err := Load(strings.NewReader(document("toolchain")))
+	if err != nil || spec.Stages["build"].Name != "toolchain" {
+		t.Fatalf("Load = %#v, %v", spec, err)
+	}
+	for _, name := range []string{"Toolchain", "a/b", "tool:1", "-tool"} {
+		if _, err := Validate(strings.NewReader(document(`"` + name + `"`))); err == nil {
+			t.Errorf("container.name %q was accepted", name)
+		}
+	}
+}

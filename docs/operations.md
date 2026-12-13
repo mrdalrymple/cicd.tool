@@ -42,6 +42,22 @@ repositories:
   - url: https://github.com/owner/repository
 ```
 
+### Image names
+
+Stage images are named so you can find them in `docker image ls` or a registry:
+
+```yaml
+images:
+  prefix: ghcr.io/acme/ci    # optional; defaults to "cicd"
+repositories:
+  - url: https://github.com/owner/repository
+    image_path: tools/greet  # optional; replaces "owner/repository"
+```
+
+With these settings, `Dockerfile.linux` builds `ghcr.io/acme/ci/tools/greet/linux:linux-amd64-6f02c1e39a12`. Without them it is `cicd/owner/repository/linux:…`, and `docker image ls "cicd/*/*/*"` lists the images of `owner/repository`-style repositories. Builds of the default branch's current head also move `latest-linux-amd64` to their image.
+
+A registry host in `prefix` only affects the name for now: images are not pushed or pulled, and stay in the local engine. Docker Hub is rejected because it does not allow nested paths. Both `cicd run` and the build worker need the control repo configured to name images.
+
 - **Sync:** external changes are fast-forwarded into the local checkout at startup and when its GitHub push webhook arrives. Configured target repositories are then refreshed into the local cache.
 - **Duplicates:** entries that resolve to the same remote (for example, with and without a trailing `.git`) produce a warning and are refreshed once.
 - **Removal:** repositories removed from `repositories.yaml` leave the local repository list and polling snapshots on the next sync. Build history is retained. A future cleanup could add a grace period, an archive state, and a UI for reviewing and deleting archived repositories.

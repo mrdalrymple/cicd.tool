@@ -1,6 +1,7 @@
 package build
 
 import (
+	"cicd/internal/pipeline"
 	"context"
 	"errors"
 	"os"
@@ -21,6 +22,7 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 	git := &fakeGit{repo: store.repo}
 	git.repo.Branches = []Branch{{Name: "main", Head: strings.Repeat("b", 40)}}
 	service := Service{
+		Images:    fakeImages{},
 		Workspace: workspace,
 		Store:     store,
 		Git:       git,
@@ -100,6 +102,7 @@ func TestTriggerRecordsFailedRunAndStage(t *testing.T) {
 	store := &memoryStore{repo: Repository{ID: "git:123", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}}
 	docker := &fakeDocker{failStage: "build"}
 	service := Service{
+		Images:    fakeImages{},
 		Workspace: workspace,
 		Store:     store,
 		Git:       &fakeGit{repo: store.repo},
@@ -144,6 +147,7 @@ func TestTriggerReusesExistingImageAndReportsImageBuildFailureAsContainerPhase(t
 			repo := Repository{ID: "git:123", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}
 			store := &memoryStore{repo: repo}
 			service := Service{
+				Images:    fakeImages{},
 				Workspace: workspace,
 				Store:     store,
 				Git:       &fakeGit{repo: repo},
@@ -186,6 +190,7 @@ func TestTriggerRecordsNothingWhenEngineIsUnavailable(t *testing.T) {
 	store := &memoryStore{repo: repo}
 	docker := &fakeDocker{readinessErr: errors.New("connection refused")}
 	service := Service{
+		Images:    fakeImages{},
 		Workspace: workspace,
 		Store:     store,
 		Git:       &fakeGit{repo: repo},
@@ -212,6 +217,7 @@ func TestTriggerRecordsNothingWhenEngineIsUnavailable(t *testing.T) {
 func TestTriggerRejectsNonImmutableCommitReference(t *testing.T) {
 	store := &memoryStore{repo: Repository{ID: "id", URL: "url", FullName: "repo"}}
 	service := Service{
+		Images:    fakeImages{},
 		Store:     store,
 		Git:       &fakeGit{repo: store.repo},
 		Docker:    &fakeDocker{},
@@ -219,6 +225,73 @@ func TestTriggerRejectsNonImmutableCommitReference(t *testing.T) {
 	}
 	if _, err := service.Trigger(context.Background(), "url", "main", "manual"); err == nil {
 		t.Fatal("Trigger accepted a branch name instead of a full commit SHA")
+	}
+}
+
+type fakeImages struct{}
+
+func (fakeImages) ImagePath(context.Context, string) (string, error) { return "cicd/acme/tool", nil }
+
+func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
+	dockerfile := filepath.Join(t.TempDir(), "Dockerfile.linux")
+	if err := os.WriteFile(dockerfile, []byte("FROM scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := hashImageInput(dockerfile, "linux/amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.Repeat("a", 40)
+	repo := Repository{
+		URL:           "ssh://git@example.test/acme/tool",
+		DefaultBranch: "main",
+		Branches:      []Branch{{Name: "main", Head: commit}},
+	}
+	stage := pipeline.Stage{Dockerfile: "Dockerfile.linux", Platform: "linux/amd64"}
+	service := Service{Images: fakeImages{}}
+	ensure := func(docker *fakeDocker, commit string, stage pipeline.Stage) string {
+		t.Helper()
+		image, _, err := service.ensureImage(context.Background(), docker, repo, commit, stage, ".", dockerfile, &StageRun{Phases: newStagePhases("pending")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return image
+	}
+
+	docker := &fakeDocker{}
+	want := "cicd/acme/tool/linux:linux-amd64-" + hash[:12]
+	if image := ensure(docker, commit, stage); image != want || docker.image != want || docker.builds != 1 {
+		t.Fatalf("image = %q, looked up %q, builds %d; want %q", image, docker.image, docker.builds, want)
+	}
+	if got := docker.labels[imageSourceLabel]; got != "ssh://example.test/acme/tool" {
+		t.Fatalf("source label = %q", got)
+	}
+	if docker.labels[ImageHashLabel] != hash || docker.labels[imageRevisionLabel] != commit {
+		t.Fatalf("labels = %v", docker.labels)
+	}
+	if len(docker.tags) != 1 || docker.tags[0] != "cicd/acme/tool/linux:latest-linux-amd64" {
+		t.Fatalf("tags = %v", docker.tags)
+	}
+
+	reused := &fakeDocker{existingImage: true}
+	ensure(reused, commit, stage)
+	if reused.builds != 0 || len(reused.tags) != 1 {
+		t.Fatalf("reuse built %d times and tagged %v", reused.builds, reused.tags)
+	}
+
+	older := &fakeDocker{existingImage: true}
+	stage.Name = "toolchain"
+	image := ensure(older, strings.Repeat("b", 40), stage)
+	if !strings.HasPrefix(image, "cicd/acme/tool/toolchain:") || len(older.tags) != 0 {
+		t.Fatalf("image = %q, tags = %v", image, older.tags)
+	}
+}
+
+func TestEnsureImageRequiresImageNaming(t *testing.T) {
+	service := Service{}
+	_, _, err := service.ensureImage(context.Background(), &fakeDocker{}, Repository{}, "", pipeline.Stage{}, ".", "Dockerfile", &StageRun{})
+	if err == nil || !strings.Contains(err.Error(), "control repo") {
+		t.Fatalf("expected a control repo error, got %v", err)
 	}
 }
 
@@ -321,6 +394,9 @@ type fakeDocker struct {
 	failStage     string
 	failBuild     bool
 	existingImage bool
+	image         string
+	labels        map[string]string
+	tags          []string
 	readinessErr  error
 }
 
@@ -331,13 +407,20 @@ type fakeDockerContainer struct {
 
 func (d *fakeDocker) CheckBuildReadiness(context.Context) error { return d.readinessErr }
 
-func (d *fakeDocker) ImageExists(context.Context, string) (bool, error) {
+func (d *fakeDocker) ImageExists(_ context.Context, image string) (bool, error) {
 	d.events = append(d.events, "image-check")
+	d.image = image
 	return d.existingImage, nil
 }
 
-func (d *fakeDocker) Build(context.Context, string, string, string, string) (string, error) {
+func (d *fakeDocker) Tag(_ context.Context, _, reference string) error {
+	d.tags = append(d.tags, reference)
+	return nil
+}
+
+func (d *fakeDocker) Build(_ context.Context, _, _, _ string, labels map[string]string) (string, error) {
 	d.events = append(d.events, "image-build")
+	d.labels = labels
 	d.builds++
 	if d.failBuild {
 		return "image build output", os.ErrPermission

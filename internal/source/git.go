@@ -63,15 +63,21 @@ func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Reposito
 	if err != nil {
 		return build.Repository{}, fmt.Errorf("inspect repository branches: %w: %s", err, strings.TrimSpace(string(refs)))
 	}
+	// The mirror's own HEAD is fixed at clone time, so ask the remote.
+	head, err := g.command(ctx, "--git-dir", mirror, "ls-remote", "--symref", "origin", "HEAD")
+	if err != nil {
+		return build.Repository{}, fmt.Errorf("inspect repository default branch: %w: %s", err, strings.TrimSpace(string(head)))
+	}
 	repositoryID, fullName, err := repositoryIdentity(repositoryURL)
 	if err != nil {
 		return build.Repository{}, err
 	}
 	repository := build.Repository{
-		ID:        repositoryID,
-		URL:       strings.TrimSpace(repositoryURL),
-		FullName:  fullName,
-		UpdatedAt: time.Now().UTC(),
+		DefaultBranch: symrefBranch(string(head)),
+		ID:            repositoryID,
+		URL:           strings.TrimSpace(repositoryURL),
+		FullName:      fullName,
+		UpdatedAt:     time.Now().UTC(),
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(refs)), "\n") {
 		if line == "" {
@@ -231,6 +237,18 @@ func (g *Git) mirrorPath(repositoryURL string) (string, error) {
 	}
 	hash := sha256.Sum256([]byte(strings.TrimSpace(repositoryURL)))
 	return filepath.Join(g.Root, hex.EncodeToString(hash[:])), nil
+}
+
+// symrefBranch reads the branch from "ls-remote --symref" output, which starts
+// "ref: refs/heads/<branch>\tHEAD". A detached remote HEAD has no such line.
+func symrefBranch(output string) string {
+	for _, line := range strings.Split(output, "\n") {
+		if target, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
+			branch, _, _ := strings.Cut(target, "\t")
+			return branch
+		}
+	}
+	return ""
 }
 
 func repositoryIdentity(repositoryURL string) (string, string, error) {

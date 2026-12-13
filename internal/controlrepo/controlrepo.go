@@ -23,11 +23,14 @@ type Repository struct {
 }
 
 type Registry struct {
+	Images       Images         `yaml:"images,omitempty"`
 	Repositories []Registration `yaml:"repositories"`
 }
 
 type Registration struct {
 	URL string `yaml:"url"`
+	// ImagePath replaces the URL-derived part of the repository's image names.
+	ImagePath string `yaml:"image_path,omitempty"`
 }
 
 type DuplicateRegistration struct {
@@ -286,6 +289,9 @@ func readRegistry(path string) (Registry, error) {
 	}
 	if registry.Repositories == nil {
 		registry.Repositories = []Registration{}
+	}
+	if err := validateImageConfig(registry); err != nil {
+		return Registry{}, fmt.Errorf("control repo registry %q: %w", path, err)
 	}
 	return registry, nil
 }

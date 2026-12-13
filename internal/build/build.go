@@ -47,6 +47,9 @@ type Repository struct {
 	FullName  string
 	Branches  []Branch
 	UpdatedAt time.Time
+	// DefaultBranch is the remote's HEAD branch as of the last refresh, or ""
+	// when it has none. It is not cached in the store.
+	DefaultBranch string
 }
 
 type Branch struct {
@@ -171,12 +174,12 @@ type RepositoryGit interface {
 
 type Docker interface {
 	CheckBuildReadiness(context.Context) error
-	// ImageExists reports whether an image labeled with the input hash is
-	// already in the engine's image store.
-	ImageExists(ctx context.Context, hash string) (bool, error)
-	// Build labels the image with the input hash so ImageExists can find it.
+	// ImageExists reports whether the engine's image store has this reference.
+	ImageExists(ctx context.Context, image string) (bool, error)
 	// Build and Exec return the combined command output, also when they fail.
-	Build(ctx context.Context, contextDir, dockerfile, image, hash string) (string, error)
+	Build(ctx context.Context, contextDir, dockerfile, image string, labels map[string]string) (string, error)
+	// Tag adds another reference to an image, moving it if it already exists.
+	Tag(ctx context.Context, image, reference string) error
 	// Start runs a stage container from an image with the host source directory
 	// mounted as its workspace and the host inbox directory mounted read-only.
 	Start(ctx context.Context, image, source, inbox string) (string, error)
@@ -191,6 +194,11 @@ type PlatformDocker interface {
 	ForPlatform(string) Docker
 }
 
+// ImageNamer says which path a repository's stage images are named under.
+type ImageNamer interface {
+	ImagePath(ctx context.Context, repositoryURL string) (string, error)
+}
+
 type ArtifactStore interface {
 	Store(context.Context, string, string) (string, string, error)
 }
@@ -200,6 +208,7 @@ type Service struct {
 	Store     Store
 	Git       RepositoryGit
 	Docker    Docker
+	Images    ImageNamer
 	Artifacts ArtifactStore
 	Now       func() time.Time
 }
@@ -403,7 +412,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		if err := s.Store.SaveStage(ctx, stageRun); err != nil {
 			return fmt.Errorf("record stage %q start: %w", name, err)
 		}
-		outputHash, stagePath, stageErr := s.executeStage(ctx, root, checkout, run.ID, name, stage, outputs, &stageRun)
+		outputHash, stagePath, stageErr := s.executeStage(ctx, root, checkout, repo, *run, name, stage, outputs, &stageRun)
 		stageRun.FinishedAt = s.now()
 		if stageErr != nil {
 			stageRun.Status = "failed"
@@ -491,7 +500,8 @@ func (s *Service) stashArtifacts(ctx context.Context, root, runID string, artifa
 	return nil
 }
 
-func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name string, stage pipeline.Stage, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
+func (s *Service) executeStage(ctx context.Context, root, checkout string, repo Repository, run Run, name string, stage pipeline.Stage, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
+	runID := run.ID
 	stageRoot := filepath.Join(root, "stage-"+safeName(name))
 	var source, inbox, image, containerID string
 	stageDocker := s.dockerForPlatform(stage.Platform)
@@ -535,25 +545,11 @@ func (s *Service) executeStage(ctx context.Context, root, checkout, runID, name 
 		if err := stageDocker.CheckBuildReadiness(ctx); err != nil {
 			return "", fmt.Errorf("Docker engine for platform %q is unavailable: %w", stage.Platform, err)
 		}
-		hash, err := hashImageInput(dockerfile, stage.Platform)
+		var detail string
+		var err error
+		image, detail, err = s.ensureImage(ctx, stageDocker, repo, run.Commit, stage, contextDir, dockerfile, stageRun)
 		if err != nil {
-			return "", fmt.Errorf("hash Dockerfile: %w", err)
-		}
-		image = "cicd-" + hash[:24]
-		exists, err := stageDocker.ImageExists(ctx, hash)
-		if err != nil {
-			return "Could not check image " + image + ".", fmt.Errorf("check for existing container image: %w", err)
-		}
-		detail := ""
-		if exists {
-			detail = "Image already exists; reusing " + image + "."
-		} else {
-			output, err := stageDocker.Build(ctx, contextDir, dockerfile, image, hash)
-			stageRun.appendLog("container_setup", output)
-			if err != nil {
-				return "Image not found; building " + image + ".", fmt.Errorf("build container image: %w", err)
-			}
-			detail = "Image not found; built " + image + "."
+			return detail, err
 		}
 		containerID, err = stageDocker.Start(ctx, image, source, inbox)
 		if err != nil {

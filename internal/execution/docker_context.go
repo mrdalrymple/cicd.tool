@@ -54,20 +54,16 @@ func (d dockerPlatform) CheckBuildReadiness(ctx context.Context) error {
 	return d.cli.checkPlatformReady(ctx, d.platform)
 }
 
-// ImageHashLabel records the Dockerfile hash on built images so they can be
-// found again by ImageExists.
-const ImageHashLabel = "cicd.dockerfile-hash"
-
-func (d dockerPlatform) ImageExists(ctx context.Context, hash string) (bool, error) {
-	output, err := d.cli.runForPlatform(ctx, d.platform, "image", "ls", "--quiet",
-		"--filter", "label="+ImageHashLabel+"="+hash)
+func (d dockerPlatform) ImageExists(ctx context.Context, image string) (bool, error) {
+	// "image ls" prints nothing for a missing image, so an error is a real one.
+	output, err := d.cli.runForPlatform(ctx, d.platform, "image", "ls", "--quiet", image)
 	if err != nil {
-		return false, fmt.Errorf("check local Docker images labeled %s=%s: %w", ImageHashLabel, hash, err)
+		return false, fmt.Errorf("check local Docker images for %s: %w", image, err)
 	}
 	return strings.TrimSpace(string(output)) != "", nil
 }
 
-func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image, hash string) (string, error) {
+func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string, labels map[string]string) (string, error) {
 	if err := d.CheckBuildReadiness(ctx); err != nil {
 		return "", err
 	}
@@ -75,12 +71,28 @@ func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image
 	if d.platform != "" {
 		args = append(args, "--platform", d.platform)
 	}
-	args = append(args, "--tag", image, "--label", ImageHashLabel+"="+hash, "--file", dockerfile, contextDir)
+	args = append(args, "--tag", image)
+	keys := make([]string, 0, len(labels))
+	for key := range labels {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		args = append(args, "--label", key+"="+labels[key])
+	}
+	args = append(args, "--file", dockerfile, contextDir)
 	output, err := d.cli.runForPlatform(ctx, d.platform, args...)
 	if err != nil {
 		return string(output), fmt.Errorf("docker build: %w", err)
 	}
 	return string(output), nil
+}
+
+func (d dockerPlatform) Tag(ctx context.Context, image, reference string) error {
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "image", "tag", image, reference); err != nil {
+		return fmt.Errorf("docker image tag: %w", err)
+	}
+	return nil
 }
 
 // Start mounts the host directories into the container, which is why only

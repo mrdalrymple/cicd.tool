@@ -270,6 +270,10 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	if err != nil {
 		return err
 	}
+	images, err := imageNamer(cfg.ControlRepo)
+	if err != nil {
+		return err
+	}
 	store, workspace, err := openStore(workspacePath)
 	if err != nil {
 		return err
@@ -277,6 +281,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	defer store.Close()
 	git := &source.Git{Root: filepath.Join(workspace, "repositories")}
 	service := build.Service{
+		Images:    images,
 		Workspace: workspace,
 		Store:     store,
 		Git:       git,
@@ -501,6 +506,19 @@ func refreshConfiguredRepositories(
 		}
 	}
 	return nil
+}
+
+// imageNamer reads image naming settings from the control repo checkout. It
+// returns nil when none is configured; a build then fails at container setup.
+func imageNamer(controlRepoPath string) (build.ImageNamer, error) {
+	if controlRepoPath == "" {
+		return nil, nil
+	}
+	controlRepository, err := controlrepo.Open(controlRepoPath)
+	if err != nil {
+		return nil, err
+	}
+	return controlRepository, nil
 }
 
 // extractWorkspace removes -w/--workspace (and the =value forms) from args so every
