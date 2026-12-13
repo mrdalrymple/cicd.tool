@@ -197,3 +197,28 @@ func TestContainerNameReplacesDerivedImageNameAndIsValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRejectsDifferentDockerfilesUnderOneImageName(t *testing.T) {
+	document := func(first, second string) string {
+		return "stages:\n  a:\n    container: {" + first + "}\n  b:\n    container: {" + second + "}\n"
+	}
+	for _, clash := range [][2]string{
+		{"dockerfile: one/Dockerfile, name: tools", "dockerfile: two/Dockerfile, name: tools"},
+		{"dockerfile: docker/gcc/Dockerfile", "dockerfile: docker-gcc/Dockerfile"},
+		{"dockerfile: Dockerfile.linux", "dockerfile: other/Dockerfile, name: linux"},
+	} {
+		_, err := Validate(strings.NewReader(document(clash[0], clash[1])))
+		if err == nil || !strings.Contains(err.Error(), "container.name") {
+			t.Errorf("Validate(%q) error = %v, want an image name clash", clash, err)
+		}
+	}
+	for _, distinct := range [][2]string{
+		{"dockerfile: Dockerfile", "dockerfile: ./Dockerfile"},
+		{"dockerfile: one/Dockerfile, name: tools, platform: linux/amd64", "dockerfile: two/Dockerfile, name: tools, platform: windows/amd64"},
+		{"dockerfile: Dockerfile", "dockerfile: Dockerfile, name: other"},
+	} {
+		if _, err := Validate(strings.NewReader(document(distinct[0], distinct[1]))); err != nil {
+			t.Errorf("Validate(%q): %v", distinct, err)
+		}
+	}
+}

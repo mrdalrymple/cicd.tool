@@ -193,6 +193,33 @@ func parseContainer(stageName string, node yaml.Node) (containerSpec, error) {
 	return container, nil
 }
 
+// imageNames records which stage first used each image name on a platform.
+type imageNames map[[2]string]struct{ stage, dockerfile string }
+
+// claim rejects a second Dockerfile under one name and platform: the two
+// images would take the moving "latest" tag from each other.
+func (names imageNames) claim(stageName string, container containerSpec) error {
+	if container.Dockerfile == "" {
+		return nil
+	}
+	name := container.Name
+	if name == "" {
+		name = imagename.DockerfileName(container.Dockerfile)
+	}
+	dockerfile := path.Clean(container.Dockerfile)
+	key := [2]string{name, container.Platform}
+	first, taken := names[key]
+	if !taken {
+		names[key] = struct{ stage, dockerfile string }{stageName, dockerfile}
+		return nil
+	}
+	if first.dockerfile != dockerfile {
+		return fmt.Errorf("stages %q and %q both name their image %q but use different Dockerfiles; set container.name on one of them",
+			first.stage, stageName, name)
+	}
+	return nil
+}
+
 func validatePipelinePath(value string) error {
 	if strings.TrimSpace(value) == "" || path.IsAbs(value) || strings.ContainsAny(value, `\:`) {
 		return fmt.Errorf("must be a non-empty relative path")
@@ -285,9 +312,14 @@ func validateDocument(doc document) ([]string, error) {
 	}
 	sort.Strings(stageNames)
 
+	images := imageNames{}
 	for _, name := range stageNames {
 		current := doc.Stages[name]
-		if _, err := parseContainer(name, current.Container); err != nil {
+		container, err := parseContainer(name, current.Container)
+		if err != nil {
+			return nil, err
+		}
+		if err := images.claim(name, container); err != nil {
 			return nil, err
 		}
 		inboxDependencies, err := parseInbox(name, current.Inbox)
