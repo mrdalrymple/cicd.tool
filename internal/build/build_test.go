@@ -1,6 +1,7 @@
 package build
 
 import (
+	"cicd/internal/imagename"
 	"cicd/internal/pipeline"
 	"context"
 	"errors"
@@ -230,7 +231,9 @@ func TestTriggerRejectsNonImmutableCommitReference(t *testing.T) {
 
 type fakeImages struct{}
 
-func (fakeImages) ImagePath(context.Context, string) (string, error) { return "cicd/acme/tool", nil }
+func (fakeImages) ImageLocation(context.Context, string) (imagename.Location, error) {
+	return imagename.Location{Prefix: "cicd", Layout: imagename.Nested, RepositoryPath: "acme/tool"}, nil
+}
 
 func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
 	dockerfile := filepath.Join(t.TempDir(), "Dockerfile.linux")

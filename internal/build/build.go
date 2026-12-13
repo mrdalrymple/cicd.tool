@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"cicd/internal/imagename"
 	"cicd/internal/pipeline"
 )
 
@@ -194,9 +195,9 @@ type PlatformDocker interface {
 	ForPlatform(string) Docker
 }
 
-// ImageNamer says which path a repository's stage images are named under.
+// ImageNamer says where a repository's stage images are named.
 type ImageNamer interface {
-	ImagePath(ctx context.Context, repositoryURL string) (string, error)
+	ImageLocation(ctx context.Context, repositoryURL string) (imagename.Location, error)
 }
 
 type ArtifactStore interface {

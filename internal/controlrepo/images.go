@@ -12,23 +12,35 @@ import (
 type Images struct {
 	// Prefix starts every image path and may include a registry host.
 	Prefix string `yaml:"prefix,omitempty"`
+	// Layout is nested, flat, or single; empty chooses by the prefix.
+	Layout string `yaml:"layout,omitempty"`
 }
 
-// ImagePath returns the path a repository's images are named under: the
-// prefix followed by the registration's image_path or the URL's path. It
-// fails when another registered repository has the same path, because the two
+func (i Images) resolve() (string, imagename.Layout, error) {
+	prefix := i.Prefix
+	if prefix == "" {
+		prefix = imagename.DefaultPrefix
+	}
+	layout, err := imagename.ResolveLayout(prefix, i.Layout)
+	return prefix, layout, err
+}
+
+// ImageLocation returns where a repository's images are named: under the
+// prefix, by the registration's image_path or the URL's path. It fails when
+// another registered repository would get the same names, because the two
 // would then share images.
-func (r *Repository) ImagePath(_ context.Context, repositoryURL string) (string, error) {
+func (r *Repository) ImageLocation(_ context.Context, repositoryURL string) (imagename.Location, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	var none imagename.Location
 	registry, err := readRegistry(filepath.Join(r.path, RegistryPath))
 	if err != nil {
-		return "", err
+		return none, err
 	}
-	prefix := registry.Images.Prefix
-	if prefix == "" {
-		prefix = imagename.DefaultPrefix
+	prefix, layout, err := registry.Images.resolve()
+	if err != nil {
+		return none, err
 	}
 	registrations, _ := UniqueRegistrations(registry.Repositories)
 	remote := normalizeRemote(repositoryURL)
@@ -38,21 +50,26 @@ func (r *Repository) ImagePath(_ context.Context, repositoryURL string) (string,
 			own = registration
 		}
 	}
-	ownPath, err := registrationPath(own)
-	if err != nil {
-		return "", err
+	location := imagename.Location{Prefix: prefix, Layout: layout}
+	if location.RepositoryPath, err = registrationPath(own); err != nil {
+		return none, err
 	}
 	for _, registration := range registrations {
 		if normalizeRemote(registration.URL) == remote {
 			continue
 		}
-		// An unusable URL elsewhere in the registry cannot share this path.
-		if other, err := registrationPath(registration); err == nil && other == ownPath {
-			return "", fmt.Errorf("repositories %q and %q would both name images %q; set image_path for one of them in %s",
-				own.URL, registration.URL, prefix+"/"+ownPath, RegistryPath)
+		// An unusable URL elsewhere in the registry cannot share this name.
+		otherPath, err := registrationPath(registration)
+		if err != nil {
+			continue
+		}
+		other := imagename.Location{Layout: layout, RepositoryPath: otherPath}
+		if other.Key() == location.Key() {
+			return none, fmt.Errorf("repositories %q and %q would both name their images %q; set image_path for one of them in %s",
+				own.URL, registration.URL, location.Key(), RegistryPath)
 		}
 	}
-	return prefix + "/" + ownPath, nil
+	return location, nil
 }
 
 func registrationPath(registration Registration) (string, error) {
@@ -63,10 +80,8 @@ func registrationPath(registration Registration) (string, error) {
 }
 
 func validateImageConfig(registry Registry) error {
-	if prefix := registry.Images.Prefix; prefix != "" {
-		if err := imagename.ValidatePrefix(prefix); err != nil {
-			return fmt.Errorf("images.prefix: %w", err)
-		}
+	if _, _, err := registry.Images.resolve(); err != nil {
+		return err
 	}
 	for _, registration := range registry.Repositories {
 		if registration.ImagePath == "" {

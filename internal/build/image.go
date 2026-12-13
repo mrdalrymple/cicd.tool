@@ -30,7 +30,7 @@ func (s *Service) ensureImage(ctx context.Context, docker Docker, repo Repositor
 	if err != nil {
 		return "", "", fmt.Errorf("hash Dockerfile: %w", err)
 	}
-	imagePath, err := s.Images.ImagePath(ctx, repo.URL)
+	location, err := s.Images.ImageLocation(ctx, repo.URL)
 	if err != nil {
 		return "", "", fmt.Errorf("name container image: %w", err)
 	}
@@ -38,7 +38,7 @@ func (s *Service) ensureImage(ctx context.Context, docker Docker, repo Repositor
 	if name == "" {
 		name = imagename.DockerfileName(stage.Dockerfile)
 	}
-	image, err := imagename.Reference(imagePath, name, stage.Platform, hash)
+	image, err := location.Reference(name, stage.Platform, hash)
 	if err != nil {
 		return "", "", fmt.Errorf("name container image: %w", err)
 	}
@@ -61,7 +61,7 @@ func (s *Service) ensureImage(ctx context.Context, docker Docker, repo Repositor
 		detail = "Image not found; built " + image + "."
 	}
 	if isDefaultBranchHead(repo, commit) {
-		latest, err := imagename.Latest(imagePath, name, stage.Platform)
+		latest, err := location.Latest(name, stage.Platform)
 		if err != nil {
 			return "", detail, fmt.Errorf("name container image: %w", err)
 		}

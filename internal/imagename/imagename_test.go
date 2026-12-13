@@ -45,21 +45,54 @@ func TestDockerfileName(t *testing.T) {
 
 func TestReferences(t *testing.T) {
 	hash := "6f02c1e39a12ffffffff"
-	for _, test := range []struct{ platform, reference, latest string }{
-		{"linux/amd64", "cicd/acme/tool/linux:linux-amd64-6f02c1e39a12", "cicd/acme/tool/linux:latest-linux-amd64"},
-		{"", "cicd/acme/tool/linux:6f02c1e39a12", "cicd/acme/tool/linux:latest"},
+	for _, test := range []struct {
+		prefix, layout, platform, reference, latest string
+	}{
+		{"cicd", "", "linux/amd64", "cicd/acme/tool/linux:linux-amd64-6f02c1e39a12", "cicd/acme/tool/linux:latest-linux-amd64"},
+		{"cicd", "", "", "cicd/acme/tool/linux:6f02c1e39a12", "cicd/acme/tool/linux:latest"},
+		{"ghcr.io/org", "flat", "", "ghcr.io/org/acme__tool__linux:6f02c1e39a12", "ghcr.io/org/acme__tool__linux:latest"},
+		{"docker.io/me", "", "linux/amd64", "me/acme__tool__linux:linux-amd64-6f02c1e39a12", "me/acme__tool__linux:latest-linux-amd64"},
+		{"docker.io/me/ci", "single", "linux/amd64", "me/ci:acme.tool.linux-linux-amd64-6f02c1e39a12", "me/ci:acme.tool.linux-latest-linux-amd64"},
+		{"registry.example/ci", "single", "", "registry.example/ci:acme.tool.linux-6f02c1e39a12", "registry.example/ci:acme.tool.linux-latest"},
 	} {
-		got, err := Reference("cicd/acme/tool", "linux", test.platform, hash)
+		layout, err := ResolveLayout(test.prefix, test.layout)
+		if err != nil {
+			t.Errorf("ResolveLayout(%q, %q): %v", test.prefix, test.layout, err)
+			continue
+		}
+		location := Location{Prefix: test.prefix, Layout: layout, RepositoryPath: "acme/tool"}
+		got, err := location.Reference("linux", test.platform, hash)
 		if err != nil || got != test.reference {
 			t.Errorf("Reference = %q, %v; want %q", got, err, test.reference)
 		}
-		got, err = Latest("cicd/acme/tool", "linux", test.platform)
+		got, err = location.Latest("linux", test.platform)
 		if err != nil || got != test.latest {
 			t.Errorf("Latest = %q, %v; want %q", got, err, test.latest)
 		}
 	}
-	if _, err := Reference(strings.Repeat("a", 260), "linux", "", hash); err == nil {
-		t.Error("expected an error for an over-long image name")
+	for _, location := range []Location{
+		{Prefix: strings.Repeat("a", 260), Layout: Nested, RepositoryPath: "acme/tool"},
+		{Prefix: "cicd", Layout: Single, RepositoryPath: strings.Repeat("a", 130)},
+	} {
+		if _, err := location.Reference("linux", "", hash); err == nil {
+			t.Errorf("expected a length error for layout %s", location.Layout)
+		}
+	}
+}
+
+func TestResolveLayoutRejectsWhatCannotWork(t *testing.T) {
+	for _, test := range [][2]string{
+		{"cicd", "deep"},
+		{"Cicd", ""},
+		{"docker.io/me", "nested"},
+		{"docker.io", ""},
+		{"docker.io/me/ci", ""},
+		{"docker.io/me", "single"},
+		{"registry.example", "single"},
+	} {
+		if _, err := ResolveLayout(test[0], test[1]); err == nil {
+			t.Errorf("ResolveLayout(%q, %q) succeeded", test[0], test[1])
+		}
 	}
 }
 
@@ -69,7 +102,7 @@ func TestValidatePrefix(t *testing.T) {
 			t.Errorf("ValidatePrefix(%q): %v", valid, err)
 		}
 	}
-	for _, invalid := range []string{"", "Acme", "ghcr.io/Acme", "ghcr.io/", "/cicd", "docker.io/acme", "ghcr.io/acme:tag"} {
+	for _, invalid := range []string{"", "Acme", "ghcr.io/Acme", "ghcr.io/", "/cicd", "ghcr.io/acme:tag"} {
 		if err := ValidatePrefix(invalid); err == nil {
 			t.Errorf("ValidatePrefix(%q) succeeded", invalid)
 		}

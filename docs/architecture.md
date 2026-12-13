@@ -108,11 +108,14 @@ Keep image construction behind an `ImageBuilder` boundary, distinct from the sta
 Image identity is a SHA-256 of the Dockerfile contents and the target platform; the build context is deliberately excluded (see requirements.md). Images are reused within one repository. The reference is both the human-readable name and the lookup key, so the same scheme works against a remote registry, which cannot search by label:
 
 ```text
-<prefix>/<repository path>/<name>:<os>-<arch>-<hash12>
-cicd/mrdalrymple/cicd.project-app/linux:linux-amd64-6f02c1e39a12
+nested  cicd/mrdalrymple/cicd.project-app/linux:linux-amd64-6f02c1e39a12
+flat    acme/mrdalrymple__cicd.project-app__linux:linux-amd64-6f02c1e39a12
+single  acme/ci:mrdalrymple.cicd.project-app.linux-linux-amd64-6f02c1e39a12
 ```
 
-`internal/imagename` derives and validates the parts. The build service gets `<prefix>/<repository path>` through its `ImageNamer` boundary, which the control-repo checkout implements from `repositories.yaml`, so naming policy stays out of target repositories apart from the optional `container.name`. A build fails at container setup when no control repo is configured. The local Docker adapter checks with `docker image ls --quiet <reference>`.
+The layout (`images.layout`) describes what a registry allows rather than which registry it is, so new registries need no code. Only the default looks at the host: a Docker Hub prefix is `flat`. Docker Hub references are written without `docker.io/`, the only form the local image store matches.
+
+`internal/imagename` derives and validates the parts. The build service gets the prefix, layout, and repository path through its `ImageNamer` boundary, which the control-repo checkout implements from `repositories.yaml`, so naming policy stays out of target repositories apart from the optional `container.name`. A build fails at container setup when no control repo is configured. The local Docker adapter checks with `docker image ls --quiet <reference>`.
 
 When the built commit is the current head of the remote's default branch, the image is also tagged `latest-<os>-<arch>`, whether it was built or reused. The Git adapter reads the default branch from the remote on each refresh.
 
@@ -247,7 +250,7 @@ SQLite is the default cache; PostgreSQL remains an optional deployment choice. T
 - **Windows image building:** Windows container images require a reachable Windows-capable Docker host. The advanced Windows-agent path must verify its Docker daemon and platform capability before accepting work; a Linux Kubernetes pool is not a substitute.
 - **Initial setup and credentials:** Keep setup progressive and local settings restart-safe, but persist secrets only through a supported credential store or external references.
 - **Local Docker availability:** The Docker executable may be installed without a reachable daemon. Detect and report this distinction clearly, and keep workers from claiming jobs until their selected executor is ready; keep remote builders behind the same adapter boundary.
-- **Image discoverability and collisions:** Repository paths drop the URL host, so same-named repositories on two hosts need an `image_path`. Pipeline validation rejects different Dockerfiles under one name and platform, which would otherwise share a moving `latest` tag.
+- **Image discoverability and collisions:** Repository paths drop the URL host, so same-named repositories on two hosts need an `image_path`. The `flat` and `single` layouts join parts with `__` or `.`, which repository and Dockerfile names may also contain; registered repository names are checked for this, but not every combination of repository and image name. Pipeline validation rejects different Dockerfiles under one name and platform, which would otherwise share a moving `latest` tag.
 - **Artifact transfer:** Remote workers and Kubernetes pods may not share local files. Choose a durable transfer mechanism that works across nodes and does not rely on controller-local paths.
 - **Scheduling overload:** Use bounded work queues and resource-aware admission so bursts of webhooks do not degrade UI/API responsiveness or overwhelm Kubernetes.
 - **Cross-repository reproducibility:** Resolve mutable references to immutable runs and artifact digests, and retain provenance manifests so downstream builds are identifiable by their full input set.

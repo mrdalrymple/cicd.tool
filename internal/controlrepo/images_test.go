@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"cicd/internal/imagename"
 )
 
 func imageRepository(t *testing.T, registry string) *Repository {
@@ -19,7 +21,7 @@ func imageRepository(t *testing.T, registry string) *Repository {
 	return &Repository{path: dir}
 }
 
-func TestImagePath(t *testing.T) {
+func TestImageLocation(t *testing.T) {
 	repo := imageRepository(t, `images:
   prefix: ghcr.io/acme/ci
 repositories:
@@ -29,36 +31,51 @@ repositories:
     image_path: tools/greet
 `)
 	for url, want := range map[string]string{
-		"https://github.com/acme/app":      "ghcr.io/acme/ci/acme/app",
-		"git@github.com:acme/lib.git":      "ghcr.io/acme/ci/tools/greet",
-		"https://github.com/acme/unlisted": "ghcr.io/acme/ci/acme/unlisted",
+		"https://github.com/acme/app":      "acme/app",
+		"git@github.com:acme/lib.git":      "tools/greet",
+		"https://github.com/acme/unlisted": "acme/unlisted",
 	} {
-		got, err := repo.ImagePath(context.Background(), url)
-		if err != nil || got != want {
-			t.Errorf("ImagePath(%q) = %q, %v; want %q", url, got, err, want)
+		got, err := repo.ImageLocation(context.Background(), url)
+		if err != nil || got != (imagename.Location{Prefix: "ghcr.io/acme/ci", Layout: imagename.Nested, RepositoryPath: want}) {
+			t.Errorf("ImageLocation(%q) = %+v, %v; want path %q", url, got, err, want)
 		}
 	}
 }
 
-func TestImagePathDefaultsAndRejectsSharedPaths(t *testing.T) {
+func TestImageLocationDefaultsAndRejectsSharedNames(t *testing.T) {
 	repo := imageRepository(t, `repositories:
   - url: https://github.com/acme/app
   - url: https://gitlab.example/acme/app
   - url: https://github.com/acme/other
 `)
-	got, err := repo.ImagePath(context.Background(), "https://github.com/acme/other")
-	if err != nil || got != "cicd/acme/other" {
-		t.Fatalf("ImagePath = %q, %v", got, err)
+	got, err := repo.ImageLocation(context.Background(), "https://github.com/acme/other")
+	if err != nil || got != (imagename.Location{Prefix: "cicd", Layout: imagename.Nested, RepositoryPath: "acme/other"}) {
+		t.Fatalf("ImageLocation = %+v, %v", got, err)
 	}
-	_, err = repo.ImagePath(context.Background(), "https://github.com/acme/app")
+	_, err = repo.ImageLocation(context.Background(), "https://github.com/acme/app")
 	if err == nil || !strings.Contains(err.Error(), "image_path") {
-		t.Fatalf("expected a shared path error, got %v", err)
+		t.Fatalf("expected a shared name error, got %v", err)
+	}
+}
+
+// Paths that differ when nested can collide once their slashes are replaced.
+func TestImageLocationComparesNamesAsTheLayoutWritesThem(t *testing.T) {
+	repo := imageRepository(t, `images:
+  prefix: docker.io/me/ci
+  layout: single
+repositories:
+  - url: https://github.com/acme.tools/app
+  - url: https://github.com/acme/tools.app
+`)
+	if _, err := repo.ImageLocation(context.Background(), "https://github.com/acme/tools.app"); err == nil {
+		t.Fatal("expected a shared name error")
 	}
 }
 
 func TestImageConfigIsValidatedAndOmittedWhenUnset(t *testing.T) {
 	for _, registry := range []string{
 		"images:\n  prefix: Acme\nrepositories: []\n",
+		"images:\n  layout: deep\nrepositories: []\n",
 		"repositories:\n  - url: https://github.com/acme/app\n    image_path: ../app\n",
 	} {
 		if _, err := imageRepository(t, registry).Repositories(context.Background()); err == nil {

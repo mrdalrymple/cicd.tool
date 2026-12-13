@@ -1,6 +1,7 @@
-// Package imagename builds the references of stage container images:
-// <prefix>/<repository path>/<name>:<tag>. The path tells a person what an
-// image is for; the tag lets the build find it again.
+// Package imagename builds the references of stage container images. The
+// repository path and name tell a person what an image is for; the hash in the
+// tag lets the build find it again. A Layout decides how they are arranged to
+// suit what a registry allows.
 package imagename
 
 import (
@@ -15,7 +16,21 @@ import (
 // DefaultPrefix starts every image path when the control repo sets none.
 const DefaultPrefix = "cicd"
 
+// Layout arranges an image's repository path and name under the prefix.
+type Layout string
+
 const (
+	// Nested is <prefix>/<owner>/<repo>/<name>:<tag>.
+	Nested Layout = "nested"
+	// Flat is <prefix>/<owner>__<repo>__<name>:<tag>, one level under prefix.
+	Flat Layout = "flat"
+	// Single is <prefix>:<owner>.<repo>.<name>-<tag>; prefix is the one
+	// repository holding every image.
+	Single Layout = "single"
+)
+
+const (
+	maxTagLength  = 128
 	maxNameLength = 255
 	tagHashLength = 12
 )
@@ -49,20 +64,73 @@ func ValidatePath(value string) error {
 // ValidatePrefix checks a path prefix, which may start with a registry host.
 func ValidatePrefix(value string) error {
 	first, rest, nested := strings.Cut(value, "/")
-	if first != "localhost" && !strings.ContainsAny(first, ".:") {
+	if !isHost(first) {
 		return ValidatePath(value)
 	}
 	if !host.MatchString(first) {
 		return fmt.Errorf("%q is not a registry host", first)
 	}
-	switch strings.ToLower(first) {
-	case "docker.io", "index.docker.io", "registry-1.docker.io":
-		return fmt.Errorf("Docker Hub is not supported because it does not allow nested image paths")
-	}
 	if !nested {
 		return nil
 	}
 	return ValidatePath(rest)
+}
+
+// ResolveLayout checks a prefix against the configured layout, which may be
+// empty, and returns the layout to use: Flat for Docker Hub, which does not
+// allow nested paths, and Nested anywhere else.
+func ResolveLayout(prefix, configured string) (Layout, error) {
+	if err := ValidatePrefix(prefix); err != nil {
+		return "", fmt.Errorf("images.prefix: %w", err)
+	}
+	path, onHub := cutHubHost(prefix)
+	layout := Layout(configured)
+	if layout == "" {
+		layout = Nested
+		if onHub {
+			layout = Flat
+		}
+	}
+	levels := 0
+	if path != "" {
+		levels = strings.Count(path, "/") + 1
+	}
+	switch layout {
+	case Nested:
+		if onHub {
+			return "", fmt.Errorf("images.layout: Docker Hub does not allow nested paths; use flat or single")
+		}
+	case Flat:
+		if onHub && levels != 1 {
+			return "", fmt.Errorf("images.prefix: the flat layout on Docker Hub needs docker.io/<namespace>")
+		}
+	case Single:
+		if onHub && levels != 2 {
+			return "", fmt.Errorf("images.prefix: the single layout on Docker Hub needs docker.io/<namespace>/<repository>")
+		}
+		first, _, nested := strings.Cut(prefix, "/")
+		if !nested && isHost(first) {
+			return "", fmt.Errorf("images.prefix: the single layout needs a repository after the registry host")
+		}
+	default:
+		return "", fmt.Errorf("images.layout: %q is not nested, flat, or single", configured)
+	}
+	return layout, nil
+}
+
+func isHost(segment string) bool {
+	return segment == "localhost" || strings.ContainsAny(segment, ".:")
+}
+
+// cutHubHost removes a Docker Hub host from a prefix and reports whether it
+// had one.
+func cutHubHost(prefix string) (string, bool) {
+	first, rest, _ := strings.Cut(prefix, "/")
+	switch strings.ToLower(first) {
+	case "docker.io", "index.docker.io", "registry-1.docker.io":
+		return rest, true
+	}
+	return prefix, false
 }
 
 // RepositoryPath derives an image path from a repository URL: the URL's path
@@ -109,9 +177,28 @@ func DockerfileName(dockerfilePath string) string {
 	return strings.Join(parts, "-")
 }
 
+// Location is where one repository's images are named.
+type Location struct {
+	Prefix         string
+	Layout         Layout
+	RepositoryPath string
+}
+
+// Key is the repository path as it appears in references. Two repositories
+// with the same key would share images.
+func (l Location) Key() string {
+	switch l.Layout {
+	case Flat:
+		return strings.ReplaceAll(l.RepositoryPath, "/", "__")
+	case Single:
+		return strings.ReplaceAll(l.RepositoryPath, "/", ".")
+	}
+	return l.RepositoryPath
+}
+
 // Reference returns the image a build looks up, tagged with the platform and
 // the start of the input hash.
-func Reference(imagePath, name, platform, hash string) (string, error) {
+func (l Location) Reference(name, platform, hash string) (string, error) {
 	if len(hash) < tagHashLength {
 		return "", fmt.Errorf("image hash %q is too short", hash)
 	}
@@ -119,23 +206,39 @@ func Reference(imagePath, name, platform, hash string) (string, error) {
 	if platform != "" {
 		tag = platformTag(platform) + "-" + tag
 	}
-	return reference(imagePath, name, tag)
+	return l.reference(name, tag)
 }
 
 // Latest returns the moving tag for the default branch's image. Lookups never
 // read it.
-func Latest(imagePath, name, platform string) (string, error) {
+func (l Location) Latest(name, platform string) (string, error) {
 	tag := "latest"
 	if platform != "" {
 		tag += "-" + platformTag(platform)
 	}
-	return reference(imagePath, name, tag)
+	return l.reference(name, tag)
 }
 
-func reference(imagePath, name, tag string) (string, error) {
-	repository := imagePath + "/" + name
+func (l Location) reference(name, tag string) (string, error) {
+	// Docker stores Hub images without the host and only matches that form.
+	prefix, _ := cutHubHost(l.Prefix)
+	var repository string
+	switch l.Layout {
+	case Nested:
+		repository = prefix + "/" + l.Key() + "/" + name
+	case Flat:
+		repository = prefix + "/" + l.Key() + "__" + name
+	case Single:
+		repository = prefix
+		tag = l.Key() + "." + name + "-" + tag
+	default:
+		return "", fmt.Errorf("unknown image layout %q", l.Layout)
+	}
 	if len(repository) > maxNameLength {
 		return "", fmt.Errorf("image name %q is longer than %d characters; set a shorter image_path", repository, maxNameLength)
+	}
+	if len(tag) > maxTagLength {
+		return "", fmt.Errorf("image tag %q is longer than %d characters; set a shorter image_path or container.name", tag, maxTagLength)
 	}
 	return repository + ":" + tag, nil
 }
