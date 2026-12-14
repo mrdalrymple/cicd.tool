@@ -21,7 +21,7 @@ Prefer interfaces at boundaries with independent lifecycles or external dependen
 
 Keep the stage graph, pipeline validation, build/run state transitions, and configuration rules independent of Docker, Kubernetes, and provider SDKs. CLI and web endpoints should call the same application services.
 
-Keep repository operations Git-centered and hosting-provider-neutral. A Git adapter owns local clones or mirrors, remote fetches, ref enumeration, and commit availability. A hosting adapter (GitHub first) is limited to provider-specific webhook authentication, validation, delivery metadata, and translation into a neutral trigger request; it must not become the source of branch/head metadata or implement build orchestration.
+Keep repository operations Git-centered and hosting-provider-neutral. A Git adapter owns local clones or mirrors, remote fetches, ref enumeration, and commit availability. A hosting adapter (GitHub first) is limited to provider-specific webhook authentication, validation, delivery metadata, and translation into a neutral trigger request; it must not become the source of branch/head metadata or implement build orchestration. It also supplies the host's commit-page URL format, which `internal/sourcelink` combines with any `source_links` patterns from the control repo.
 
 ## Product name
 

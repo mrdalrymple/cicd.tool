@@ -11,8 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"app/internal/sourcelink"
 )
 
 const RegistryPath = "repositories.yaml"
@@ -20,11 +23,22 @@ const RegistryPath = "repositories.yaml"
 type Repository struct {
 	path string
 	mu   sync.Mutex
+
+	// The patterns last read, and the registry file they came from.
+	links      []sourcelink.Pattern
+	linksStamp fileStamp
+}
+
+type fileStamp struct {
+	modified time.Time
+	size     int64
 }
 
 type Registry struct {
-	Images       Images         `yaml:"images,omitempty"`
-	Repositories []Registration `yaml:"repositories"`
+	Images Images `yaml:"images,omitempty"`
+	// SourceLinks says how hosts address commit pages.
+	SourceLinks  []sourcelink.Pattern `yaml:"source_links,omitempty"`
+	Repositories []Registration       `yaml:"repositories"`
 }
 
 type Registration struct {
@@ -163,6 +177,32 @@ func (r *Repository) Repositories(context.Context) ([]Registration, error) {
 	return append([]Registration(nil), registry.Repositories...), nil
 }
 
+// CommitURL returns the web page of a commit in a repository, or "" when its
+// host has none configured or built in.
+func (r *Repository) CommitURL(repositoryURL, sha string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	path := filepath.Join(r.path, RegistryPath)
+	var stamp fileStamp
+	info, err := os.Stat(path)
+	switch {
+	case err == nil:
+		stamp = fileStamp{modified: info.ModTime(), size: info.Size()}
+	case !os.IsNotExist(err):
+		return "", fmt.Errorf("inspect control repo registry %q: %w", path, err)
+	}
+	// Pages ask often, so the file is read again only when it changes.
+	if stamp != r.linksStamp {
+		registry, err := readRegistry(path)
+		if err != nil {
+			return "", err
+		}
+		r.links, r.linksStamp = registry.SourceLinks, stamp
+	}
+	return sourcelink.CommitURL(r.links, repositoryURL, sha), nil
+}
+
 func (r *Repository) Sync(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -289,6 +329,9 @@ func readRegistry(path string) (Registry, error) {
 	}
 	if registry.Repositories == nil {
 		registry.Repositories = []Registration{}
+	}
+	if err := sourcelink.Validate(registry.SourceLinks); err != nil {
+		return Registry{}, fmt.Errorf("control repo registry %q: %w", path, err)
 	}
 	if err := validateImageConfig(registry); err != nil {
 		return Registry{}, fmt.Errorf("control repo registry %q: %w", path, err)

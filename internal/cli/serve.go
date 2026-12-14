@@ -323,11 +323,16 @@ func serveMux(
 ) http.Handler {
 	var uiHandler http.Handler
 	if options.components["ui"] {
-		uiHandler = web.Handler{
+		ui := web.Handler{
 			Store: store, Queue: queue, QueueLimit: queueLimit(cfg), AuthToken: authToken,
 			Git:      repositoryGit,
 			ShowInfo: options.components["info"] && options.infoComponent != web.InfoComponentAPI,
 		}
+		// A nil pointer in the interface would not compare equal to nil.
+		if controlRepository != nil {
+			ui.Links = controlRepository
+		}
+		uiHandler = ui
 	}
 	var infoHandler http.Handler
 	if options.components["info"] {

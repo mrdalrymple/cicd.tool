@@ -49,6 +49,15 @@ repositories:
 - **Removal:** repositories removed from `repositories.yaml` leave the local repository list and polling snapshots on the next sync. Build history is retained. A future cleanup could add a grace period, an archive state, and a UI for reviewing and deleting archived repositories.
 - **`repo add`:** a development convenience. It adds the URL to `repositories.yaml`, commits the change, and pushes it to the control repo's remote. Configure Git credentials and a commit identity for that checkout. A failed push is reported and the local commit is kept.
 - **First startup:** choose a local control-repo location. If it is not a Git checkout, the CLI asks for its remote URL and clones it there. Setting `CICD_CONTROL_REPO` chooses the location non-interactively; a remote is still required when the location is not a checkout.
+- **Commit links:** the web UI links each commit to its page on the hosting service. GitHub works without configuration. For other hosts, or to replace the GitHub format, add patterns to `repositories.yaml`:
+
+```yaml
+source_links:
+  - host: git.example.com   # host name only, without scheme or port
+    commit: "https://git.example.com/{path}/-/commit/{sha}"
+```
+
+`{path}` is the repository's path on the host without `.git`, and `{sha}` is required. A host without a pattern gets no link.
 
 A target repository defines its build in `.cicd/pipeline.yaml` (see the [pipeline example](../examples.md); the format is still provisional). Before a build is queued, the app checks that the requested commit contains valid pipeline YAML and that its Dockerfile and build-context paths exist, and reports the missing file or syntax problem. Branches and commits are read through Git and cached as mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private ones, configure Git's credential helper or another supported Git credential mechanism.
 

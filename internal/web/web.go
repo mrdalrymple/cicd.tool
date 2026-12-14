@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"app/internal/build"
+	"app/internal/sourcelink"
 )
 
 type Store interface {
@@ -32,6 +33,12 @@ type Queue interface {
 	DismissBlockedBuild(context.Context, string, string) (bool, error)
 }
 
+// SourceLinks addresses commit pages on the services hosting repositories.
+type SourceLinks interface {
+	// CommitURL returns "" for a host without a known page format.
+	CommitURL(repositoryURL, sha string) (string, error)
+}
+
 type Handler struct {
 	Store      Store
 	Git        RepositoryGit
@@ -39,6 +46,15 @@ type Handler struct {
 	QueueLimit int
 	AuthToken  string
 	ShowInfo   bool
+	// Links is optional; without it only built-in formats are used.
+	Links SourceLinks
+}
+
+func (h Handler) commitURL(repositoryURL, sha string) (string, error) {
+	if h.Links == nil {
+		return sourcelink.CommitURL(nil, repositoryURL, sha), nil
+	}
+	return h.Links.CommitURL(repositoryURL, sha)
 }
 
 func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {

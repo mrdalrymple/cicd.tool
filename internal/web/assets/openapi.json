@@ -121,7 +121,7 @@
           {"name": "commit", "in": "path", "required": true, "description": "Full 40- or 64-character hex commit SHA.", "schema": {"type": "string"}}
         ],
         "responses": {
-          "200": {"description": "Runs with stages, and whether a build for this commit is currently queued or running.", "content": {"application/json": {"schema": {"type": "object", "properties": {"active": {"type": "boolean"}, "builds": {"type": "array", "items": {"$ref": "#/components/schemas/RunDetail"}}}}}}},
+          "200": {"description": "Runs with stages, and whether a build for this commit is currently queued or running.", "content": {"application/json": {"schema": {"type": "object", "properties": {"commit_url": {"type": "string", "description": "The commit's page on its hosting service; empty when unknown."}, "active": {"type": "boolean"}, "builds": {"type": "array", "items": {"$ref": "#/components/schemas/RunDetail"}}}}}}},
           "400": {"$ref": "#/components/responses/Error"},
           "404": {"$ref": "#/components/responses/Error"},
           "500": {"$ref": "#/components/responses/Error"}

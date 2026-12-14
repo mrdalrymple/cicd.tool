@@ -575,3 +575,14 @@ func TestHandlerServesStageLogs(t *testing.T) {
 		t.Fatalf("unauthenticated status = %d, want 401", response.Code)
 	}
 }
+
+func TestCommitBuildsLinkToTheCommitSource(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	response := httptest.NewRecorder()
+	Handler{Store: testStore{}}.ServeHTTP(response,
+		httptest.NewRequest(http.MethodGet, "/api/repositories/repo-1/commits/"+sha+"/builds", nil))
+	want := `"commit_url":"https://github.com/acme/tool/commit/` + sha + `"`
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("builds = %d %s; want %s", response.Code, response.Body.String(), want)
+	}
+}

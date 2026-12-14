@@ -33,6 +33,8 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 .repository-actions button:hover,.repository-actions a:hover{color:#2463a6;background:#f2f6fb}
 .repository-actions svg{width:1rem;height:1rem}
 .metadata{color:#555;font-size:.85rem}
+.source-link{display:inline-flex;margin-left:.35rem;vertical-align:text-bottom;color:#2463a6}
+.source-link svg{width:1rem;height:1rem}
 #error{color:#a00}
 #builds-section{margin-top:1.25rem}
 article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
@@ -105,6 +107,24 @@ const commitsPerPage = 20;
 let visibleCommitCount = commitsPerPage;
 let buildStatuses = {};
 function shortSHA(sha) { return sha ? sha.slice(0, 12) : ''; }
+// A commit SHA, followed by a link to its source where the host has one.
+function commitReference(sha, url) {
+  const reference = element('span');
+  const code = element('code', '', shortSHA(sha));
+  code.title = sha;
+  reference.append(code);
+  if (url) {
+    const open = element('a', 'source-link');
+    open.href = url;
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    open.title = 'Open commit source in new tab';
+    open.setAttribute('aria-label', 'Open commit source in new tab');
+    open.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"></path><path d="M10 14 21 3"></path><path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"></path></svg>';
+    reference.append(open);
+  }
+  return reference;
+}
 function phaseLabel(name) {
   return ({
     container_setup: 'Container setup (image/Dockerfile)',
@@ -461,7 +481,9 @@ async function loadBuilds(sha, updateHistory = true) {
       metadata.textContent = 'Trigger: ' + build.run.Trigger + ' | Attempts: ' + build.run.Attempts +
         ' | Started: ' + new Date(build.run.StartedAt).toLocaleString() +
         (build.run.FinishedAt ? ' | Finished: ' + new Date(build.run.FinishedAt).toLocaleString() : '');
-      card.append(heading, metadata);
+      const source = element('p', 'metadata', 'Commit ');
+      source.append(commitReference(sha, data.commit_url));
+      card.append(heading, source, metadata);
       if (build.run.Error) {
         const runError = document.createElement('p');
         runError.className = 'build-error';

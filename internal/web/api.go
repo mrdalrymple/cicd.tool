@@ -170,7 +170,12 @@ func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request,
 		}
 		details = append(details, buildDetail{Run: run, Stages: stages})
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"builds": details, "active": active, "blocked": blocked})
+	commitURL, err := h.commitURL(repository.URL, commit)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"builds": details, "active": active, "blocked": blocked, "commit_url": commitURL})
 }
 
 func validCommitSHA(value string) bool {
