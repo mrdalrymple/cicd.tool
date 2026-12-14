@@ -383,3 +383,33 @@ func TestLatestRunStatusesReportsNewestRunPerCommit(t *testing.T) {
 		t.Fatalf("statuses = %v, want only commit a succeeded", statuses)
 	}
 }
+
+func TestPackageConsumersCountsEachBuildOnce(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for index, id := range []string{"older", "newer"} {
+		if err := store.SaveRun(ctx, build.Run{ID: id, Status: "succeeded", StartedAt: time.Unix(int64(index+1), 0)}); err != nil {
+			t.Fatal(err)
+		}
+		for _, alias := range []string{"a", "b"} {
+			if err := store.SaveRunPackage(ctx, build.RunPackage{
+				RunID: id, Role: build.PackageConsumed, Alias: alias, Package: "acme/lib",
+				Selector: "1.0", Digest: "digest", Commit: "commit",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	consumers, total, err := store.PackageConsumers(ctx, "acme/lib", "digest", "commit", 1, 0)
+	if err != nil || total != 2 || len(consumers) != 1 || consumers[0].RunID != "newer" {
+		t.Fatalf("consumers = %+v, total = %d, err = %v", consumers, total, err)
+	}
+	// Another commit that published the same contents is a different version.
+	if _, total, err := store.PackageConsumers(ctx, "acme/lib", "digest", "other", 10, 0); err != nil || total != 0 {
+		t.Fatalf("other commit: total = %d, err = %v", total, err)
+	}
+}

@@ -372,45 +372,24 @@ func (l Local) Load(ctx context.Context, name string) (Package, error) {
 	if err != nil {
 		return Package{}, fmt.Errorf("package %q: %w", name, err)
 	}
-	result := Package{Name: name, Owner: current, Labels: map[string]string{}}
+	result := Package{Name: name, Owner: current}
 	if result.Entries, err = readEntries(directory); err != nil {
 		return Package{}, fmt.Errorf("package %q: %w", name, err)
 	}
-	labels, err := os.ReadDir(filepath.Join(directory, labelsDir))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return Package{}, fmt.Errorf("list labels of %q: %w", name, err)
-	}
-	for _, label := range labels {
-		if strings.HasPrefix(label.Name(), ".") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(directory, labelsDir, label.Name()))
-		if err != nil {
-			return Package{}, fmt.Errorf("read label %s@%s: %w", name, label.Name(), err)
-		}
-		result.Labels[label.Name()] = strings.TrimSpace(string(data))
+	if result.Labels, err = readLabels(directory, name); err != nil {
+		return Package{}, err
 	}
 	return result, nil
 }
 
 // List returns every package in the store, ordered by name.
 func (l Local) List(ctx context.Context) ([]Package, error) {
-	if strings.TrimSpace(l.Root) == "" {
-		return nil, fmt.Errorf("package store directory is not configured")
-	}
-	owners, err := filepath.Glob(filepath.Join(l.Root, "*", "*", ownerFile))
+	names, err := l.Names(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list packages in %q: %w", l.Root, err)
+		return nil, err
 	}
-	// Glob reads "[" in the root as a pattern, which would hide every package.
-	if len(owners) == 0 && strings.ContainsAny(l.Root, "*?[") {
-		return nil, fmt.Errorf("package store directory %q must not contain '*', '?' or '['", l.Root)
-	}
-	sort.Strings(owners)
-	packages := make([]Package, 0, len(owners))
-	for _, path := range owners {
-		directory := filepath.Dir(path)
-		name := filepath.Base(filepath.Dir(directory)) + "/" + filepath.Base(directory)
+	packages := make([]Package, 0, len(names))
+	for _, name := range names {
 		loaded, err := l.Load(ctx, name)
 		if err != nil {
 			return nil, err
@@ -421,7 +400,7 @@ func (l Local) List(ctx context.Context) ([]Package, error) {
 }
 
 func readEntry(directory, name string) (Entry, error) {
-	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+	if !isEntryName(name) {
 		return Entry{}, fmt.Errorf("invalid package entry %q", name)
 	}
 	data, err := os.ReadFile(filepath.Join(directory, name, manifestFile))
@@ -446,7 +425,7 @@ func readEntries(directory string) ([]Entry, error) {
 	}
 	var entries []Entry
 	for _, child := range children {
-		if !child.IsDir() || child.Name() == labelsDir || strings.HasPrefix(child.Name(), ".") {
+		if !isEntry(child) {
 			continue
 		}
 		entry, err := readEntry(directory, child.Name())

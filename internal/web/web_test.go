@@ -65,6 +65,10 @@ func (testStore) RunPackages(_ context.Context, runID string) ([]build.RunPackag
 	}, nil
 }
 
+func (testStore) PackageConsumers(context.Context, string, string, string, int, int) ([]build.PackageConsumer, int, error) {
+	return []build.PackageConsumer{{RunID: "run-1", Status: "succeeded", Selector: "1.0"}}, 1, nil
+}
+
 func (testStore) Stages(context.Context, string) ([]build.StageRun, error) {
 	return []build.StageRun{{
 		RunID: "run-1", Name: "build", Status: "succeeded",
@@ -562,13 +566,13 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 
 func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 	for name, page := range map[string]string{
-		"builds": indexPage, "repository": repositoryPage, "api": apiDocsPage, "run": runPage,
+		"builds": indexPage, "repository": repositoryPage, "api": apiDocsPage, "run": runPage, "packages": packagesPage,
 	} {
 		if strings.Contains(page, "max-width:1") || strings.Contains(page, "margin:2rem auto") {
 			t.Errorf("%s page sets its own body width; use the shared layout in writeNavigation", name)
 		}
 	}
-	for _, path := range []string{"/", "/api/docs", "/runs/run-1"} {
+	for _, path := range []string{"/", "/api/docs", "/runs/run-1", "/packages"} {
 		response := httptest.NewRecorder()
 		Handler{Store: testStore{}}.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if !strings.Contains(response.Body.String(), "body{max-width:1250px") {

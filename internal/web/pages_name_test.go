@@ -12,6 +12,7 @@ func TestServedAssetsHaveNoNamePlaceholders(t *testing.T) {
 		"API docs":   apiDocsPage,
 		"OpenAPI":    string(openAPISpec),
 		"build page": runPage,
+		"packages":   packagesPage,
 		"script":     sharedScript,
 		"styles":     sharedStyle,
 	}

@@ -158,6 +158,14 @@ const (
 	PackagePublished = "published"
 )
 
+// PackageConsumer is a build that took a published package as input.
+type PackageConsumer struct {
+	RunID     string    `json:"run_id"`
+	Status    string    `json:"status"`
+	Selector  string    `json:"selector"`
+	StartedAt time.Time `json:"started_at"`
+}
+
 // RunPackage records one package a run consumed or published.
 type RunPackage struct {
 	RunID string

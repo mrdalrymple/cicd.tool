@@ -28,7 +28,7 @@ cicd runs
 
 The first `cicd` command asks you to choose a control repo, either an existing checkout or a remote to clone. Instead of setting the variable, pass `-w <workspace>` (or `--workspace`) to any command, for example `cicd -w C:\cicd-data runs`. `run` accepts a branch, tag, `HEAD`, or commit SHA.
 
-Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener.
+Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener. Builds update on screen as they run, and the **Packages** tab lets you browse and download what they published.
 
 ## Pipelines
 

@@ -19,6 +19,7 @@ type Store interface {
 	Stages(context.Context, string) ([]build.StageRun, error)
 	StageLogs(context.Context, string, string) (map[string]string, bool, error)
 	RunPackages(context.Context, string) ([]build.RunPackage, error)
+	PackageConsumers(ctx context.Context, name, digest, commit string, limit, offset int) ([]build.PackageConsumer, int, error)
 }
 
 type RepositoryGit interface {
@@ -54,6 +55,8 @@ type Handler struct {
 	Links SourceLinks
 	// Cache is optional; without it every request reads the store.
 	Cache *ResponseCache
+	// Packages is optional; without it the package pages report that.
+	Packages Packages
 }
 
 func (h Handler) commitURL(repositoryURL, sha string) (string, error) {
@@ -91,6 +94,12 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		h.serveIndex(writer)
 	case strings.HasPrefix(request.URL.Path, "/runs/") && request.Method == http.MethodGet:
 		h.serveRun(writer, request)
+	case (request.URL.Path == "/packages" || strings.HasPrefix(request.URL.Path, "/packages/")) &&
+		request.Method == http.MethodGet:
+		h.servePage(writer, packagesPage, "packages")
+	case (request.URL.Path == "/api/packages" || strings.HasPrefix(request.URL.Path, "/api/packages/")) &&
+		request.Method == http.MethodGet:
+		h.packageAPI(writer, request)
 	case strings.HasPrefix(request.URL.Path, "/assets/") && request.Method == http.MethodGet:
 		serveAsset(writer, request)
 	case strings.HasPrefix(request.URL.Path, "/repositories/") && request.Method == http.MethodGet:

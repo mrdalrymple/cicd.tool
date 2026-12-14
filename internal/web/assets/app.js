@@ -238,10 +238,18 @@ async function getJSON(url) {
   }
   return response.json();
 }
+// The page of a package, or of one of its versions.
+function packagePath(name, version) {
+  const path = '/packages/' + name.split('/').map(encodeURIComponent).join('/');
+  return version ? path + '/versions/' + encodeURIComponent(version) : path;
+}
 // A package a build consumed or published.
 function packageItem(item, consumed) {
   const row = element('li');
-  const name = element('strong', '', item.name + (item.selector ? '@' + item.selector : ''));
+  const name = element('strong');
+  const link = element('a', '', item.name + (item.selector ? '@' + item.selector : ''));
+  link.href = packagePath(item.name, item.version);
+  name.append(link);
   row.append(name);
   const details = element('p', 'metadata');
   details.append((consumed ? 'As ' + item.alias + ' | ' : '') + shortDigest(item.digest));

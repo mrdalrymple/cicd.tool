@@ -43,6 +43,42 @@ func (s *Store) RunPackages(ctx context.Context, runID string) ([]build.RunPacka
 	return result, rows.Err()
 }
 
+// PackageConsumers returns the builds that consumed what one commit published
+// under a digest, newest first, and how many there are.
+func (s *Store) PackageConsumers(ctx context.Context, name, digest, commit string, limit, offset int) ([]build.PackageConsumer, int, error) {
+	const from = ` FROM run_packages p JOIN runs r ON r.id=p.run_id
+		WHERE p.package=? AND p.digest=? AND p.commit_sha=? AND p.role=?`
+	arguments := []any{name, digest, commit, build.PackageConsumed}
+	var total int
+	// A build may take one package under several aliases.
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT p.run_id)`+from, arguments...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count consumers of package %q: %w", name, err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.status,MIN(p.selector),r.started_at`+from+`
+		GROUP BY r.id ORDER BY julianday(r.started_at) DESC LIMIT ? OFFSET ?`,
+		append(arguments, limit, offset)...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list consumers of package %q: %w", name, err)
+	}
+	defer rows.Close()
+	result := []build.PackageConsumer{}
+	for rows.Next() {
+		var consumer build.PackageConsumer
+		var started string
+		if err := rows.Scan(&consumer.RunID, &consumer.Status, &consumer.Selector, &started); err != nil {
+			return nil, 0, fmt.Errorf("read consumer of package %q: %w", name, err)
+		}
+		if consumer.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
+			return nil, 0, fmt.Errorf("read consumer of package %q: %w", name, err)
+		}
+		result = append(result, consumer)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate consumers of package %q: %w", name, err)
+	}
+	return result, total, nil
+}
+
 // IndexPackage replaces the cached record of one package with what the package
 // store holds.
 func (s *Store) IndexPackage(ctx context.Context, pkg packagestore.Package) error {

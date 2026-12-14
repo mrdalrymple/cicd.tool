@@ -8,6 +8,7 @@
   "tags": [
     {"name": "Repositories", "description": "Configured repositories, their branches, and commit history."},
     {"name": "Builds", "description": "Build runs and build triggering."},
+    {"name": "Packages", "description": "Published packages, read from the package store."},
     {"name": "Scheduler", "description": "Queue status and control."},
     {"name": "Health", "description": "Liveness."}
   ],
@@ -180,6 +181,50 @@
         }
       }
     },
+    "/api/packages": {
+      "get": {
+        "tags": ["Packages"], "summary": "List packages", "operationId": "listPackages", "x-used-by-ui": true,
+        "parameters": [{"$ref": "#/components/parameters/Search"}, {"$ref": "#/components/parameters/Page"}],
+        "responses": {
+          "200": {"description": "A page of packages with page, page_size, and total.", "content": {"application/json": {"schema": {"type": "object", "properties": {"packages": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "owner": {"type": "string"}, "labels": {"type": "array", "items": {"type": "string"}}, "versions": {"type": "integer"}}}}, "page": {"type": "integer"}, "page_size": {"type": "integer"}, "total": {"type": "integer"}}}}}},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/packages/{namespace}/{name}": {
+      "get": {
+        "tags": ["Packages"], "summary": "List a package's versions, newest first", "operationId": "getPackage", "x-used-by-ui": true,
+        "parameters": [{"$ref": "#/components/parameters/Namespace"}, {"$ref": "#/components/parameters/PackageName"}, {"$ref": "#/components/parameters/Search"}, {"$ref": "#/components/parameters/Page"}],
+        "responses": {
+          "200": {"description": "Name, owner, and a page of versions.", "content": {"application/json": {"schema": {"type": "object", "properties": {"name": {"type": "string"}, "owner": {"type": "string"}, "versions": {"type": "array", "items": {"$ref": "#/components/schemas/PackageVersion"}}, "page": {"type": "integer"}, "page_size": {"type": "integer"}, "total": {"type": "integer"}}}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/packages/{namespace}/{name}/versions/{version}": {
+      "get": {
+        "tags": ["Packages"], "summary": "Get one version with its files and consuming builds", "operationId": "getPackageVersion", "x-used-by-ui": true,
+        "description": "Adds name, repository, run_id, run_exists, files (path, sha256, size), consumers, and consumer_page to the version. Page selects the page of consumers.",
+        "parameters": [{"$ref": "#/components/parameters/Namespace"}, {"$ref": "#/components/parameters/PackageName"}, {"$ref": "#/components/parameters/Version"}, {"$ref": "#/components/parameters/Page"}],
+        "responses": {
+          "200": {"description": "The version.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PackageVersion"}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/packages/{namespace}/{name}/versions/{version}/files/{path}": {
+      "get": {
+        "tags": ["Packages"], "summary": "Download a file of a version", "operationId": "downloadPackageFile", "x-used-by-ui": true,
+        "parameters": [{"$ref": "#/components/parameters/Namespace"}, {"$ref": "#/components/parameters/PackageName"}, {"$ref": "#/components/parameters/Version"}, {"name": "path", "in": "path", "required": true, "description": "A file path listed by the version; it may contain slashes.", "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "The file, as an attachment.", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/api/builds": {
       "post": {
         "tags": ["Builds"], "summary": "Enqueue a build for a commit", "operationId": "enqueueBuild",
@@ -203,6 +248,11 @@
   "components": {
     "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer", "description": "Required only when an API token is configured."}},
     "parameters": {
+      "Namespace": {"name": "namespace", "in": "path", "required": true, "schema": {"type": "string"}},
+      "PackageName": {"name": "name", "in": "path", "required": true, "schema": {"type": "string"}},
+      "Version": {"name": "version", "in": "path", "required": true, "description": "A version's identifier, <commit12>-<digest12>.", "schema": {"type": "string"}},
+      "Search": {"name": "q", "in": "query", "description": "Narrows the list.", "schema": {"type": "string"}},
+      "Page": {"name": "page", "in": "query", "description": "Page number from 1; 50 items each.", "schema": {"type": "integer"}},
       "RepositoryId": {"name": "repositoryId", "in": "path", "required": true, "schema": {"type": "string"}}
     },
     "responses": {
@@ -217,6 +267,7 @@
       "StageRun": {"type": "object", "properties": {"RunID": {"type": "string"}, "Name": {"type": "string"}, "Status": {"type": "string"}, "StartedAt": {"type": "string", "format": "date-time"}, "FinishedAt": {"type": "string", "format": "date-time"}, "Error": {"type": "string"}, "OutputHash": {"type": "string"}, "Phases": {"type": "array", "items": {"$ref": "#/components/schemas/StagePhaseRun"}}}},
       "StagePhaseRun": {"type": "object", "properties": {"name": {"type": "string"}, "status": {"type": "string"}, "started_at": {"type": "string", "format": "date-time"}, "finished_at": {"type": "string", "format": "date-time"}, "detail": {"type": "string"}, "error": {"type": "string"}}},
       "RunDetail": {"type": "object", "properties": {"run": {"$ref": "#/components/schemas/Run"}, "stages": {"type": "array", "items": {"$ref": "#/components/schemas/StageRun"}}, "commit_url": {"type": "string", "description": "The commit's page on its hosting service; empty when unknown."}, "inbox": {"type": "array", "description": "Packages the build consumed.", "items": {"$ref": "#/components/schemas/PackageUse"}}, "outbox": {"type": "array", "description": "Packages the build published.", "items": {"$ref": "#/components/schemas/PackageUse"}}}},
+      "PackageVersion": {"type": "object", "properties": {"version": {"type": "string"}, "digest": {"type": "string"}, "commit": {"type": "string"}, "commit_url": {"type": "string"}, "published_at": {"type": "string", "format": "date-time"}, "labels": {"type": "array", "items": {"type": "string"}}}},
       "PackageUse": {"type": "object", "properties": {"name": {"type": "string"}, "alias": {"type": "string"}, "selector": {"type": "string"}, "digest": {"type": "string"}, "version": {"type": "string", "description": "Identifies the published package in the store."}, "commit": {"type": "string"}, "commit_url": {"type": "string"}, "producer_run_id": {"type": "string"}, "producer_exists": {"type": "boolean", "description": "False when the producing build's record was deleted."}}}
     }
   },

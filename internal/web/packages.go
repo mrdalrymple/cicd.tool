@@ -1,0 +1,275 @@
+package web
+
+import (
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"app/internal/build"
+	"app/internal/packagestore"
+	"app/internal/pkgref"
+)
+
+// Packages reads the package store, which is the source of truth for packages.
+type Packages interface {
+	Names(context.Context) ([]string, error)
+	Summarize(context.Context, string) (packagestore.Summary, error)
+	Load(context.Context, string) (packagestore.Package, error)
+	Entry(context.Context, string, string) (packagestore.Entry, error)
+}
+
+// pageSize bounds one page of packages, versions, or consuming builds.
+const pageSize = 50
+
+// pageInfo places a list within everything that matched.
+type pageInfo struct {
+	Page     int `json:"page"`
+	PageSize int `json:"page_size"`
+	Total    int `json:"total"`
+}
+
+// pageOf returns the items on a page, counting pages from 1.
+func pageOf[T any](items []T, page int) ([]T, pageInfo) {
+	info := pageInfo{Page: page, PageSize: pageSize, Total: len(items)}
+	start := len(items)
+	// Compare pages, not offsets, which a huge page number would overflow.
+	if page-1 <= len(items)/pageSize {
+		start = min((page-1)*pageSize, len(items))
+	}
+	return items[start:min(start+pageSize, len(items))], info
+}
+
+func requestedPage(query url.Values) int {
+	page, err := strconv.Atoi(query.Get("page"))
+	if err != nil || page < 1 {
+		return 1
+	}
+	return page
+}
+
+type packageSummary struct {
+	Name     string   `json:"name"`
+	Owner    string   `json:"owner"`
+	Labels   []string `json:"labels"`
+	Versions int      `json:"versions"`
+}
+
+type packageVersion struct {
+	Version     string    `json:"version"`
+	Digest      string    `json:"digest"`
+	Commit      string    `json:"commit"`
+	CommitURL   string    `json:"commit_url"`
+	PublishedAt time.Time `json:"published_at"`
+	Labels      []string  `json:"labels"`
+}
+
+type versionDetail struct {
+	packageVersion
+	Name       string `json:"name"`
+	Repository string `json:"repository"`
+	RunID      string `json:"run_id"`
+	// RunExists is false when the producing build's record was deleted.
+	RunExists bool                    `json:"run_exists"`
+	Files     []packagestore.File     `json:"files"`
+	Consumers []build.PackageConsumer `json:"consumers"`
+	Page      pageInfo                `json:"consumer_page"`
+}
+
+// labelsOf returns the labels pointing at an entry, in order.
+func labelsOf(labels map[string]string, entry string) []string {
+	result := []string{}
+	for label, target := range labels {
+		if target == entry {
+			result = append(result, label)
+		}
+	}
+	slices.Sort(result)
+	return result
+}
+
+func (h Handler) packageVersion(entry packagestore.Entry, labels map[string]string) (packageVersion, error) {
+	commitURL, err := h.commitURL(entry.Repository, entry.Commit)
+	if err != nil {
+		return packageVersion{}, err
+	}
+	return packageVersion{
+		Version: entry.Name, Digest: entry.Digest, Commit: entry.Commit, CommitURL: commitURL,
+		PublishedAt: entry.PublishedAt, Labels: labelsOf(labels, entry.Name),
+	}, nil
+}
+
+// packageAPI serves /api/packages and everything below it.
+func (h Handler) packageAPI(writer http.ResponseWriter, request *http.Request) {
+	if h.Packages == nil {
+		http.Error(writer, "the package store is not configured", http.StatusNotImplemented)
+		return
+	}
+	rest := strings.TrimPrefix(strings.TrimPrefix(request.URL.Path, "/api/packages"), "/")
+	query := request.URL.Query()
+	if rest == "" {
+		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+			return h.listPackages(ctx, query.Get("q"), requestedPage(query))
+		})
+		return
+	}
+	// A package name is two segments: namespace/name.
+	parts := strings.SplitN(rest, "/", 6)
+	if len(parts) < 2 || pkgref.ValidateName(parts[0]+"/"+parts[1]) != nil {
+		http.NotFound(writer, request)
+		return
+	}
+	name := parts[0] + "/" + parts[1]
+	switch {
+	case len(parts) == 2:
+		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+			return h.packageDetail(ctx, name, query.Get("q"), requestedPage(query))
+		})
+	case len(parts) == 4 && parts[2] == "versions":
+		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+			return h.versionDetail(ctx, name, parts[3], requestedPage(query))
+		})
+	case len(parts) == 6 && parts[2] == "versions" && parts[4] == "files":
+		h.downloadPackageFile(writer, request, name, parts[3], parts[5])
+	default:
+		http.NotFound(writer, request)
+	}
+}
+
+// notFound reports a missing package or version as such.
+func notFound(err error) error {
+	if errors.Is(err, packagestore.ErrNotFound) {
+		return httpError{http.StatusNotFound, err.Error()}
+	}
+	return err
+}
+
+func (h Handler) listPackages(ctx context.Context, search string, page int) (any, error) {
+	names, err := h.Packages.Names(ctx)
+	if err != nil {
+		return nil, err
+	}
+	search = strings.ToLower(strings.TrimSpace(search))
+	names = slices.DeleteFunc(names, func(name string) bool { return !strings.Contains(name, search) })
+	shown, info := pageOf(names, page)
+	result := []packageSummary{}
+	for _, name := range shown {
+		summary, err := h.Packages.Summarize(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		labels := []string{}
+		for label := range summary.Labels {
+			labels = append(labels, label)
+		}
+		slices.Sort(labels)
+		result = append(result, packageSummary{Name: name, Owner: summary.Owner, Labels: labels, Versions: summary.Versions})
+	}
+	return struct {
+		Packages []packageSummary `json:"packages"`
+		pageInfo
+	}{result, info}, nil
+}
+
+// packageDetail lists a package's versions, newest first. The search matches
+// a label or the start of a commit or digest.
+func (h Handler) packageDetail(ctx context.Context, name, search string, page int) (any, error) {
+	pkg, err := h.Packages.Load(ctx, name)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	search = strings.ToLower(strings.TrimSpace(search))
+	entries := pkg.Entries
+	if search != "" {
+		entries = slices.DeleteFunc(slices.Clone(entries), func(entry packagestore.Entry) bool {
+			return !strings.HasPrefix(entry.Commit, search) &&
+				!strings.HasPrefix(entry.Digest, search) &&
+				!strings.HasPrefix(entry.Digest, "sha256:"+search) &&
+				!slices.ContainsFunc(labelsOf(pkg.Labels, entry.Name), func(label string) bool {
+					return strings.Contains(strings.ToLower(label), search)
+				})
+		})
+	}
+	shown, info := pageOf(entries, page)
+	versions := []packageVersion{}
+	for _, entry := range shown {
+		version, err := h.packageVersion(entry, pkg.Labels)
+		if err != nil {
+			return nil, err
+		}
+		versions = append(versions, version)
+	}
+	return struct {
+		Name     string           `json:"name"`
+		Owner    string           `json:"owner"`
+		Versions []packageVersion `json:"versions"`
+		pageInfo
+	}{pkg.Name, pkg.Owner, versions, info}, nil
+}
+
+func (h Handler) versionDetail(ctx context.Context, name, entryName string, page int) (any, error) {
+	entry, err := h.Packages.Entry(ctx, name, entryName)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	summary, err := h.Packages.Summarize(ctx, name)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	version, err := h.packageVersion(entry, summary.Labels)
+	if err != nil {
+		return nil, err
+	}
+	detail := versionDetail{
+		packageVersion: version, Name: name, Repository: entry.Repository, RunID: entry.RunID,
+		Files: entry.Files, Page: pageInfo{Page: page, PageSize: pageSize},
+	}
+	if entry.RunID != "" {
+		runs, err := h.Store.Runs(ctx, entry.RunID)
+		if err != nil {
+			return nil, err
+		}
+		detail.RunExists = len(runs) > 0
+	}
+	detail.Consumers, detail.Page.Total, err = h.Store.PackageConsumers(ctx, name, entry.Digest, entry.Commit,
+		pageSize, (min(page, 1<<30)-1)*pageSize)
+	if err != nil {
+		return nil, err
+	}
+	return detail, nil
+}
+
+func (h Handler) downloadPackageFile(writer http.ResponseWriter, request *http.Request, name, entryName, file string) {
+	entry, err := h.Packages.Entry(request.Context(), name, entryName)
+	var location string
+	if err == nil {
+		location, err = entry.FilePath(file)
+	}
+	var content *os.File
+	if err == nil {
+		content, err = os.Open(location)
+	}
+	if errors.Is(err, packagestore.ErrNotFound) {
+		http.Error(writer, err.Error(), http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer content.Close()
+	// Always a download: a package must not be able to run script here.
+	writer.Header().Set("Content-Type", "application/octet-stream")
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	writer.Header().Set("Content-Disposition",
+		mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(file)}))
+	http.ServeContent(writer, request, "", entry.PublishedAt, io.ReadSeeker(content))
+}

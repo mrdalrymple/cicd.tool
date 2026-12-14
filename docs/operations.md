@@ -187,6 +187,7 @@ The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a b
 - The URL follows the selection (for example `/builds/<repository>/branches/<branch>/commits/<sha>`), so refreshing or sharing a link keeps it, and Back and Forward work.
 - A commit with no recorded build and no queued or running job offers **Build this commit**. The UI and API reject another request for that repository and commit while a job is queued, running, or blocked.
 - Repository rows keep copy-URL and open-repository actions.
+- The **Packages** tab is read-only. It lists all packages, then one package's versions newest first, then one version: digest, labels, producing build and commit, files with downloads, and the builds that consumed it. Lists are searchable and show 50 at a time. Consuming builds are those recorded in this workspace, so builds from other workspaces sharing the store are not listed. Change labels and owners with the [package commands](#packages).
 
 ## Docker contexts
 

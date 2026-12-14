@@ -98,6 +98,7 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			package TEXT NOT NULL, label TEXT NOT NULL, entry TEXT NOT NULL,
 			PRIMARY KEY (package, label)
 		)`,
+		`CREATE INDEX IF NOT EXISTS run_packages_digest ON run_packages(package,digest,commit_sha)`,
 		`CREATE INDEX IF NOT EXISTS runs_repository_started ON runs(repository_id, started_at)`,
 		`CREATE INDEX IF NOT EXISTS runs_started_julianday ON runs(julianday(started_at))`,
 		`CREATE INDEX IF NOT EXISTS build_queue_status_id ON build_queue(status,id)`,

@@ -23,6 +23,9 @@ var repositoryTemplate string
 //go:embed assets/run.html
 var runTemplate string
 
+//go:embed assets/packages.html
+var packagesTemplate string
+
 //go:embed assets/app.js
 var scriptTemplate string
 
@@ -47,6 +50,7 @@ var (
 	apiDocsPage    = productPlaceholders.Replace(apiDocsTemplate)
 	openAPISpec    = []byte(productPlaceholders.Replace(openAPITemplate))
 	runPage        = productPlaceholders.Replace(runTemplate)
+	packagesPage   = productPlaceholders.Replace(packagesTemplate)
 	sharedScript   = productPlaceholders.Replace(scriptTemplate)
 	sharedStyle    = productPlaceholders.Replace(styleTemplate)
 )
@@ -122,6 +126,7 @@ func writeNavigation(writer http.ResponseWriter, active string, showInfo bool) {
 	_, _ = writer.Write([]byte(`<nav class="serve-tabs" aria-label="Primary navigation">
 `))
 	navigationLink(writer, "/", "Builds", active == "builds")
+	navigationLink(writer, "/packages", "Packages", active == "packages")
 	navigationLink(writer, "/api/docs", "API", active == "api")
 	if showInfo {
 		navigationLink(writer, "/info/", "Instance info", active == "info")

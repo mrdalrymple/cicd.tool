@@ -1,0 +1,123 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"app/internal/packagestore"
+)
+
+func publishedStore(t *testing.T) (packagestore.Local, packagestore.Entry) {
+	t.Helper()
+	store := packagestore.Local{Root: t.TempDir()}
+	source := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(source, "linux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "linux", "lib.a"), []byte("library"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	entry, err := store.Publish(ctx, packagestore.Publication{
+		Package: "acme/lib", Repository: "https://github.com/acme/lib", Commit: strings.Repeat("c", 40),
+		RunID: "run-1", Source: source,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetLabel(ctx, "acme/lib", "1.0", entry.Name); err != nil {
+		t.Fatal(err)
+	}
+	return store, entry
+}
+
+func TestPackagePagesReadTheStore(t *testing.T) {
+	store, entry := publishedStore(t)
+	handler := Handler{Store: testStore{}, Packages: store}
+	get := func(path string, into any) int {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if into != nil && response.Code == http.StatusOK {
+			if err := json.Unmarshal(response.Body.Bytes(), into); err != nil {
+				t.Fatalf("%s: %v in %s", path, err, response.Body.String())
+			}
+		}
+		return response.Code
+	}
+
+	var list struct {
+		Packages []packageSummary `json:"packages"`
+		Total    int              `json:"total"`
+	}
+	get("/api/packages", &list)
+	if list.Total != 1 || list.Packages[0].Name != "acme/lib" || list.Packages[0].Versions != 1 ||
+		len(list.Packages[0].Labels) != 1 {
+		t.Fatalf("packages = %+v", list)
+	}
+	get("/api/packages?q=nothing", &list)
+	if list.Total != 0 {
+		t.Fatalf("search matched %d packages", list.Total)
+	}
+	// A page far past the end is empty rather than an error.
+	if code := get("/api/packages?page=9223372036854775807", &list); code != http.StatusOK || len(list.Packages) != 0 {
+		t.Fatalf("huge page = %d %+v", code, list)
+	}
+
+	var pkg struct {
+		Versions []packageVersion `json:"versions"`
+	}
+	for search, want := range map[string]int{"": 1, "1.0": 1, "cccccc": 1, entry.Digest: 1, "2.0": 0} {
+		get("/api/packages/acme/lib?q="+search, &pkg)
+		if len(pkg.Versions) != want {
+			t.Errorf("versions matching %q = %d, want %d", search, len(pkg.Versions), want)
+		}
+	}
+
+	var version versionDetail
+	get("/api/packages/acme/lib/versions/"+entry.Name, &version)
+	if version.Digest != entry.Digest || !version.RunExists || len(version.Files) != 1 ||
+		len(version.Consumers) != 1 || version.Page.Total != 1 ||
+		version.CommitURL != "https://github.com/acme/lib/commit/"+strings.Repeat("c", 40) {
+		t.Fatalf("version = %+v", version)
+	}
+
+	for _, path := range []string{
+		"/api/packages/acme/missing",
+		"/api/packages/acme/lib/versions/missing",
+		"/api/packages/acme/lib/versions/..",
+	} {
+		if code := get(path, nil); code != http.StatusNotFound {
+			t.Errorf("%s = %d, want not found", path, code)
+		}
+	}
+}
+
+func TestDownloadServesOnlyListedFiles(t *testing.T) {
+	store, entry := publishedStore(t)
+	handler := Handler{Store: testStore{}, Packages: store}
+	base := "/api/packages/acme/lib/versions/" + entry.Name + "/files/"
+	get := func(file string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.URL.Path = base + file
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	response := get("linux/lib.a")
+	if response.Code != http.StatusOK || response.Body.String() != "library" ||
+		response.Header().Get("Content-Disposition") != "attachment; filename=lib.a" ||
+		response.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("download = %d %q %v", response.Code, response.Body.String(), response.Header())
+	}
+	for _, file := range []string{"../manifest.json", "linux/../../manifest.json", "missing", ""} {
+		if response := get(file); response.Code != http.StatusNotFound {
+			t.Errorf("file %q = %d, want not found", file, response.Code)
+		}
+	}
+}

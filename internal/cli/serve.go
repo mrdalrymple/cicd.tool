@@ -328,6 +328,7 @@ func serveMux(
 			Git:      repositoryGit,
 			ShowInfo: options.components["info"] && options.infoComponent != web.InfoComponentAPI,
 			Cache:    web.NewResponseCache(time.Second),
+			Packages: packagestore.Local{Root: cfg.PackageStoreDir()},
 		}
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {

@@ -1,0 +1,184 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Packages - __PRODUCT__</title>
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+.table-scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{padding:.4rem .5rem;text-align:left;vertical-align:top;border-bottom:1px solid #ddd;overflow-wrap:anywhere}
+#search{box-sizing:border-box;width:100%;max-width:30rem;padding:.4rem}
+.label{display:inline-block;margin-right:.35rem;padding:0 .35rem;border:1px solid #9bb9dc;border-radius:.25rem;background:#e8f0fa;font-size:.85rem}
+dt{font-weight:600;margin-top:.5rem}dd{margin:0;overflow-wrap:anywhere}
+[hidden]{display:none}
+</style></head><body><!--nav--><main>
+<p id="trail" class="metadata"></p>
+<h1 id="title">Packages</h1>
+<p id="error" class="build-error" role="status"></p>
+<p id="search-row" hidden><label for="search" id="search-label"></label><br>
+<input id="search" type="search" autocomplete="off"></p>
+<div id="content"><p>Loading...</p></div>
+<script src="/assets/app.js"></script>
+<script>
+// Three levels, by path: all packages, one package, one version of it.
+const segments = location.pathname.split('/').filter(Boolean).map(decodeURIComponent).slice(1);
+const name = segments.length >= 2 ? segments[0] + '/' + segments[1] : '';
+const version = segments.length === 4 && segments[2] === 'versions' ? segments[3] : '';
+const content = document.getElementById('content');
+const error = document.getElementById('error');
+const search = document.getElementById('search');
+const query = new URLSearchParams(location.search);
+let request = 0;
+
+function link(href, text) {
+  const node = element('a', '', text);
+  node.href = href;
+  return node;
+}
+function labelList(labels) {
+  const node = element('span');
+  node.append(...labels.map(label => element('span', 'label', label)));
+  return node;
+}
+function table(headings, rows) {
+  const scroll = element('div', 'table-scroll');
+  const node = element('table');
+  const head = element('tr');
+  head.append(...headings.map(heading => element('th', '', heading)));
+  node.append(head);
+  for (const cells of rows) {
+    const row = element('tr');
+    for (const cell of cells) {
+      const data = element('td');
+      data.append(cell);
+      row.append(data);
+    }
+    node.append(row);
+  }
+  scroll.append(node);
+  return scroll;
+}
+function when(time) { return new Date(time).toLocaleString(); }
+function size(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+  return (unit ? bytes.toFixed(1) : bytes) + ' ' + units[unit];
+}
+// Previous and next, when a list has more than one page.
+function pager(info) {
+  const node = element('p');
+  const pages = Math.ceil(info.total / info.page_size);
+  if (pages <= 1) return node;
+  const button = (text, page) => {
+    const control = element('button', '', text);
+    control.type = 'button';
+    control.disabled = page < 1 || page > pages;
+    control.addEventListener('click', () => go(page));
+    return control;
+  };
+  node.append(button('Previous', info.page - 1), ' Page ' + info.page + ' of ' + pages + ' ',
+    button('Next', info.page + 1));
+  return node;
+}
+function go(page) {
+  if (page > 1) query.set('page', page);
+  else query.delete('page');
+  history.replaceState({}, '', location.pathname + (query.size ? '?' + query : ''));
+  load();
+}
+
+function showPackages(data) {
+  if (!data.packages.length) {
+    content.replaceChildren(element('p', '', query.get('q')
+      ? 'No packages match.' : 'Nothing has been published yet.'));
+    return;
+  }
+  content.replaceChildren(table(['Package', 'Versions', 'Labels', 'Owner'], data.packages.map(item =>
+    [link(packagePath(item.name), item.name), String(item.versions), labelList(item.labels), item.owner])),
+    pager(data));
+}
+function showPackage(data) {
+  const owner = element('p', 'metadata', 'Owned by ' + data.owner);
+  if (!data.versions.length) {
+    content.replaceChildren(owner, element('p', '', query.get('q') ? 'No versions match.' : 'No versions.'));
+    return;
+  }
+  content.replaceChildren(owner, table(['Version', 'Labels', 'Commit', 'Published'], data.versions.map(item =>
+    [link(packagePath(data.name, item.version), shortDigest(item.digest)), labelList(item.labels),
+      commitReference(item.commit, item.commit_url), when(item.published_at)])), pager(data));
+}
+function showVersion(data) {
+  const details = element('dl');
+  const field = (label, value) => {
+    const description = element('dd');
+    description.append(value);
+    details.append(element('dt', '', label), description);
+  };
+  field('Digest', data.digest);
+  field('Labels', data.labels.length ? labelList(data.labels) : 'None');
+  field('Published', when(data.published_at));
+  field('Repository', data.repository);
+  field('Commit', commitReference(data.commit, data.commit_url));
+  field('Built by', data.run_exists
+    ? link('/runs/' + encodeURIComponent(data.run_id), 'build ' + data.run_id)
+    : 'a build whose record was deleted');
+  const base = '/api/packages/' + data.name + '/versions/' + encodeURIComponent(data.version) + '/files/';
+  const files = table(['File', 'Size', 'SHA-256'], data.files.map(file => {
+    const download = link(base + file.path.split('/').map(encodeURIComponent).join('/'), file.path);
+    download.title = 'Download';
+    return [download, size(file.size), file.sha256];
+  }));
+  const consumers = data.consumers.length
+    ? table(['Build', 'Status', 'Version asked for', 'Started'], data.consumers.map(consumer =>
+      [link('/runs/' + encodeURIComponent(consumer.run_id), consumer.run_id), statusIcon(consumer.status),
+        consumer.selector, when(consumer.started_at)]))
+    : element('p', '', 'No recorded build has consumed this version.');
+  content.replaceChildren(details, element('h2', '', 'Files'), files,
+    element('h2', '', 'Consumed by'), consumers, pager(data.consumer_page));
+}
+
+function showTrail() {
+  const trail = document.getElementById('trail');
+  if (!name) return;
+  trail.append(link('/packages', 'All packages'));
+  if (version) trail.append(' / ', link(packagePath(name), name));
+  document.getElementById('title').textContent = version ? name + ' ' + version : name;
+}
+async function load() {
+  const current = ++request;
+  let url = '/api/packages';
+  if (name) url += '/' + name;
+  if (version) url += '/versions/' + encodeURIComponent(version);
+  if (query.size) url += '?' + query;
+  try {
+    const data = await getJSON(url);
+    // A later search may have answered first.
+    if (current !== request) return;
+    error.textContent = '';
+    (version ? showVersion : name ? showPackage : showPackages)(data);
+  } catch (cause) {
+    if (current !== request) return;
+    content.replaceChildren();
+    error.textContent = cause.status === 404 ? 'No such package or version.' : 'Could not load: ' + cause.message;
+  }
+}
+
+showTrail();
+if (!version) {
+  document.getElementById('search-row').hidden = false;
+  document.getElementById('search-label').textContent = name
+    ? 'Find a version by label, commit, or digest' : 'Find a package';
+  search.value = query.get('q') || '';
+  let typing;
+  search.addEventListener('input', () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => {
+      if (search.value) query.set('q', search.value);
+      else query.delete('q');
+      go(1);
+    }, 250);
+  });
+}
+load();
+</script>
+</main></body></html>
