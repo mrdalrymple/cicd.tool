@@ -62,7 +62,7 @@ cicd/owner/repo/linux:latest-linux-amd64          what the default branch uses n
 
 The last part of the path is the Dockerfile's path without the word "Dockerfile" (`docker/gcc/Dockerfile` is `docker-gcc`; a plain `Dockerfile` is `dockerfile`). Without a `platform`, the tags are the hash alone and `latest`.
 
-**When an image is rebuilt:** only when the Dockerfile's contents or the platform change. Changing a file the Dockerfile copies in does not rebuild it, so change the Dockerfile too. Repositories never share images.
+**What goes in the image:** the Dockerfile describes what a build needs, such as compilers and tools, not the source being built. The checked-out commit is mounted into the container when the stage runs, so source changes need no new image. An image is rebuilt only when the Dockerfile's contents or the platform change, and repositories never share images.
 
 ### Settings
 
