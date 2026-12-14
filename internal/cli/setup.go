@@ -9,9 +9,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"cicd/internal/config"
-	"cicd/internal/dockersetup"
-	"cicd/internal/product"
+	"app/internal/config"
+	"app/internal/dockersetup"
+	"app/internal/product"
 )
 
 func runSetup(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {

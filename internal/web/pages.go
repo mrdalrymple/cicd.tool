@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"cicd/internal/product"
+	"app/internal/product"
 )
 
 // Page templates contain a navigation placeholder that is replaced by the

@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"cicd/internal/build"
-	"cicd/internal/product"
+	"app/internal/build"
+	"app/internal/product"
 )
 
 type OperationalReporter interface {

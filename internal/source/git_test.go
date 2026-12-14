@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"cicd/internal/build"
-	"cicd/internal/product"
+	"app/internal/build"
+	"app/internal/product"
 )
 
 func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {

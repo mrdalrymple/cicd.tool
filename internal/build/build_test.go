@@ -1,8 +1,8 @@
 package build
 
 import (
-	"cicd/internal/imagename"
-	"cicd/internal/pipeline"
+	"app/internal/imagename"
+	"app/internal/pipeline"
 	"context"
 	"errors"
 	"os"
@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"cicd/internal/artifact"
-	"cicd/internal/product"
+	"app/internal/artifact"
+	"app/internal/product"
 )
 
 func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) {

@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"cicd/internal/product"
+	"app/internal/product"
 )
 
 const (
@@ -229,7 +229,7 @@ printf 'listening=%s\n' "$(ss -ltn 2>/dev/null | grep -q "127.0.0.1:$1 " && echo
 // ExecStart instead. It restarts dockerd only when something changed.
 const configureScript = `
 set -eu
-dropin=/etc/systemd/system/docker.service.d/cicd-tcp.conf
+dropin=/etc/systemd/system/docker.service.d/wsl-tcp.conf
 mkdir -p "$(dirname "$dropin")"
 cat > "$dropin.new" <<EOF
 # Managed by ` + product.Name + ` setup docker.

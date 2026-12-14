@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"cicd/internal/build"
-	"cicd/internal/controlrepo"
+	"app/internal/build"
+	"app/internal/controlrepo"
 )
 
 func TestPollQueuesChangedBranchHeadsOnlyOnce(t *testing.T) {

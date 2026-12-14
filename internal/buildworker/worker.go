@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"cicd/internal/build"
-	"cicd/internal/localdata"
+	"app/internal/build"
+	"app/internal/localdata"
 )
 
 var ErrLeaseLost = errors.New("build queue lease was lost")

@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"cicd/internal/build"
+	"app/internal/build"
 )
 
 type Git struct {
@@ -198,7 +198,7 @@ func (g *Git) ValidatePipeline(ctx context.Context, repositoryURL, commit string
 	if err := g.EnsureCommit(ctx, repositoryURL, commit); err != nil {
 		return fmt.Errorf("ensure pipeline commit %q is available: %w", commit, err)
 	}
-	root, err := os.MkdirTemp("", "cicd-pipeline-")
+	root, err := os.MkdirTemp("", "pipeline-check-")
 	if err != nil {
 		return fmt.Errorf("create temporary pipeline checkout: %w", err)
 	}

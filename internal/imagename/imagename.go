@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"strings"
 
-	"cicd/internal/product"
+	"app/internal/product"
 )
 
 // DefaultPrefix starts every image path when the control repo sets none.

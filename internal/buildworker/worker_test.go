@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"cicd/internal/build"
-	"cicd/internal/localdata"
+	"app/internal/build"
+	"app/internal/localdata"
 )
 
 func TestWorkerExecutesClaimedJobAndPersistsOutcome(t *testing.T) {

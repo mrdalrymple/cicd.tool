@@ -23,6 +23,10 @@ Keep the stage graph, pipeline validation, build/run state transitions, and conf
 
 Keep repository operations Git-centered and hosting-provider-neutral. A Git adapter owns local clones or mirrors, remote fetches, ref enumeration, and commit availability. A hosting adapter (GitHub first) is limited to provider-specific webhook authentication, validation, delivery metadata, and translation into a neutral trigger request; it must not become the source of branch/head metadata or implement build orchestration.
 
+## Product name
+
+The product will be renamed. `internal/product` is the only Go source of the name, the display name, the environment variable prefix, and what derives from them (pipeline path, default image prefix, Docker context); a test fails if the name is typed elsewhere in `cmd/` or `internal/`. Internal identifiers do not carry the name, so a rename leaves them alone: the database (`data.db`), the container inbox (`/inbox`, `C:\inbox`), image labels, and the Go module (`app`). Scripts, the release workflow, `cmd/`'s directory, and documentation still spell the name and are changed by hand at rename time.
+
 ## Local service composition and UI roles
 
 Keep the regular UI focused on the user-facing build and repository experience, and keep administrator operational reporting as a distinct Info interface. `serve info` includes the dashboard and diagnostics API by default; `--component api` and `--component ui` allow either surface to run separately. UI-only mode requires a diagnostics API URL and proxies requests server-side; an upstream bearer token is supplied through an environment-variable reference, not exposed to browser code, and requires HTTPS plus local proxy authentication. The `serve` command supervises the UI, Info, webhook, polling, and worker components: with no component names it starts all available components, skipping only the webhook listener with a warning when `CICD_WEBHOOK_SECRET` is unset. Explicitly selecting `webhook` without a secret is an error; do not start an unauthenticated listener. With one or more names, `serve` starts exactly that selection. HTTP components share one listener; the regular UI and its API use `/` and `/api`, Info uses `/info` and `/info/api/diagnostics`, and the webhook uses `/github/webhook`. When both UI surfaces are active, both pages provide navigation between them. The components remain independently selectable so users can run only the processes they need.
@@ -53,7 +57,7 @@ Workspace-local defaults:
 
 - Config: `<workspace>/config.yaml`.
 - Artifact storage: `<workspace>/artifacts`.
-- Metadata/cache database: `<workspace>/cicd.db`, created on first launch. PostgreSQL may be selected for shared or hosted installations.
+- Metadata/cache database: `<workspace>/data.db`, created on first launch. PostgreSQL may be selected for shared or hosted installations.
 - Build execution and image building: detect Docker and use its local daemon/image store by default. Check both executable and daemon availability and report actionable errors only when a requested operation needs Docker.
 - Webhook endpoint: construct and print `<base-url>:<port>/WEBHOOK_PATH` at startup, where the base URL and port come from infrastructure configuration. Do not ask the user to invent or enter the URL during application setup. A loopback URL is not reachable by a remote Git host; explain that infrastructure must expose it through routing, a reverse proxy, or a tunnel.
 - Webhook authentication: support an optional provider webhook secret where required. Generate or accept it through a secure input path, retain only a secure reference, and resolve it at runtime; never write it to ordinary config or logs.
@@ -119,7 +123,7 @@ The layout (`images.layout`) describes what a registry allows rather than which 
 
 When the built commit is the current head of the remote's default branch, the image is also tagged `latest-<os>-<arch>`, whether it was built or reused. The Git adapter reads the default branch from the remote on each refresh.
 
-Each build applies `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `cicd.dockerfile-path`, and `cicd.dockerfile-hash` labels. Never put credentials or secret values in image names, tags, or labels.
+Each build applies `org.opencontainers.image.source`, `org.opencontainers.image.revision`, `pipeline.dockerfile-path`, and `pipeline.dockerfile-hash` labels. Never put credentials or secret values in image names, tags, or labels.
 
 The local Docker backend produces images only in the local daemon's store. A remote/worker-pool backend must define how images become available to stage execution (for example, publishing to a configured registry); do not assume one worker's local image store is visible to another.
 
@@ -165,7 +169,7 @@ Give each run its own identity rather than using commit SHA as the primary key. 
 
 ### Phase 1 foundation delivered
 
-The initial implementation establishes a Go CLI with `-w`/`--workspace` or `CICD_WORKSPACE` startup and a `validate` command. Startup prompts for the control repo only when it is not configured in the workspace; there is no separate `init` command. The workspace contains `config.yaml`, `cicd.db`, and `artifacts/`. Runtime control-repo selection uses CLI > environment > workspace config precedence. Release distribution is expected to use compiled executables, so Go is needed to build from source but not to run a compiled binary; this repository does not yet publish release binaries.
+The initial implementation establishes a Go CLI with `-w`/`--workspace` or `CICD_WORKSPACE` startup and a `validate` command. Startup prompts for the control repo only when it is not configured in the workspace; there is no separate `init` command. The workspace contains `config.yaml`, `data.db`, and `artifacts/`. Runtime control-repo selection uses CLI > environment > workspace config precedence. Release distribution is expected to use compiled executables, so Go is needed to build from source but not to run a compiled binary; this repository does not yet publish release binaries.
 
 The pipeline validator implements the stage dependency graph and alias-to-upstream-stage inbox semantics shown in [examples.md](../examples.md). It returns one deterministic valid topological order, and reports missing references and cycles. It recognizes the example's `dependency.<name>` inbox references only to avoid treating package inputs as stage dependencies; package syntax and all execution/artifact semantics remain provisional and are not validated as a stable contract.
 

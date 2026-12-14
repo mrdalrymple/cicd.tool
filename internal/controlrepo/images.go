@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"cicd/internal/imagename"
+	"app/internal/imagename"
 )
 
 // Images configures the names of built stage images.

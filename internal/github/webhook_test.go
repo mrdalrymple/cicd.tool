@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"cicd/internal/build"
-	"cicd/internal/product"
+	"app/internal/build"
+	"app/internal/product"
 )
 
 func TestWebhookValidatesSignatureDeduplicatesAndQueuesBuild(t *testing.T) {

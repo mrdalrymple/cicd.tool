@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"cicd/internal/build"
-	"cicd/internal/config"
-	"cicd/internal/controlrepo"
-	"cicd/internal/localdata"
-	"cicd/internal/product"
-	"cicd/internal/web"
+	"app/internal/build"
+	"app/internal/config"
+	"app/internal/controlrepo"
+	"app/internal/localdata"
+	"app/internal/product"
+	"app/internal/web"
 )
 
 func TestLogWorkerReadinessSeparatesUnavailableDiagnostic(t *testing.T) {

@@ -7,14 +7,14 @@ import (
 	"path"
 	"strings"
 
-	"cicd/internal/imagename"
-	"cicd/internal/pipeline"
+	"app/internal/imagename"
+	"app/internal/pipeline"
 )
 
 // Labels recorded on built images, so that inspecting one shows its origin.
 const (
-	ImageHashLabel       = "cicd.dockerfile-hash"
-	ImageDockerfileLabel = "cicd.dockerfile-path"
+	ImageHashLabel       = "pipeline.dockerfile-hash"
+	ImageDockerfileLabel = "pipeline.dockerfile-path"
 	imageSourceLabel     = "org.opencontainers.image.source"
 	imageRevisionLabel   = "org.opencontainers.image.revision"
 )

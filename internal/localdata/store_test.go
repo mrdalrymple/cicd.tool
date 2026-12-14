@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"cicd/internal/build"
+	"app/internal/build"
 )
 
 func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"cicd/internal/product"
+	"app/internal/product"
 )
 
 type Config struct {

@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"cicd/internal/build"
+	"app/internal/build"
 )
 
 type BuildJob struct {

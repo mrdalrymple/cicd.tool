@@ -173,7 +173,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	for _, want := range []string{
 		"--context windows-engine build --platform windows/amd64 --tag image --label a=1 --label b=2",
 		"--context windows-engine run --detach --rm --mount type=bind,source=" + source + `,target=C:\workspace` +
-			" --mount type=bind,source=" + inbox + `,target=C:\cicd\inbox,readonly`,
+			" --mount type=bind,source=" + inbox + `,target=C:\inbox,readonly`,
 		"--context windows-engine exec -i --workdir C:\\workspace windows-container powershell.exe -NoProfile -NonInteractive -Command",
 	} {
 		found := false
@@ -210,7 +210,7 @@ func TestMountSourcesAreTranslatedForTheWSLEngine(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--mount type=bind,source=/mnt/c/source,target=/workspace",
-		`--mount type=bind,"source=/mnt/c/in,box",target=/cicd/inbox,readonly`,
+		`--mount type=bind,"source=/mnt/c/in,box",target=/inbox,readonly`,
 	} {
 		if !strings.Contains(run, want) {
 			t.Errorf("run command %q does not include %q", run, want)
@@ -282,7 +282,7 @@ func containsCommand(commands []string, want string) bool {
 }
 
 func TestDockerCLIHoldsStdinOpenUntilCommandExits(t *testing.T) {
-	if os.Getenv("CICD_STDIN_HELPER") == "1" {
+	if os.Getenv("STDIN_HELPER") == "1" {
 		done := make(chan struct{})
 		go func() {
 			_, _ = io.Copy(io.Discard, os.Stdin)
@@ -297,7 +297,7 @@ func TestDockerCLIHoldsStdinOpenUntilCommandExits(t *testing.T) {
 			os.Exit(0)
 		}
 	}
-	t.Setenv("CICD_STDIN_HELPER", "1")
+	t.Setenv("STDIN_HELPER", "1")
 	docker := DockerCLI{Executable: os.Args[0]}
 	output, err := docker.run(context.Background(), "-test.run=TestDockerCLIHoldsStdinOpenUntilCommandExits")
 	if err != nil {

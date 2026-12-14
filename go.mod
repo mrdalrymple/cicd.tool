@@ -1,4 +1,4 @@
-module cicd
+module app
 
 go 1.26.0
 

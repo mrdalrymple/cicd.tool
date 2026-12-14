@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"cicd/internal/product"
+	"app/internal/product"
 )
 
 func TestLoadPipelineRejectsMissingOrInvalidDefinitionsAndReferences(t *testing.T) {

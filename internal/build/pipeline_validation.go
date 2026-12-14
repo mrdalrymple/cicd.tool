@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"cicd/internal/pipeline"
-	"cicd/internal/product"
+	"app/internal/pipeline"
+	"app/internal/product"
 )
 
 type PipelineValidationError struct {

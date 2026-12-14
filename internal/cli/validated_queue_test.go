@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"cicd/internal/build"
-	"cicd/internal/localdata"
-	"cicd/internal/product"
+	"app/internal/build"
+	"app/internal/localdata"
+	"app/internal/product"
 )
 
 type testPipelineValidator struct {

@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"cicd/internal/imagename"
+	"app/internal/imagename"
 )
 
 type document struct {

@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"cicd/internal/build"
-	"cicd/internal/product"
+	"app/internal/build"
+	"app/internal/product"
 )
 
 const (
@@ -100,10 +100,9 @@ func (d dockerPlatform) Tag(ctx context.Context, image, reference string) error 
 // engines on this machine are supported.
 func (d dockerPlatform) Start(ctx context.Context, image, source, inbox string) (string, error) {
 	workspace := dockerWorkspacePath(d.platform)
-	inboxTarget := "/cicd/inbox"
+	inboxTarget := build.InboxRoot(d.platform)
 	entrypoint, keepAlive := "sh", []string{"-c", "while :; do sleep 3600; done"}
 	if strings.HasPrefix(d.platform, "windows/") {
-		inboxTarget = `C:\cicd\inbox`
 		entrypoint, keepAlive = "cmd.exe", []string{"/S", "/C", "ping -t 127.0.0.1 >NUL"}
 	}
 	workspaceMount, err := d.bindMount(ctx, source, workspace)

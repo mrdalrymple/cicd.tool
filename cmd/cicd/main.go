@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"cicd/internal/cli"
+	"app/internal/cli"
 )
 
 func main() {

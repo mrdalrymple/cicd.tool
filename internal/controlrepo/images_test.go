@@ -9,8 +9,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"cicd/internal/imagename"
-	"cicd/internal/product"
+	"app/internal/imagename"
+	"app/internal/product"
 )
 
 func imageRepository(t *testing.T, registry string) *Repository {

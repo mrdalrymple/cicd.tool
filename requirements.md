@@ -12,6 +12,7 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 
 - **Language and distribution:** Go is the implementation language. Release builds should be distributed as compiled executables; end users should not need Go installed to run the application.
 - **Configuration format:** YAML.
+- **Product name:** `cicd` is a working name that will be replaced; the new one is not yet chosen. The rename is a clean break with no aliases or fallbacks for the old names. The command, environment variables, target-repo directory, default image prefix, Docker context, and UI title carry the product name; internal identifiers (database file, container inbox path, image labels, Go module) do not. Repository names are not part of the rename.
 - **First usable mode:** Local CLI and local web UI. Hosted web operation is also a product requirement.
 - **Testing:** Structure code so ordinary changes can be verified quickly with unit tests. Integration tests may exist, but run them when affected; prefer targeted integration tests during development.
 - **Documentation:** Keep `README.md` concise and focused on getting started. Put detailed design and feature information in `docs/architecture.md` or other focused documents.
@@ -191,6 +192,7 @@ Resolve these with the product owner before locking the corresponding implementa
 13. **Versioning policy:** What exact labels and branch/tag rules should the control-repo versioning function use for engineering, `main`, release tags, and other refs? The orchestrator-owned deterministic version function and `build.version` input are confirmed; specific conventions remain open.
 14. **Cross-repository package syntax/catalog:** What exact package coordinate and dependency syntax should target pipelines use? How are namespaces claimed, package publishers authorized, and package names mapped to storage/catalog backends? Support both human-readable labels and direct digest selectors, resolving labels to immutable artifacts.
 15. **Scheduling policy:** Which resource dimensions and fairness rules should govern admission and prioritization (for example, local limits, cluster capacity, per-repo limits, or organization quotas)?
+16. **Module path for `go install`:** The Go module is `app`, so the command cannot be installed with `go install <module>/cmd/<name>@version`. If that install route is wanted, set the module path to the repository URL (which will have been renamed by then) and update the imports.
 
 ## Acceptance direction
 

@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"cicd/internal/build"
+	"app/internal/build"
 )
 
 func (h Handler) status(writer http.ResponseWriter, request *http.Request) {

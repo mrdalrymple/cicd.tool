@@ -9,8 +9,8 @@ import (
 	"io"
 	"sync"
 
-	"cicd/internal/build"
-	"cicd/internal/controlrepo"
+	"app/internal/build"
+	"app/internal/controlrepo"
 )
 
 const DefaultConcurrency = 4

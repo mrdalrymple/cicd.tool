@@ -14,15 +14,15 @@ import (
 	"strings"
 	"time"
 
-	"cicd/internal/artifact"
-	"cicd/internal/build"
-	"cicd/internal/config"
-	"cicd/internal/controlrepo"
-	"cicd/internal/execution"
-	"cicd/internal/localdata"
-	"cicd/internal/pipeline"
-	"cicd/internal/product"
-	"cicd/internal/source"
+	"app/internal/artifact"
+	"app/internal/build"
+	"app/internal/config"
+	"app/internal/controlrepo"
+	"app/internal/execution"
+	"app/internal/localdata"
+	"app/internal/pipeline"
+	"app/internal/product"
+	"app/internal/source"
 )
 
 func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {

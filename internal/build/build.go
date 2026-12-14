@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"cicd/internal/imagename"
-	"cicd/internal/pipeline"
+	"app/internal/imagename"
+	"app/internal/pipeline"
 )
 
 var ErrQueueFull = errors.New("build queue is full")
@@ -700,11 +700,19 @@ func newStagePhases(status string) []StagePhaseRun {
 	}
 }
 
+// InboxRoot is where a stage container on the platform sees its inbox.
+func InboxRoot(platform string) string {
+	if strings.HasPrefix(platform, "windows/") {
+		return `C:\inbox`
+	}
+	return "/inbox"
+}
+
 func stageInboxPath(platform, alias string) string {
 	if strings.HasPrefix(platform, "windows/") {
-		return `C:\cicd\inbox\` + alias
+		return InboxRoot(platform) + `\` + alias
 	}
-	return "/cicd/inbox/" + alias
+	return InboxRoot(platform) + "/" + alias
 }
 
 func (s *Service) runStagePhase(ctx context.Context, stage *StageRun, name string, execute func() (string, error)) error {

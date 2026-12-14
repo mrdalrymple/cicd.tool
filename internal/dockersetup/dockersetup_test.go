@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"cicd/internal/product"
+	"app/internal/product"
 )
 
 type call struct{ stdin, name, args string }

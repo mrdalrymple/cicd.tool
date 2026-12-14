@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"cicd/internal/build"
+	"app/internal/build"
 )
 
 type DockerCLI struct {

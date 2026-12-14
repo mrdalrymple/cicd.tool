@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"cicd/internal/build"
+	"app/internal/build"
 )
 
 type Store interface {
