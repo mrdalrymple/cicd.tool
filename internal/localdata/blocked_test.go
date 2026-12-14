@@ -13,7 +13,7 @@ import (
 
 func TestBlockedBuildWaitsForRetryAcrossRestarts(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "cicd.db")
+	path := filepath.Join(t.TempDir(), DatabaseFile)
 	store, err := OpenStore(ctx, path)
 	if err != nil {
 		t.Fatal(err)

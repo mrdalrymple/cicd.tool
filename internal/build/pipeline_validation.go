@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"cicd/internal/pipeline"
+	"cicd/internal/product"
 )
 
 type PipelineValidationError struct {
@@ -22,23 +23,23 @@ func (e *PipelineValidationError) Unwrap() error {
 }
 
 func LoadPipeline(checkout string) (*pipeline.Pipeline, []string, error) {
-	path := filepath.Join(checkout, ".cicd", "pipeline.yaml")
+	path := filepath.Join(checkout, product.RepoDir, "pipeline.yaml")
 	file, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, &PipelineValidationError{
-				Err: fmt.Errorf("required file .cicd/pipeline.yaml is missing; add and commit it in the target repository"),
+				Err: fmt.Errorf("required file " + product.PipelineFile + " is missing; add and commit it in the target repository"),
 			}
 		}
-		return nil, nil, fmt.Errorf("open .cicd/pipeline.yaml: %w", err)
+		return nil, nil, fmt.Errorf("open "+product.PipelineFile+": %w", err)
 	}
 	spec, order, loadErr := pipeline.Load(file)
 	closeErr := file.Close()
 	if loadErr != nil {
-		return nil, nil, &PipelineValidationError{Err: fmt.Errorf(".cicd/pipeline.yaml: %w", loadErr)}
+		return nil, nil, &PipelineValidationError{Err: fmt.Errorf(product.PipelineFile+": %w", loadErr)}
 	}
 	if closeErr != nil {
-		return nil, nil, fmt.Errorf("close .cicd/pipeline.yaml: %w", closeErr)
+		return nil, nil, fmt.Errorf("close "+product.PipelineFile+": %w", closeErr)
 	}
 
 	for name, stage := range spec.Stages {

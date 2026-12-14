@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"cicd/internal/product"
 )
 
 func TestLoadUsesCLIThenEnvironmentThenWorkspaceConfig(t *testing.T) {
@@ -16,9 +18,9 @@ func TestLoadUsesCLIThenEnvironmentThenWorkspaceConfig(t *testing.T) {
 	}
 	lookup := func(key string) (string, bool) {
 		switch key {
-		case "CICD_CONTROL_REPO":
+		case product.EnvControlRepo:
 			return "environment-repo", true
-		case "CICD_DOCKER_LINUX_CONTEXT":
+		case product.EnvDockerLinuxContext:
 			return "linux-environment", true
 		}
 		return "", false

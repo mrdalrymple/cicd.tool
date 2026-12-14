@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"cicd/internal/build"
+	"cicd/internal/product"
 )
 
 type OperationalReporter interface {
@@ -108,7 +109,7 @@ func serveInfoIndex(writer http.ResponseWriter, diagnosticsPath string, showNavi
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(`<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>CI/CD instance information</title>
+<title>` + product.DisplayName + ` instance information</title>
 <style>
 body{font:16px system-ui,sans-serif;color:#222}
 section{margin:1.5rem 0}dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
@@ -120,7 +121,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 	if showNavigation {
 		writeNavigation(writer, "info", true)
 	}
-	_, _ = fmt.Fprintf(writer, `<main><h1>CI/CD instance information</h1>
+	_, _ = fmt.Fprintf(writer, `<main><h1>`+product.DisplayName+` instance information</h1>
 <p>Operational activity for this application instance. Build start times are shown in UTC.</p>
 <p id="error" role="status"></p>
 <form id="auth-form" hidden>

@@ -25,6 +25,7 @@ import (
 	"cicd/internal/github"
 	"cicd/internal/localdata"
 	"cicd/internal/polling"
+	"cicd/internal/product"
 	"cicd/internal/source"
 	"cicd/internal/web"
 )
@@ -68,8 +69,8 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		return err
 	}
 	authToken := ""
-	if cfg.AuthTokenRef == "env:CICD_AUTH_TOKEN" {
-		authToken = env(lookup, "CICD_AUTH_TOKEN")
+	if cfg.AuthTokenRef == "env:"+product.EnvAuthToken {
+		authToken = env(lookup, product.EnvAuthToken)
 	}
 	if err := validateServeInfoURLToken(*options, lookup, authToken); err != nil {
 		return err
@@ -94,7 +95,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	var controlRepository *controlrepo.Repository
 	if needsControlRepo {
 		if cfg.ControlRepo == "" {
-			return fmt.Errorf("control repo is not configured; run 'cicd %s' or set CICD_CONTROL_REPO", workspacePath)
+			return fmt.Errorf("control repo is not configured; run '"+product.Name+" %s' or set "+product.EnvControlRepo, workspacePath)
 		}
 		controlRepository, err = controlrepo.Open(cfg.ControlRepo)
 		if err != nil {
@@ -136,18 +137,18 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 
 	if webhookSkipped {
-		fmt.Fprintln(out, "[webhook] Warning: webhook listener disabled because CICD_WEBHOOK_SECRET is not set; polling will continue. Set CICD_WEBHOOK_SECRET to enable webhooks.")
+		fmt.Fprintln(out, "[webhook] Warning: webhook listener disabled because "+product.EnvWebhookSecret+" is not set; polling will continue. Set "+product.EnvWebhookSecret+" to enable webhooks.")
 	}
 	mux := serveMux(options, cfg, store, queue, repositoryGit, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
 
 	if options.components["ui"] {
-		fmt.Fprintf(out, "[ui] CI/CD local web UI: http://%s/\n", options.addr)
+		fmt.Fprintf(out, "[ui] "+product.DisplayName+" local web UI: http://%s/\n", options.addr)
 	}
 	if options.components["info"] {
 		if options.infoComponent == web.InfoComponentAPI {
-			fmt.Fprintf(out, "[info-page] CI/CD diagnostics API: http://%s/info/api/diagnostics\n", options.addr)
+			fmt.Fprintf(out, "[info-page] "+product.DisplayName+" diagnostics API: http://%s/info/api/diagnostics\n", options.addr)
 		} else {
-			fmt.Fprintf(out, "[info-page] CI/CD instance information: http://%s/info/\n", options.addr)
+			fmt.Fprintf(out, "[info-page] "+product.DisplayName+" instance information: http://%s/info/\n", options.addr)
 		}
 	}
 	if options.components["webhook"] {
@@ -240,7 +241,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 		}
 	}
 
-	flags := flag.NewFlagSet("cicd serve", flag.ContinueOnError)
+	flags := flag.NewFlagSet(product.Name+" serve", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&options.addr, "addr", options.addr, "shared HTTP listen address")
 	pollInterval := flags.Duration("poll-interval", options.pollInterval, "poll interval (for example, 5m)")
@@ -252,7 +253,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 		return nil, err
 	}
 	if len(positional) > 0 {
-		return nil, fmt.Errorf("unknown serve component %q; run 'cicd serve --help'", positional[0])
+		return nil, fmt.Errorf("unknown serve component %q; run '"+product.Name+" serve --help'", positional[0])
 	}
 
 	options.components = make(map[string]bool)
@@ -296,11 +297,11 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 }
 
 func configureServeWebhook(options *serveOptions, lookup config.LookupEnv) (bool, error) {
-	if !options.components["webhook"] || env(lookup, "CICD_WEBHOOK_SECRET") != "" {
+	if !options.components["webhook"] || env(lookup, product.EnvWebhookSecret) != "" {
 		return false, nil
 	}
 	if !options.allComponents {
-		return false, fmt.Errorf("CICD_WEBHOOK_SECRET must be set to start the GitHub webhook listener")
+		return false, fmt.Errorf(product.EnvWebhookSecret + " must be set to start the GitHub webhook listener")
 	}
 	options.components["webhook"] = false
 	return true, nil
@@ -345,7 +346,7 @@ func serveMux(
 	}
 	var webhookHandler http.Handler
 	if options.components["webhook"] {
-		secret := env(lookup, "CICD_WEBHOOK_SECRET")
+		secret := env(lookup, product.EnvWebhookSecret)
 		webhookHandler = github.WebhookHandler{
 			Secret: secret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
 			ControlRepo: controlRepository,
@@ -613,7 +614,7 @@ func validateServeInfoURLToken(options serveOptions, lookup config.LookupEnv, au
 		return fmt.Errorf("upstream API token environment variable %q is not set", options.apiTokenEnv)
 	}
 	if authToken == "" {
-		return fmt.Errorf("CICD_AUTH_TOKEN must be set to protect the UI-only proxy when --api-token-env is used")
+		return fmt.Errorf(product.EnvAuthToken + " must be set to protect the UI-only proxy when --api-token-env is used")
 	}
 	endpoint, _ := url.Parse(options.apiURL)
 	if endpoint.Scheme != "https" {

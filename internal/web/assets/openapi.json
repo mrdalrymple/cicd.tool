@@ -1,7 +1,7 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "CI/CD tool UI API",
+    "title": "__PRODUCT__ tool UI API",
     "version": "0.1.0",
     "description": "HTTP APIs served by the UI component and consumed by the web UI. When an API bearer token is configured, every request needs an Authorization: Bearer header. Operations marked x-used-by-ui are called by the shipped pages."
   },

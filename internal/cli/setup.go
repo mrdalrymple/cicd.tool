@@ -11,24 +11,25 @@ import (
 
 	"cicd/internal/config"
 	"cicd/internal/dockersetup"
+	"cicd/internal/product"
 )
 
 func runSetup(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 0 || isHelpArg(args[0]) {
-		fmt.Fprintln(out, `Usage: cicd -w <workspace> setup <topic> [flags]
+		fmt.Fprintln(out, `Usage: `+product.Name+` -w <workspace> setup <topic> [flags]
 
 Topics:
   docker   Run Linux (WSL) and Windows (Docker Desktop) container engines side by side`)
 		return nil
 	}
 	if args[0] != "docker" {
-		return fmt.Errorf("unknown setup topic %q; run 'cicd setup' to list topics", args[0])
+		return fmt.Errorf("unknown setup topic %q; run '"+product.Name+" setup' to list topics", args[0])
 	}
 	return runSetupDocker(args[1:], workspaceArg, in, out, lookup)
 }
 
 func runSetupDocker(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
-	flags := flag.NewFlagSet("cicd setup docker", flag.ContinueOnError)
+	flags := flag.NewFlagSet(product.Name+" setup docker", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var options dockersetup.Options
 	flags.StringVar(&options.Distro, "distro", "", "WSL 2 distro for the Linux engine (default: the default WSL 2 distro)")
@@ -37,17 +38,17 @@ func runSetupDocker(args []string, workspaceArg string, in io.Reader, out io.Wri
 	flags.BoolVar(&options.Yes, "yes", false, "do not prompt before installing or changing anything")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(out, `Usage: cicd -w <workspace> setup docker [--distro NAME] [--port N] [--context NAME] [--yes]
+			fmt.Fprintln(out, `Usage: `+product.Name+` -w <workspace> setup docker [--distro NAME] [--port N] [--context NAME] [--yes]
 
 Runs Linux builds on a Docker Engine inside WSL 2 and Windows builds on Docker
 Desktop, so both can run at the same time. Safe to re-run; it only changes what
-is missing. Omit -w when CICD_WORKSPACE is set.`)
+is missing. Omit -w when `+product.EnvWorkspace+` is set.`)
 			return nil
 		}
 		return err
 	}
 	if flags.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q; usage: cicd -w <workspace> setup docker [--distro NAME] [--port N] [--yes]", flags.Arg(0))
+		return fmt.Errorf("unexpected argument %q; usage: "+product.Name+" -w <workspace> setup docker [--distro NAME] [--port N] [--yes]", flags.Arg(0))
 	}
 	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
 	if err != nil {

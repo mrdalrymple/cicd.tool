@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"net/http"
 	"strings"
+
+	"cicd/internal/product"
 )
 
 // Page templates contain a navigation placeholder that is replaced by the
@@ -13,16 +15,29 @@ import (
 const navigationMarker = "<!--nav-->"
 
 //go:embed assets/index.html
-var indexPage string
+var indexTemplate string
 
 //go:embed assets/repository.html
-var repositoryPage string
+var repositoryTemplate string
 
 //go:embed assets/api-docs.html
-var apiDocsPage string
+var apiDocsTemplate string
 
 //go:embed assets/openapi.json
-var openAPISpec []byte
+var openAPITemplate string
+
+// The embedded assets name the product with these placeholders.
+var productPlaceholders = strings.NewReplacer(
+	"__PRODUCT__", product.DisplayName,
+	"__COMMAND__", product.Name,
+)
+
+var (
+	indexPage      = productPlaceholders.Replace(indexTemplate)
+	repositoryPage = productPlaceholders.Replace(repositoryTemplate)
+	apiDocsPage    = productPlaceholders.Replace(apiDocsTemplate)
+	openAPISpec    = []byte(productPlaceholders.Replace(openAPITemplate))
+)
 
 func (h Handler) serveIndex(writer http.ResponseWriter) {
 	h.servePage(writer, indexPage, "builds")

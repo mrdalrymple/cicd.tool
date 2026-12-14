@@ -14,7 +14,7 @@ import (
 
 func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 	ctx := context.Background()
-	databasePath := filepath.Join(t.TempDir(), "cicd.db")
+	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
 	if err := Initialize(ctx, databasePath, filepath.Join(t.TempDir(), "artifacts")); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 		t.Fatalf("builds for repository commit = %#v err=%v; want only run-1", commitRuns, err)
 	}
 	phases := []build.StagePhaseRun{
-		{Name: "container_setup", Status: "succeeded", Detail: "Image already exists; reusing cicd-image."},
+		{Name: "container_setup", Status: "succeeded", Detail: "Image already exists; reusing stage-image."},
 	}
 	if err := store.SaveStage(ctx, build.StageRun{
 		RunID: run.ID, Name: "build", Status: "succeeded", StartedAt: run.StartedAt, Phases: phases,
@@ -83,7 +83,7 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 
 func TestStoreMigratesExistingStageRowsWithEmptyPhases(t *testing.T) {
 	ctx := context.Background()
-	databasePath := filepath.Join(t.TempDir(), "cicd.db")
+	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
 	db, err := sql.Open("sqlite", databasePath)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestStoreMigratesExistingStageRowsWithEmptyPhases(t *testing.T) {
 
 func TestStorePersistsPollingSnapshotsIndependently(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestStorePersistsPollingSnapshotsIndependently(t *testing.T) {
 
 func TestStoreReturnsMostRecentEventsNewestFirst(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestStoreReturnsMostRecentEventsNewestFirst(t *testing.T) {
 
 func TestStorePrunesRepositoriesAndPollingSnapshotsNotInControlRepo(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestStorePrunesRepositoriesAndPollingSnapshotsNotInControlRepo(t *testing.T
 
 func TestStoreDeleteRunRemovesItsStagesAndArtifactsOnly(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestStoreDeleteRunRemovesItsStagesAndArtifactsOnly(t *testing.T) {
 
 func TestStoreClearCompletedRunsPreservesActiveRuns(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestStoreClearCompletedRunsPreservesActiveRuns(t *testing.T) {
 
 func TestStoreReturnsStageLogsAndExecutionOrder(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func TestStoreReturnsStageLogsAndExecutionOrder(t *testing.T) {
 
 func TestLatestRunStatusesReportsNewestRunPerCommit(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}

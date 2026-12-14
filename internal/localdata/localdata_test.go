@@ -10,7 +10,7 @@ import (
 
 func TestInitializeCreatesSQLiteCacheAndArtifactDirectory(t *testing.T) {
 	root := t.TempDir()
-	databasePath := filepath.Join(root, "data", "cicd.db")
+	databasePath := filepath.Join(root, "data", DatabaseFile)
 	artifactDir := filepath.Join(root, "artifacts")
 
 	if err := Initialize(context.Background(), databasePath, artifactDir); err != nil {

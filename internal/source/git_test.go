@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"cicd/internal/build"
+	"cicd/internal/product"
 )
 
 func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
@@ -126,14 +127,14 @@ func TestValidatePipelineChecksTheRequestedCommit(t *testing.T) {
 	}
 	err := git.ValidatePipeline(context.Background(), remote, missingPipelineCommit)
 	var validationErr *build.PipelineValidationError
-	if !errors.As(err, &validationErr) || !strings.Contains(err.Error(), "required file .cicd/pipeline.yaml is missing") {
+	if !errors.As(err, &validationErr) || !strings.Contains(err.Error(), "required file "+product.PipelineFile+" is missing") {
 		t.Fatalf("ValidatePipeline error = %v, want actionable missing-file validation error", err)
 	}
 
-	if err := os.MkdirAll(filepath.Join(working, ".cicd"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(working, product.RepoDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(working, ".cicd", "pipeline.yaml"), []byte(`stages:
+	if err := os.WriteFile(filepath.Join(working, product.RepoDir, "pipeline.yaml"), []byte(`stages:
   build:
     container:
       dockerfile: Dockerfile
@@ -145,7 +146,7 @@ func TestValidatePipelineChecksTheRequestedCommit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(working, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, working, "add", ".cicd/pipeline.yaml", "Dockerfile")
+	runGit(t, working, "add", product.PipelineFile, "Dockerfile")
 	runGit(t, working, "commit", "-m", "add valid pipeline")
 	validPipelineCommit := strings.TrimSpace(runGit(t, working, "rev-parse", "HEAD"))
 	runGit(t, working, "push", "origin", "main")

@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"cicd/internal/product"
 )
 
 // DefaultPrefix starts every image path when the control repo sets none.
-const DefaultPrefix = "cicd"
+const DefaultPrefix = product.Name
 
 // Layout arranges an image's repository path and name under the prefix.
 type Layout string

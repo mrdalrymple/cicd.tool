@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"cicd/internal/build"
+	"cicd/internal/product"
 )
 
 func TestWebhookValidatesSignatureDeduplicatesAndQueuesBuild(t *testing.T) {
@@ -147,7 +148,7 @@ func TestWebhookReturnsPipelineValidationFailure(t *testing.T) {
 	handler := WebhookHandler{
 		Secret: "secret",
 		Queue: &recordingQueue{err: &build.PipelineValidationError{
-			Err: errors.New("required file .cicd/pipeline.yaml is missing"),
+			Err: errors.New("required file " + product.PipelineFile + " is missing"),
 		}},
 		QueueLimit: 1,
 		Store:      &deliveryStore{seen: map[string]bool{}},
@@ -160,7 +161,7 @@ func TestWebhookReturnsPipelineValidationFailure(t *testing.T) {
 	handler.ServeHTTP(response, request)
 
 	if response.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(response.Body.String(), "required file .cicd/pipeline.yaml is missing") {
+		!strings.Contains(response.Body.String(), "required file "+product.PipelineFile+" is missing") {
 		t.Fatalf("webhook response = %d %q; want pipeline validation failure", response.Code, response.Body.String())
 	}
 }

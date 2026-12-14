@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"cicd/internal/build"
+	"cicd/internal/product"
 )
 
 type testStore struct{}
@@ -94,7 +95,7 @@ func (q *testQueue) EnqueueBuild(ctx context.Context, request build.TriggerReque
 
 func TestBuildRequestReturnsPipelineValidationErrorToUser(t *testing.T) {
 	queue := &testQueue{enqueueErr: &build.PipelineValidationError{
-		Err: errors.New("required file .cicd/pipeline.yaml is missing"),
+		Err: errors.New("required file " + product.PipelineFile + " is missing"),
 	}}
 	handler := Handler{Store: testStore{}, Queue: queue}
 	request := httptest.NewRequest(http.MethodPost, "/api/builds", strings.NewReader(
@@ -103,7 +104,7 @@ func TestBuildRequestReturnsPipelineValidationErrorToUser(t *testing.T) {
 	handler.ServeHTTP(response, request)
 
 	if response.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(response.Body.String(), "required file .cicd/pipeline.yaml is missing") {
+		!strings.Contains(response.Body.String(), "required file "+product.PipelineFile+" is missing") {
 		t.Fatalf("build response = %d %q; want actionable pipeline validation error", response.Code, response.Body.String())
 	}
 	if len(queue.requests) != 0 {
@@ -364,7 +365,7 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "CI/CD instance information") ||
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), product.DisplayName+" instance information") ||
 		!strings.Contains(response.Body.String(), "/api/diagnostics") {
 		t.Fatalf("dashboard response = %d %q", response.Code, response.Body.String())
 	}
@@ -452,7 +453,7 @@ func TestInfoHandlerSupportsSeparateAPIAndProxyComponents(t *testing.T) {
 	}
 	response := httptest.NewRecorder()
 	ui.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "CI/CD instance information") {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), product.DisplayName+" instance information") {
 		t.Fatalf("UI-only page response = %d %q", response.Code, response.Body.String())
 	}
 	response = httptest.NewRecorder()

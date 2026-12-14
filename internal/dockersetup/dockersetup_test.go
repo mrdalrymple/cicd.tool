@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"cicd/internal/product"
 )
 
 type call struct{ stdin, name, args string }
@@ -44,7 +46,7 @@ func healthy(c call) (string, error) {
 		return "", errors.New("no such context")
 	case strings.Contains(c.args, "context create"):
 		return "", nil
-	case strings.Contains(c.args, "--context cicd-linux"):
+	case strings.Contains(c.args, "--context "+product.DockerContext):
 		return "linux\n", nil
 	case strings.Contains(c.args, "--context desktop-windows"):
 		return "windows\n", nil
@@ -62,13 +64,13 @@ func TestSetupSelectsDefaultWSL2DistroAndCreatesContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Distro != "Ubuntu-24.04" || result.LinuxContext != "cicd-linux" || result.WindowsContext != "desktop-windows" {
+	if result.Distro != "Ubuntu-24.04" || result.LinuxContext != product.DockerContext || result.WindowsContext != "desktop-windows" {
 		t.Fatalf("result = %+v", result)
 	}
 	if !runner.ran("-d Ubuntu-24.04 -u root -- bash -s -- 2375") {
 		t.Error("configure script was not run in the selected distro with the port")
 	}
-	if !runner.ran("context create cicd-linux --docker host=tcp://127.0.0.1:2375") {
+	if !runner.ran("context create " + product.DockerContext + " --docker host=tcp://127.0.0.1:2375") {
 		t.Error("Linux context was not created")
 	}
 	if runner.ran("-SwitchWindowsEngine") {
@@ -139,7 +141,7 @@ func TestSetupInstallsDockerWhenMissingAndConfirmed(t *testing.T) {
 
 func TestSetupReportsUnreachableLinuxEngine(t *testing.T) {
 	runner := &fakeRunner{responses: func(c call) (string, error) {
-		if strings.Contains(c.args, "--context cicd-linux") {
+		if strings.Contains(c.args, "--context "+product.DockerContext) {
 			return "", errors.New("connection refused")
 		}
 		return healthy(c)

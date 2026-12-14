@@ -18,6 +18,7 @@ Read [requirements.md](requirements.md) before making changes. It is the authori
 - Keep local machine/runtime settings separate from versioned control-repo pipeline configuration. Save non-secret setup selections locally; never persist raw credentials in ordinary config.
 - Surface configuration and runtime errors. Avoid silent fallbacks, broad error swallowing, and success-shaped error handling.
 - The database lives only at `<workspace>/cicd.db`; there is no default or fallback location (nothing under `%LOCALAPPDATA%`, the home directory, or elsewhere). The dev workspace is `tool/.dev/workspace` (see `docs/operations.md`). When inspecting or modifying the database, use that path, or the workspace given by `-w`/`--workspace` or `CICD_WORKSPACE`, and do not search the filesystem for other copies.
+- The product will be renamed. In Go code and tests, take the name, display name, environment variables, and names derived from them from `internal/product`; in web assets use the `__PRODUCT__` and `__COMMAND__` placeholders. Do not type the name as a literal.
 - Make focused changes that follow the existing package structure and conventions. Avoid adding dependencies or abstractions without a concrete need.
 
 ## Requirements maintenance

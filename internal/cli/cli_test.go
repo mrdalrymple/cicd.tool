@@ -17,6 +17,7 @@ import (
 	"cicd/internal/config"
 	"cicd/internal/controlrepo"
 	"cicd/internal/localdata"
+	"cicd/internal/product"
 	"cicd/internal/web"
 )
 
@@ -33,7 +34,7 @@ func TestLogWorkerReadinessSeparatesUnavailableDiagnostic(t *testing.T) {
 
 func TestWorkerHealthReporterPersistsReadiness(t *testing.T) {
 	ctx := context.Background()
-	store, err := localdata.OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := localdata.OpenStore(ctx, filepath.Join(t.TempDir(), localdata.DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,9 +62,9 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	if err := Run([]string{"--help"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "cicd -w <workspace> [--control-repo PATH]") ||
+	if !strings.Contains(output.String(), product.Name+" -w <workspace> [--control-repo PATH]") ||
 		!strings.Contains(output.String(), "--control-repo") ||
-		!strings.Contains(output.String(), "cicd -w <workspace> serve [components...] [flags]") {
+		!strings.Contains(output.String(), product.Name+" -w <workspace> serve [components...] [flags]") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())
 	}
 }
@@ -74,9 +75,9 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		"cicd serve [ui] [info] [webhook] [poll] [worker] [flags]",
+		product.Name + " serve [ui] [info] [webhook] [poll] [worker] [flags]",
 		"With no components, all available components are started",
-		"skipped with a warning when CICD_WEBHOOK_SECRET is unset",
+		"skipped with a warning when " + product.EnvWebhookSecret + " is unset",
 		"All HTTP components share --addr",
 		"--workspace PATH",
 		"--poll-interval DURATION",
@@ -95,7 +96,7 @@ func TestServeSubcommandHelp(t *testing.T) {
 			if err := Run([]string{"serve", command, "--help"}, strings.NewReader(""), &output, nil); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(output.String(), "Usage:\n  cicd serve [ui]") {
+			if !strings.Contains(output.String(), "Usage:\n  "+product.Name+" serve [ui]") {
 				t.Fatalf("help output = %q, want serve usage for %s", output.String(), command)
 			}
 		})
@@ -129,11 +130,11 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 		t.Fatalf("shared address = %q", selected.addr)
 	}
 	if _, err := configureServeWebhook(selected, nil); err == nil ||
-		!strings.Contains(err.Error(), "CICD_WEBHOOK_SECRET must be set") {
+		!strings.Contains(err.Error(), product.EnvWebhookSecret+" must be set") {
 		t.Fatalf("explicit webhook without a secret error = %v", err)
 	}
 	skipped, err = configureServeWebhook(selected, testEnv(map[string]string{
-		"CICD_WEBHOOK_SECRET": "configured-secret",
+		product.EnvWebhookSecret: "configured-secret",
 	}))
 	if err != nil || skipped || !selected.components["webhook"] {
 		t.Fatalf("explicit webhook with a secret: skipped=%t components=%v err=%v", skipped, selected.components, err)
@@ -194,7 +195,7 @@ func TestServeMuxRedirectsInfoOnlyInstanceToDashboard(t *testing.T) {
 func TestServersRequireServeGroup(t *testing.T) {
 	for _, command := range []string{"ui", "info", "webhook", "poll", "worker"} {
 		err := Run([]string{command}, strings.NewReader(""), &bytes.Buffer{}, nil)
-		if err == nil || !strings.Contains(err.Error(), "cicd serve "+command) {
+		if err == nil || !strings.Contains(err.Error(), product.Name+" serve "+command) {
 			t.Errorf("Run(%q) error = %v, want serve-group guidance", command, err)
 		}
 	}
@@ -214,11 +215,11 @@ func TestServeInfoStartsWithoutControlRepoSetup(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "[info-page] CI/CD instance information: http://invalid-address/info/") ||
+	if !strings.Contains(output.String(), "[info-page] "+product.DisplayName+" instance information: http://invalid-address/info/") ||
 		strings.Contains(output.String(), "Control repo") {
 		t.Fatalf("serve info output = %q; want startup without control-repo setup", output.String())
 	}
-	if _, err := os.Stat(filepath.Join(workspace, "cicd.db")); err != nil {
+	if _, err := os.Stat(filepath.Join(workspace, localdata.DatabaseFile)); err != nil {
 		t.Fatalf("serve info did not initialize/open the workspace database: %v", err)
 	}
 }
@@ -241,18 +242,18 @@ func TestServeInfoUIUsesRemoteAPIWithoutOpeningWorkspaceDatabase(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "CI/CD instance information:") {
+	if !strings.Contains(output.String(), product.DisplayName+" instance information:") {
 		t.Fatalf("UI-only startup output = %q", output.String())
 	}
-	if _, err := os.Stat(filepath.Join(workspace, "cicd.db")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(workspace, localdata.DatabaseFile)); !os.IsNotExist(err) {
 		t.Fatalf("UI-only mode database stat error = %v, want database not created", err)
 	}
 }
 
 func TestServeInfoUpstreamTokenRequiresHTTPSAndLocalAuth(t *testing.T) {
 	lookup := testEnv(map[string]string{
-		"CICD_AUTH_TOKEN": "local-token",
-		"UPSTREAM_TOKEN":  "upstream-token",
+		product.EnvAuthToken: "local-token",
+		"UPSTREAM_TOKEN":     "upstream-token",
 	})
 	err := Run([]string{
 		"serve", "info", "--component", "ui",
@@ -269,7 +270,7 @@ func TestServeInfoUpstreamTokenRequiresHTTPSAndLocalAuth(t *testing.T) {
 		"--api-url", "https://diagnostics.example/api/diagnostics",
 		"--api-token-env", "UPSTREAM_TOKEN", "-w", "workspace",
 	}, strings.NewReader(""), &bytes.Buffer{}, lookup)
-	if err == nil || !strings.Contains(err.Error(), "CICD_AUTH_TOKEN must be set") {
+	if err == nil || !strings.Contains(err.Error(), product.EnvAuthToken+" must be set") {
 		t.Fatalf("Run error = %v, want local proxy authentication requirement", err)
 	}
 }
@@ -281,7 +282,7 @@ func TestServeInfoAPIOnlyStartsWithoutDashboard(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "[info-page] CI/CD diagnostics API: http://invalid-address/info/api/diagnostics") {
+	if !strings.Contains(output.String(), "[info-page] "+product.DisplayName+" diagnostics API: http://invalid-address/info/api/diagnostics") {
 		t.Fatalf("serve info API-only output = %q", output.String())
 	}
 }
@@ -327,14 +328,14 @@ func TestStartupUsesWorkspaceEnvironmentWhenArgumentIsOmitted(t *testing.T) {
 		t.Fatalf("clone test control repo: %v: %s", err, output)
 	}
 	lookup := testEnv(map[string]string{
-		"CICD_WORKSPACE":    workspace,
-		"CICD_CONTROL_REPO": controlRepo,
+		product.EnvWorkspace:   workspace,
+		product.EnvControlRepo: controlRepo,
 	})
 	var output bytes.Buffer
 	if err := Run(nil, strings.NewReader(""), &output, lookup); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(workspace, "cicd.db")); err != nil {
+	if _, err := os.Stat(filepath.Join(workspace, localdata.DatabaseFile)); err != nil {
 		t.Fatalf("workspace from environment was not initialized: %v", err)
 	}
 	if !strings.Contains(output.String(), workspace) {
@@ -360,7 +361,7 @@ func TestStartupInitializesWorkspaceWhenUnconfigured(t *testing.T) {
 	}
 	for _, path := range []string{
 		filepath.Join(workspace, "config.yaml"),
-		filepath.Join(workspace, "cicd.db"),
+		filepath.Join(workspace, localdata.DatabaseFile),
 		filepath.Join(workspace, "artifacts"),
 		filepath.Join(controlRepo, ".git"),
 	} {
@@ -406,7 +407,7 @@ func TestServePromptsForRemoteWhenConfiguredControlRepoIsMissing(t *testing.T) {
 	controlRepo := filepath.Join(root, "control")
 	var output bytes.Buffer
 	err := Run([]string{"serve", "ui", "-w", workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
-		"CICD_CONTROL_REPO": controlRepo,
+		product.EnvControlRepo: controlRepo,
 	}))
 	if err == nil || !strings.Contains(err.Error(), "control repo remote is required") {
 		t.Fatalf("Run error = %v, want required-remote error", err)
@@ -414,7 +415,7 @@ func TestServePromptsForRemoteWhenConfiguredControlRepoIsMissing(t *testing.T) {
 	if !strings.Contains(output.String(), "Control repo remote URL:") {
 		t.Fatalf("serve output = %q, want remote-repository prompt", output.String())
 	}
-	if strings.Contains(output.String(), "CI/CD local web UI:") {
+	if strings.Contains(output.String(), product.DisplayName+" local web UI:") {
 		t.Fatalf("serve started before control-repo setup completed: %q", output.String())
 	}
 }
@@ -473,9 +474,9 @@ func TestRunsHelpPrintsCleanupCommandsWithoutWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		"cicd -w <workspace> runs [run-id]",
-		"cicd -w <workspace> runs delete <run-id>",
-		"cicd -w <workspace> runs clear [--yes]",
+		product.Name + " -w <workspace> runs [run-id]",
+		product.Name + " -w <workspace> runs delete <run-id>",
+		product.Name + " -w <workspace> runs clear [--yes]",
 		"prompts for confirmation",
 		"Active runs are preserved",
 	} {
@@ -600,7 +601,7 @@ func TestRepoListUsesWorkspaceEnvironment(t *testing.T) {
 	workspace := t.TempDir()
 	var output bytes.Buffer
 	if err := Run([]string{"repo", "list"}, strings.NewReader(""), &output, testEnv(map[string]string{
-		"CICD_WORKSPACE": workspace,
+		product.EnvWorkspace: workspace,
 	})); err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +676,7 @@ func TestStartupSyncsExternalControlRepoAndRefreshesConfiguredTargets(t *testing
 	workspace := filepath.Join(root, "workspace")
 	var output bytes.Buffer
 	if err := Run([]string{"-w", workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
-		"CICD_CONTROL_REPO": controlRepo,
+		product.EnvControlRepo: controlRepo,
 	})); err != nil {
 		t.Fatalf("startup after external control-repo update: %v", err)
 	}
@@ -750,7 +751,7 @@ func initializeTargetRepo(t *testing.T, root string) string {
 func TestRunCommandUsesWorkspaceEnvironment(t *testing.T) {
 	workspace := t.TempDir()
 	err := Run([]string{"run", "https://github.com/acme/tool.git", strings.Repeat("a", 40)},
-		strings.NewReader(""), &bytes.Buffer{}, testEnv(map[string]string{"CICD_WORKSPACE": workspace, "CICD_CONTROL_REPO": emptyControlRepo(t)}))
+		strings.NewReader(""), &bytes.Buffer{}, testEnv(map[string]string{product.EnvWorkspace: workspace, product.EnvControlRepo: emptyControlRepo(t)}))
 	if err == nil || !strings.Contains(err.Error(), "find repository") {
 		t.Fatalf("Run error = %v, want repository lookup error after opening environment workspace", err)
 	}
@@ -758,7 +759,7 @@ func TestRunCommandUsesWorkspaceEnvironment(t *testing.T) {
 
 func TestExplicitWorkspaceTakesPrecedenceOverEnvironment(t *testing.T) {
 	workspace, err := resolveWorkspace("explicit-workspace", testEnv(map[string]string{
-		"CICD_WORKSPACE": "environment-workspace",
+		product.EnvWorkspace: "environment-workspace",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -792,8 +793,8 @@ func TestBuildingCommandsRefuseToStartWithoutAControlRepo(t *testing.T) {
 		{"serve", "worker"},
 	} {
 		err := Run(args, strings.NewReader(""), &bytes.Buffer{},
-			testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir()}))
-		if err == nil || !strings.Contains(err.Error(), "CICD_CONTROL_REPO") {
+			testEnv(map[string]string{product.EnvWorkspace: t.TempDir()}))
+		if err == nil || !strings.Contains(err.Error(), product.EnvControlRepo) {
 			t.Errorf("Run(%v) error = %v, want a missing control repo error", args, err)
 		}
 	}
@@ -821,7 +822,7 @@ func TestRunCommandResolvesBranchToFullCommit(t *testing.T) {
 
 	var output bytes.Buffer
 	_ = Run([]string{"run", remote, branch}, strings.NewReader(""), &output,
-		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir(), "CICD_CONTROL_REPO": emptyControlRepo(t)}))
+		testEnv(map[string]string{product.EnvWorkspace: t.TempDir(), product.EnvControlRepo: emptyControlRepo(t)}))
 	if !strings.Contains(output.String(), "Resolved "+branch+" to "+commit) {
 		t.Fatalf("output = %q, want the branch resolved to %s", output.String(), commit)
 	}
@@ -830,7 +831,7 @@ func TestRunCommandResolvesBranchToFullCommit(t *testing.T) {
 func TestRunCommandReportsUnknownRef(t *testing.T) {
 	remote := initializeTargetRepo(t, t.TempDir())
 	err := Run([]string{"run", remote, "no-such-branch"}, strings.NewReader(""), &bytes.Buffer{},
-		testEnv(map[string]string{"CICD_WORKSPACE": t.TempDir(), "CICD_CONTROL_REPO": emptyControlRepo(t)}))
+		testEnv(map[string]string{product.EnvWorkspace: t.TempDir(), product.EnvControlRepo: emptyControlRepo(t)}))
 	if err == nil || !strings.Contains(err.Error(), "no-such-branch") {
 		t.Fatalf("Run error = %v, want an unknown-ref error", err)
 	}

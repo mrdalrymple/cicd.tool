@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"cicd/internal/product"
 )
 
 func TestLoadPipelineRejectsMissingOrInvalidDefinitionsAndReferences(t *testing.T) {
@@ -17,12 +19,12 @@ func TestLoadPipelineRejectsMissingOrInvalidDefinitionsAndReferences(t *testing.
 	}{
 		{
 			name:        "missing definition",
-			wantMessage: "required file .cicd/pipeline.yaml is missing",
+			wantMessage: "required file " + product.PipelineFile + " is missing",
 		},
 		{
 			name:        "invalid yaml",
 			pipeline:    "stages: [",
-			wantMessage: ".cicd/pipeline.yaml",
+			wantMessage: product.PipelineFile,
 		},
 		{
 			name: "missing dockerfile",
@@ -100,7 +102,7 @@ func TestLoadPipelineAcceptsDefinitionWithExistingDockerInputs(t *testing.T) {
 
 func writeTestPipeline(t *testing.T, checkout, content string) {
 	t.Helper()
-	directory := filepath.Join(checkout, ".cicd")
+	directory := filepath.Join(checkout, product.RepoDir)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}

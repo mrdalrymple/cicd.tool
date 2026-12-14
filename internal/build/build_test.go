@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"cicd/internal/artifact"
+	"cicd/internal/product"
 )
 
 func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) {
@@ -232,7 +233,7 @@ func TestTriggerRejectsNonImmutableCommitReference(t *testing.T) {
 type fakeImages struct{}
 
 func (fakeImages) ImageLocation(context.Context, string) (imagename.Location, error) {
-	return imagename.Location{Prefix: "cicd", Layout: imagename.Nested, RepositoryPath: "acme/tool"}, nil
+	return imagename.Location{Prefix: "images", Layout: imagename.Nested, RepositoryPath: "acme/tool"}, nil
 }
 
 func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
@@ -262,7 +263,7 @@ func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
 	}
 
 	docker := &fakeDocker{}
-	want := "cicd/acme/tool/linux:linux-amd64-" + hash[:12]
+	want := "images/acme/tool/linux:linux-amd64-" + hash[:12]
 	if image := ensure(docker, commit, stage); image != want || docker.image != want || docker.builds != 1 {
 		t.Fatalf("image = %q, looked up %q, builds %d; want %q", image, docker.image, docker.builds, want)
 	}
@@ -272,7 +273,7 @@ func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
 	if docker.labels[ImageHashLabel] != hash || docker.labels[imageRevisionLabel] != commit {
 		t.Fatalf("labels = %v", docker.labels)
 	}
-	if len(docker.tags) != 1 || docker.tags[0] != "cicd/acme/tool/linux:latest-linux-amd64" {
+	if len(docker.tags) != 1 || docker.tags[0] != "images/acme/tool/linux:latest-linux-amd64" {
 		t.Fatalf("tags = %v", docker.tags)
 	}
 
@@ -285,7 +286,7 @@ func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
 	older := &fakeDocker{existingImage: true}
 	stage.Name = "toolchain"
 	image := ensure(older, strings.Repeat("b", 40), stage)
-	if !strings.HasPrefix(image, "cicd/acme/tool/toolchain:") || len(older.tags) != 0 {
+	if !strings.HasPrefix(image, "images/acme/tool/toolchain:") || len(older.tags) != 0 {
 		t.Fatalf("image = %q, tags = %v", image, older.tags)
 	}
 }
@@ -345,7 +346,7 @@ func (g *fakeGit) EnsureCommit(_ context.Context, _, _ string) error {
 
 func (g *fakeGit) Checkout(_ context.Context, _, _, destination string) error {
 	g.operations = append(g.operations, "checkout")
-	for _, directory := range []string{".cicd", ".git", "build"} {
+	for _, directory := range []string{product.RepoDir, ".git", "build"} {
 		if err := os.MkdirAll(filepath.Join(destination, directory), 0o700); err != nil {
 			return err
 		}
@@ -385,7 +386,7 @@ artifacts:
       - from: installer/installer.bin
         to: /
 `
-	return os.WriteFile(filepath.Join(destination, ".cicd", "pipeline.yaml"), []byte(spec), 0o600)
+	return os.WriteFile(filepath.Join(destination, product.RepoDir, "pipeline.yaml"), []byte(spec), 0o600)
 }
 
 type fakeDocker struct {

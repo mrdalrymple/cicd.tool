@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"cicd/internal/product"
 )
 
 type Config struct {
@@ -43,34 +45,34 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	cfg.Workspace = workspace
 	controlRepo := controlRepoOverride
 	if controlRepo == "" {
-		controlRepo = environment(lookup, "CICD_CONTROL_REPO")
+		controlRepo = environment(lookup, product.EnvControlRepo)
 	}
 	if controlRepo == "" {
 		controlRepo = cfg.ControlRepo
 	}
 	cfg.ControlRepo = controlRepo
-	if value := environment(lookup, "CICD_BASE_URL"); value != "" {
+	if value := environment(lookup, product.EnvBaseURL); value != "" {
 		cfg.BaseURL = value
 	}
-	if value := environment(lookup, "CICD_AUTH_TOKEN"); value != "" {
-		cfg.AuthTokenRef = "env:CICD_AUTH_TOKEN"
+	if value := environment(lookup, product.EnvAuthToken); value != "" {
+		cfg.AuthTokenRef = "env:" + product.EnvAuthToken
 	}
-	if value := environment(lookup, "CICD_WEBHOOK_SECRET"); value != "" {
-		cfg.WebhookSecretRef = "env:CICD_WEBHOOK_SECRET"
+	if value := environment(lookup, product.EnvWebhookSecret); value != "" {
+		cfg.WebhookSecretRef = "env:" + product.EnvWebhookSecret
 	}
-	if value := environment(lookup, "CICD_DATABASE_URL"); value != "" {
+	if value := environment(lookup, product.EnvDatabaseURL); value != "" {
 		cfg.DatabaseURL = value
 	}
-	if value := environment(lookup, "CICD_ARTIFACT_BACKEND"); value != "" {
+	if value := environment(lookup, product.EnvArtifactBackend); value != "" {
 		cfg.ArtifactBackend = value
 	}
-	if value := environment(lookup, "CICD_DOCKER_LINUX_CONTEXT"); value != "" {
+	if value := environment(lookup, product.EnvDockerLinuxContext); value != "" {
 		if cfg.Docker.Contexts == nil {
 			cfg.Docker.Contexts = make(map[string]string)
 		}
 		cfg.Docker.Contexts["linux"] = value
 	}
-	if value := environment(lookup, "CICD_DOCKER_WINDOWS_CONTEXT"); value != "" {
+	if value := environment(lookup, product.EnvDockerWindowsContext); value != "" {
 		if cfg.Docker.Contexts == nil {
 			cfg.Docker.Contexts = make(map[string]string)
 		}

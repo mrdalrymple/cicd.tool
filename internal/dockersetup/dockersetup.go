@@ -21,10 +21,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"cicd/internal/product"
 )
 
 const (
-	DefaultContextName    = "cicd-linux"
+	DefaultContextName    = product.DockerContext
 	DefaultPort           = 2375
 	WindowsContextName    = "desktop-windows"
 	pollInterval          = 2 * time.Second
@@ -230,7 +232,7 @@ set -eu
 dropin=/etc/systemd/system/docker.service.d/cicd-tcp.conf
 mkdir -p "$(dirname "$dropin")"
 cat > "$dropin.new" <<EOF
-# Managed by cicd setup docker.
+# Managed by ` + product.Name + ` setup docker.
 [Service]
 ExecStart=
 ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:$1 --containerd=/run/containerd/containerd.sock

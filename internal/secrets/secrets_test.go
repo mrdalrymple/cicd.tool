@@ -7,7 +7,7 @@ import (
 )
 
 func TestEnvironmentResolverUsesReferencesWithoutPersistingValues(t *testing.T) {
-	const name = "CICD_PHASE4_TEST_SECRET"
+	const name = "PHASE4_TEST_SECRET"
 	t.Setenv(name, "resolved-value")
 
 	value, err := (Environment{}).Resolve("env://" + name)

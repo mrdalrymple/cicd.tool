@@ -8,6 +8,7 @@ import (
 
 	"cicd/internal/build"
 	"cicd/internal/localdata"
+	"cicd/internal/product"
 )
 
 type testPipelineValidator struct {
@@ -20,13 +21,13 @@ func (v testPipelineValidator) ValidatePipeline(context.Context, string, string)
 
 func TestPipelineValidatingQueueRejectsInvalidPipelineBeforeEnqueue(t *testing.T) {
 	ctx := context.Background()
-	store, err := localdata.OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := localdata.OpenStore(ctx, filepath.Join(t.TempDir(), localdata.DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
 
-	validationFailure := &build.PipelineValidationError{Err: errors.New("required file .cicd/pipeline.yaml is missing")}
+	validationFailure := &build.PipelineValidationError{Err: errors.New("required file " + product.PipelineFile + " is missing")}
 	queue := pipelineValidatingQueue{Store: store, validator: testPipelineValidator{err: validationFailure}}
 	added, err := queue.EnqueueBuild(ctx, build.TriggerRequest{
 		RepositoryURL: "https://example.com/acme/app.git",

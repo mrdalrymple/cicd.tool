@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"cicd/internal/imagename"
+	"cicd/internal/product"
 )
 
 func imageRepository(t *testing.T, registry string) *Repository {
@@ -49,7 +50,7 @@ func TestImageLocationDefaultsAndRejectsSharedNames(t *testing.T) {
   - url: https://github.com/acme/other
 `)
 	got, err := repo.ImageLocation(context.Background(), "https://github.com/acme/other")
-	if err != nil || got != (imagename.Location{Prefix: "cicd", Layout: imagename.Nested, RepositoryPath: "acme/other"}) {
+	if err != nil || got != (imagename.Location{Prefix: product.ImagePrefix, Layout: imagename.Nested, RepositoryPath: "acme/other"}) {
 		t.Fatalf("ImageLocation = %+v, %v", got, err)
 	}
 	_, err = repo.ImageLocation(context.Background(), "https://github.com/acme/app")

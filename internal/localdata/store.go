@@ -11,11 +11,15 @@ import (
 	"time"
 
 	"cicd/internal/build"
+	"cicd/internal/product"
 )
 
 type Store struct {
 	db *sql.DB
 }
+
+// DatabaseFile is the database's file name inside a workspace.
+const DatabaseFile = product.Name + ".db"
 
 func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 	db, err := sql.Open("sqlite", databasePath)

@@ -12,7 +12,7 @@ import (
 
 func TestBuildQueuePersistsDeduplicatesAndEnforcesPendingLimit(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestBuildQueuePersistsDeduplicatesAndEnforcesPendingLimit(t *testing.T) {
 
 func TestBuildOperationalStatsReportQueueAndStartTrends(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestBuildOperationalStatsReportQueueAndStartTrends(t *testing.T) {
 
 func TestWorkerHealthReportsAvailabilityAndStaleHeartbeats(t *testing.T) {
 	ctx := context.Background()
-	databasePath := filepath.Join(t.TempDir(), "cicd.db")
+	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
 	store, err := OpenStore(ctx, databasePath)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +164,7 @@ func TestWorkerHealthReportsAvailabilityAndStaleHeartbeats(t *testing.T) {
 
 func TestBuildQueueReclaimsExpiredLeaseAndTracksCancellation(t *testing.T) {
 	ctx := context.Background()
-	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), "cicd.db"))
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestBuildQueueReclaimsExpiredLeaseAndTracksCancellation(t *testing.T) {
 
 func TestBuildQueueConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 	ctx := context.Background()
-	databasePath := filepath.Join(t.TempDir(), "cicd.db")
+	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
 	store, err := OpenStore(ctx, databasePath)
 	if err != nil {
 		t.Fatal(err)

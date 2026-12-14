@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"cicd/internal/build"
+	"cicd/internal/product"
 )
 
 const (
@@ -399,7 +400,7 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 				return d.cacheResolvedContext(targetOS, match), nil
 			}
 		}
-		return dockerEngineContext{}, fmt.Errorf("multiple Docker contexts serve %s containers; set docker.contexts.%s to the context name or use CICD_DOCKER_%s_CONTEXT",
+		return dockerEngineContext{}, fmt.Errorf("multiple Docker contexts serve %s containers; set docker.contexts.%s to the context name or use "+product.EnvPrefix+"DOCKER_%s_CONTEXT",
 			targetOS, targetOS, strings.ToUpper(targetOS))
 	}
 	if len(matches) == 1 {
@@ -726,10 +727,10 @@ func isLocalDockerEndpoint(host string) bool {
 }
 
 func dockerPlatformInstructions(targetOS, contextName string) string {
-	contextSetting := fmt.Sprintf("Set `docker.contexts.%s: %s` in workspace config or `CICD_DOCKER_%s_CONTEXT` to a named Docker context.",
+	contextSetting := fmt.Sprintf("Set `docker.contexts.%s: %s` in workspace config or `"+product.EnvPrefix+"DOCKER_%s_CONTEXT` to a named Docker context.",
 		targetOS, contextName, strings.ToUpper(targetOS))
 	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("Run `cicd setup docker` to run Linux (WSL) and Windows (Docker Desktop) engines side by side, or start Docker Desktop with its %s engine, or use an independently running Docker context. Docker Desktop exposes only one engine mode at a time. %s",
+		return fmt.Sprintf("Run `"+product.Name+" setup docker` to run Linux (WSL) and Windows (Docker Desktop) engines side by side, or start Docker Desktop with its %s engine, or use an independently running Docker context. Docker Desktop exposes only one engine mode at a time. %s",
 			targetOS, contextSetting)
 	}
 	return fmt.Sprintf("Start the local %s Docker daemon or make its configured context reachable. %s", targetOS, contextSetting)
