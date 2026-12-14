@@ -156,6 +156,7 @@ Treat this as a proposal to validate during implementation, not a settled extern
 
 ## Operational and quality requirements
 
+- **Scale:** The tool must be easy for one person to run and must also scale to enterprise use. Do not size designs by the current build frequency. Consider many concurrent builds and many users watching the same build, especially for live updates and log streaming.
 - Local and hosted operation should share the same core domain behavior and configuration model.
 - Configuration should be validated before it can schedule work; errors should identify the relevant file/field.
 - Webhook handling should authenticate and validate provider requests and deduplicate deliveries where the provider supplies an event identifier.
