@@ -6,6 +6,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 
 - [Develop locally on Windows](#develop-locally-on-windows)
 - [Control repo](#control-repo)
+- [Image names](#image-names)
 - [Run components](#run-components)
 - [Webhooks and polling](#webhooks-and-polling)
 - [Build queue and workers](#build-queue-and-workers)
@@ -42,35 +43,6 @@ repositories:
   - url: https://github.com/owner/repository
 ```
 
-### Image names
-
-Stage images are named so you can find them in `docker image ls` or a registry:
-
-```yaml
-images:
-  prefix: ghcr.io/acme/ci    # optional; defaults to "cicd"
-  layout: nested             # optional; nested, flat, or single
-repositories:
-  - url: https://github.com/owner/repository
-    image_path: tools/greet  # optional; replaces "owner/repository"
-```
-
-With these settings, `Dockerfile.linux` builds `ghcr.io/acme/ci/tools/greet/linux:linux-amd64-6f02c1e39a12`. Without them it is `cicd/owner/repository/linux:…`, and `docker image ls "cicd/*/*/*"` lists the images of `owner/repository`-style repositories. Builds of the default branch's current head also move `latest-linux-amd64` to their image.
-
-Choose `layout` by what your registry allows:
-
-| `layout` | `prefix` is | Image |
-| --- | --- | --- |
-| `nested` | the start of the path | `<prefix>/owner/repository/linux:linux-amd64-<hash>` |
-| `flat` | the start of the path | `<prefix>/owner_repository_linux:linux-amd64-<hash>` |
-| `single` | the one repository for all images | `<prefix>:owner_repository_linux-linux-amd64-<hash>` |
-
-In `flat` and `single`, `_` separates the parts, so a `_` inside a repository or Dockerfile name is written `-`, and `container.name` and `image_path` must not contain `_` or `--`.
-
-Without `layout`, a `docker.io` prefix is `flat` and anything else `nested`. For Docker Hub use `prefix: docker.io/<namespace>`, or, to keep everything in one repository (for example your only private one), `prefix: docker.io/<namespace>/<repository>` with `layout: single`. Docker lists these without `docker.io/`. Changing the layout renames images, so each is built once more. Check your Hub account's default repository privacy before pushing images there.
-
-A registry host in `prefix` only affects the name for now: images are not pushed or pulled, and stay in the local engine. Both `cicd run` and the build worker need the control repo configured to name images.
-
 - **Sync:** external changes are fast-forwarded into the local checkout at startup and when its GitHub push webhook arrives. Configured target repositories are then refreshed into the local cache.
 - **Duplicates:** entries that resolve to the same remote (for example, with and without a trailing `.git`) produce a warning and are refreshed once.
 - **Removal:** repositories removed from `repositories.yaml` leave the local repository list and polling snapshots on the next sync. Build history is retained. A future cleanup could add a grace period, an archive state, and a UI for reviewing and deleting archived repositories.
@@ -78,6 +50,67 @@ A registry host in `prefix` only affects the name for now: images are not pushed
 - **First startup:** choose a local control-repo location. If it is not a Git checkout, the CLI asks for its remote URL and clones it there. Setting `CICD_CONTROL_REPO` chooses the location non-interactively; a remote is still required when the location is not a checkout.
 
 A target repository defines its build in `.cicd/pipeline.yaml` (see the [pipeline example](../examples.md); the format is still provisional). Before a build is queued, the app checks that the requested commit contains valid pipeline YAML and that its Dockerfile and build-context paths exist, and reports the missing file or syntax problem. Branches and commits are read through Git and cached as mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private ones, configure Git's credential helper or another supported Git credential mechanism.
+
+## Image names
+
+Each stage's image is named after its repository and Dockerfile, so you can find it in `docker image ls`. With no configuration, `Dockerfile.linux` in `github.com/owner/repo` for `linux/amd64` becomes:
+
+```text
+cicd/owner/repo/linux:linux-amd64-6f02c1e39a12    the image a build reuses
+cicd/owner/repo/linux:latest-linux-amd64          what the default branch uses now
+```
+
+The last part of the path is the Dockerfile's path without the word "Dockerfile" (`docker/gcc/Dockerfile` is `docker-gcc`; a plain `Dockerfile` is `dockerfile`). Without a `platform`, the tags are the hash alone and `latest`.
+
+**When an image is rebuilt:** only when the Dockerfile's contents or the platform change. Changing a file the Dockerfile copies in does not rebuild it, so change the Dockerfile too. Repositories never share images.
+
+### Settings
+
+All are optional.
+
+| To | Set | Where |
+| --- | --- | --- |
+| Put images under your registry or team path | `images.prefix` | `repositories.yaml` |
+| Fit a registry that limits path depth or repository count | `images.layout` | `repositories.yaml` |
+| Rename one repository's part, for a clearer name or to separate two with the same `owner/repo` | `image_path` | its entry in `repositories.yaml` |
+| Name an image for its purpose, such as `toolchain` | `container.name` | a stage in `.cicd/pipeline.yaml` |
+
+```yaml
+# repositories.yaml in the control repo
+images:
+  prefix: ghcr.io/acme/ci
+repositories:
+  - url: https://github.com/owner/repo
+    image_path: tools/greet
+```
+
+```yaml
+# .cicd/pipeline.yaml in the target repo
+stages:
+  build:
+    container:
+      dockerfile: Dockerfile.linux
+      platform: linux/amd64
+      name: toolchain
+```
+
+Together these give `ghcr.io/acme/ci/tools/greet/toolchain:linux-amd64-6f02c1e39a12`. Stages with different Dockerfiles on one platform must have different names.
+
+### Layouts
+
+| `layout` | Use it when | `prefix` is | Image |
+| --- | --- | --- | --- |
+| `nested` | the registry allows nested paths (the default, except for Docker Hub) | the start of the path | `<prefix>/owner/repo/linux:linux-amd64-<hash>` |
+| `flat` | it allows one level under your namespace (the default for Docker Hub) | the start of the path | `<prefix>/owner_repo_linux:linux-amd64-<hash>` |
+| `single` | you want every image in one repository, such as your only private one on Docker Hub | that repository | `<prefix>:owner_repo_linux-linux-amd64-<hash>` |
+
+- **Docker Hub:** use `prefix: docker.io/<namespace>`, or `prefix: docker.io/<namespace>/<repository>` with `layout: single`. Always write `docker.io/`; without it the layout defaults to `nested`, which Hub does not accept. Local listings omit it.
+- **Separators:** `flat` and `single` use `_` between parts. A `_` in a repository or Dockerfile name is written `-`, and `image_path` and `container.name` must not contain `_` or `--`.
+- **Changing** `prefix`, `layout`, or a name renames images, so each is built once more.
+
+Images are not yet pushed to or pulled from a registry: a host in `prefix` only affects the name, and images stay in the local Docker engine. Before pushing any to Docker Hub yourself, check your account's default repository privacy.
+
+`cicd run` and the build worker need the control repo configured in order to name images.
 
 ## Run components
 

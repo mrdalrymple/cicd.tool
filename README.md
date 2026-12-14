@@ -34,6 +34,8 @@ Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the 
 
 A target repository defines its build in `.cicd/pipeline.yaml`. The format is still provisional; see the [pipeline example](examples.md). Before a build is queued, the tool checks that the commit has a valid pipeline and that the referenced Dockerfiles and contexts exist.
 
+Stage images are built once, reused until the Dockerfile changes, and named so you can find them in `docker image ls`, for example `cicd/owner/repository/linux:latest-linux-amd64`. To use your own registry path or Docker Hub, or to rename an image, see [Image names](docs/operations.md#image-names).
+
 ## More detail
 
 - [Operations guide](docs/operations.md): `serve` components, webhooks and polling, the build queue, Docker contexts, history cleanup, and the Info dashboard
