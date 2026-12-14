@@ -228,12 +228,8 @@ func (h Handler) commitBuilds(ctx context.Context, repositoryID, commit string) 
 		details = append(details, detail)
 	}
 	// Offered even without builds, for the commit about to be built.
-	commitURL, err := h.commitURL(repository.URL, commit)
-	if err != nil {
-		return nil, err
-	}
 	return map[string]any{"builds": details, "active": state != "", "state": state,
-		"blocked": blocked, "commit_url": commitURL}, nil
+		"blocked": blocked, "commit_url": h.commitURL(repository.URL, commit)}, nil
 }
 
 func validCommitSHA(value string) bool {

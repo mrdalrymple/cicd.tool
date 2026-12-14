@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
@@ -24,8 +25,11 @@ type Repository struct {
 	path string
 	mu   sync.Mutex
 
-	// The patterns last read, and the registry file they came from.
+	// The patterns last read, and the registry file they came from. They have
+	// their own lock so that pages never wait for a fetch or push.
+	linksMu    sync.Mutex
 	links      []sourcelink.Pattern
+	linksErr   error
 	linksStamp fileStamp
 }
 
@@ -178,10 +182,11 @@ func (r *Repository) Repositories(context.Context) ([]Registration, error) {
 }
 
 // CommitURL returns the web page of a commit in a repository, or "" when its
-// host has none configured or built in.
+// host has none configured or built in. It fails while the registry cannot be
+// read.
 func (r *Repository) CommitURL(repositoryURL, sha string) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.linksMu.Lock()
+	defer r.linksMu.Unlock()
 
 	path := filepath.Join(r.path, RegistryPath)
 	var stamp fileStamp
@@ -195,10 +200,13 @@ func (r *Repository) CommitURL(repositoryURL, sha string) (string, error) {
 	// Pages ask often, so the file is read again only when it changes.
 	if stamp != r.linksStamp {
 		registry, err := readRegistry(path)
+		r.links, r.linksErr, r.linksStamp = registry.SourceLinks, err, stamp
 		if err != nil {
-			return "", err
+			log.Printf("[ui] commit links are unavailable: %v", err)
 		}
-		r.links, r.linksStamp = registry.SourceLinks, stamp
+	}
+	if r.linksErr != nil {
+		return "", r.linksErr
 	}
 	return sourcelink.CommitURL(r.links, repositoryURL, sha), nil
 }

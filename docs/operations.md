@@ -57,7 +57,7 @@ source_links:
     commit: "https://git.example.com/{path}/-/commit/{sha}"
 ```
 
-`{path}` is the repository's path on the host without `.git`, and `{sha}` is required. A host without a pattern gets no link.
+`{path}` is the repository's path on the host without `.git`, and `{sha}` is required. A host without a pattern gets no link. If `repositories.yaml` cannot be read, builds are still shown, without links and with the reason.
 
 A target repository defines its build in `.cicd/pipeline.yaml` (see the [pipeline example](../examples.md); the format is still provisional). Before a build is queued, the app checks that the requested commit contains valid pipeline YAML and that its Dockerfile and build-context paths exist, and reports the missing file or syntax problem. Branches and commits are read through Git and cached as mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private ones, configure Git's credential helper or another supported Git credential mechanism.
 

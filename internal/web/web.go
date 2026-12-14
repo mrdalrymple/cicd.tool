@@ -59,11 +59,28 @@ type Handler struct {
 	Packages Packages
 }
 
-func (h Handler) commitURL(repositoryURL, sha string) (string, error) {
+// commitURL returns "" when there is no link; linkError says if that is
+// because the configuration cannot be read.
+func (h Handler) commitURL(repositoryURL, sha string) string {
 	if h.Links == nil {
-		return sourcelink.CommitURL(nil, repositoryURL, sha), nil
+		return sourcelink.CommitURL(nil, repositoryURL, sha)
 	}
-	return h.Links.CommitURL(repositoryURL, sha)
+	link, err := h.Links.CommitURL(repositoryURL, sha)
+	if err != nil {
+		return ""
+	}
+	return link
+}
+
+// linkError is shown on the pages in place of the missing links.
+func (h Handler) linkError() string {
+	if h.Links == nil {
+		return ""
+	}
+	if _, err := h.Links.CommitURL("", ""); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {

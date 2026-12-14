@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -52,5 +53,22 @@ func TestRegistryRewriteKeepsSourceLinks(t *testing.T) {
 	again, err := readRegistry(path)
 	if err != nil || len(again.SourceLinks) != 1 || again.SourceLinks[0] != registry.SourceLinks[0] {
 		t.Fatalf("rewritten registry = %+v, %v", again.SourceLinks, err)
+	}
+}
+
+// Pages must not wait behind a fetch or push, which hold the checkout's lock.
+func TestCommitURLDoesNotWaitForGitOperations(t *testing.T) {
+	repo := &Repository{path: t.TempDir()}
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		repo.CommitURL("https://github.com/acme/tool", "abc")
+	}()
+	select {
+	case <-answered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CommitURL waited for the checkout's lock")
 	}
 }

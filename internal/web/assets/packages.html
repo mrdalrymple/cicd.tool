@@ -154,7 +154,7 @@ async function load() {
     const data = await getJSON(url);
     // A later search may have answered first.
     if (current !== request) return;
-    error.textContent = '';
+    error.textContent = data.link_error ? 'Commit links are unavailable: ' + data.link_error : '';
     (version ? showVersion : name ? showPackage : showPackages)(data);
   } catch (cause) {
     if (current !== request) return;

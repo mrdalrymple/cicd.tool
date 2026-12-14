@@ -82,6 +82,7 @@ type versionDetail struct {
 	Files     []packagestore.File     `json:"files"`
 	Consumers []build.PackageConsumer `json:"consumers"`
 	Page      pageInfo                `json:"consumer_page"`
+	LinkError string                  `json:"link_error,omitempty"`
 }
 
 // labelsOf returns the labels pointing at an entry, in order.
@@ -96,15 +97,12 @@ func labelsOf(labels map[string]string, entry string) []string {
 	return result
 }
 
-func (h Handler) packageVersion(entry packagestore.Entry, labels map[string]string) (packageVersion, error) {
-	commitURL, err := h.commitURL(entry.Repository, entry.Commit)
-	if err != nil {
-		return packageVersion{}, err
-	}
+func (h Handler) packageVersion(entry packagestore.Entry, labels map[string]string) packageVersion {
 	return packageVersion{
-		Version: entry.Name, Digest: entry.Digest, Commit: entry.Commit, CommitURL: commitURL,
+		Version: entry.Name, Digest: entry.Digest, Commit: entry.Commit,
+		CommitURL:   h.commitURL(entry.Repository, entry.Commit),
 		PublishedAt: entry.PublishedAt, Labels: labelsOf(labels, entry.Name),
-	}, nil
+	}
 }
 
 // packageAPI serves /api/packages and everything below it.
@@ -201,18 +199,15 @@ func (h Handler) packageDetail(ctx context.Context, name, search string, page in
 	shown, info := pageOf(entries, page)
 	versions := []packageVersion{}
 	for _, entry := range shown {
-		version, err := h.packageVersion(entry, pkg.Labels)
-		if err != nil {
-			return nil, err
-		}
-		versions = append(versions, version)
+		versions = append(versions, h.packageVersion(entry, pkg.Labels))
 	}
 	return struct {
 		Name     string           `json:"name"`
 		Owner    string           `json:"owner"`
 		Versions []packageVersion `json:"versions"`
 		pageInfo
-	}{pkg.Name, pkg.Owner, versions, info}, nil
+		LinkError string `json:"link_error,omitempty"`
+	}{pkg.Name, pkg.Owner, versions, info, h.linkError()}, nil
 }
 
 func (h Handler) versionDetail(ctx context.Context, name, entryName string, page int) (any, error) {
@@ -224,12 +219,8 @@ func (h Handler) versionDetail(ctx context.Context, name, entryName string, page
 	if err != nil {
 		return nil, notFound(err)
 	}
-	version, err := h.packageVersion(entry, summary.Labels)
-	if err != nil {
-		return nil, err
-	}
 	detail := versionDetail{
-		packageVersion: version, Name: name, Repository: entry.Repository, RunID: entry.RunID,
+		packageVersion: h.packageVersion(entry, summary.Labels), LinkError: h.linkError(), Name: name, Repository: entry.Repository, RunID: entry.RunID,
 		Files: entry.Files, Page: pageInfo{Page: page, PageSize: pageSize},
 	}
 	if entry.RunID != "" {

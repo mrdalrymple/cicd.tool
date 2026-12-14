@@ -12,6 +12,8 @@ type buildDetail struct {
 	Run       build.Run        `json:"run"`
 	Stages    []build.StageRun `json:"stages"`
 	CommitURL string           `json:"commit_url"`
+	// LinkError says why commit links are missing, if configuration is why.
+	LinkError string `json:"link_error,omitempty"`
 	// Inbox is what the build consumed and Outbox what it published.
 	Inbox  []packageUse `json:"inbox"`
 	Outbox []packageUse `json:"outbox"`
@@ -42,10 +44,9 @@ func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL s
 	if len(stages) > 0 {
 		detail.Stages = stages
 	}
+	detail.LinkError = h.linkError()
 	if repositoryURL != "" {
-		if detail.CommitURL, err = h.commitURL(repositoryURL, run.Commit); err != nil {
-			return buildDetail{}, err
-		}
+		detail.CommitURL = h.commitURL(repositoryURL, run.Commit)
 	}
 	records, err := h.Store.RunPackages(ctx, run.ID)
 	if err != nil {
@@ -57,9 +58,7 @@ func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL s
 			Version: packagestore.EntryName(record.Commit, record.Digest),
 			Commit:  record.Commit, ProducerRunID: record.ProducerRunID,
 		}
-		if use.CommitURL, err = h.commitURL(record.Repository, record.Commit); err != nil {
-			return buildDetail{}, err
-		}
+		use.CommitURL = h.commitURL(record.Repository, record.Commit)
 		// An empty ID would list every run.
 		if record.ProducerRunID != "" {
 			producer, err := h.Store.Runs(ctx, record.ProducerRunID)
