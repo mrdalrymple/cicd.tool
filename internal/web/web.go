@@ -56,7 +56,7 @@ type Handler struct {
 	Links SourceLinks
 	// Cache is optional; without it every request reads the store.
 	Cache *ResponseCache
-	// Packages is optional; without it the package pages report that.
+	// Packages is optional; without it the package pages are not found here.
 	Packages Packages
 	// Policies is optional; without it downloads send what is stored.
 	Policies PackagePolicies
@@ -118,6 +118,10 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		h.serveRun(writer, request)
 	case (request.URL.Path == "/packages" || strings.HasPrefix(request.URL.Path, "/packages/")) &&
 		request.Method == http.MethodGet:
+		if h.Packages == nil {
+			packagesElsewhere(writer)
+			return
+		}
 		h.servePage(writer, packagesPage, "packages")
 	case (request.URL.Path == "/api/packages" || strings.HasPrefix(request.URL.Path, "/api/packages/")) &&
 		request.Method == http.MethodGet:

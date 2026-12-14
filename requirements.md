@@ -106,6 +106,7 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Package archiving:** The control repo sets how package files are stored and downloaded, so that maintainers can trade compute against storage: `package_storage` in `repositories.yaml`, a `default` plus `overrides` matched on package name. `method` is `none` (loose files, the default), `zip`, or `tar.zst`, with an optional `level`; it applies when a version is published, is recorded in that version's manifest, and never changes its digest. Existing versions are not rewritten and stay readable.
 - **Package downloads:** A version page offers all files at once as well as single files. `download` in the same settings applies when a download happens: `raw` (default) sends the stored archive, zipping versions stored loose on the fly; `zip` always sends a zip and keeps nothing; `zip-cached` converts on the first download and keeps the zip beside the stored version, where it may be deleted and rebuilt.
 - **Conversion limit:** Converting downloads must not starve the website or other work on the server. `package_storage.max_conversions` in the control repo limits how many one server compresses at once, by default a quarter of its cores; further downloads wait their turn, and a slow client must not block others.
+- **Package component:** The package pages, API, and downloads are a `serve` component of their own, `packages`, started like any other: part of everything by default, and able to run as a separate process or pod.
 - **Package CLI:** `package list` shows the store, `package label <name>@<selector> <label>` adds or moves a label, and `package transfer <name> <repository-url>` changes the owner.
 
 ### UI and operations
@@ -122,6 +123,7 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Packages tab (read-only):** All packages, then one package (owner, labels, versions newest first), then one version (digest, labels, publish time, producing build and commit, files, consuming builds, and file downloads). Lists are searchable and paged. Labelling and ownership transfer stay in the CLI.
 - **Build cleanup and permissions:** Keep destructive build-history cleanup in the administrator CLI, not the UI; the current bearer-token model does not distinguish user roles. Provide individual completed-run deletion and confirmed bulk cleanup of completed runs, including their stage records and stored stage outputs, but not published packages. Never delete active runs through cleanup.
 
+- **Separate-machine deployment (later goal):** Components such as `packages` should be able to run on machines of their own. This needs a server database, because SQLite cannot be shared over a network; a package store every machine can reach; and control-repo checkouts that stay current on each, where today only startup and the webhook component sync them.
 - **Deferred UI and debugging features (wanted, not yet planned):** Live streaming of build logs while steps run; live status updates come first. A debugging aid that collects each stage's artifacts.
 
 ## Pipeline model requirements

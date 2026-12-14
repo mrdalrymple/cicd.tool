@@ -115,10 +115,16 @@ func (h Handler) packageVersion(entry packagestore.Entry, labels map[string]stri
 	}
 }
 
+// packagesElsewhere answers for a server not running the packages component.
+func packagesElsewhere(writer http.ResponseWriter) {
+	http.Error(writer, "package pages are served by the packages component, which this server does not run",
+		http.StatusNotFound)
+}
+
 // packageAPI serves /api/packages and everything below it.
 func (h Handler) packageAPI(writer http.ResponseWriter, request *http.Request) {
 	if h.Packages == nil {
-		http.Error(writer, "the package store is not configured", http.StatusNotImplemented)
+		packagesElsewhere(writer)
 		return
 	}
 	rest := strings.TrimPrefix(strings.TrimPrefix(request.URL.Path, "/api/packages"), "/")

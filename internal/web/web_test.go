@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"app/internal/build"
+	"app/internal/packagestore"
 	"app/internal/product"
 )
 
@@ -574,7 +575,8 @@ func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 	}
 	for _, path := range []string{"/", "/api/docs", "/runs/run-1", "/packages"} {
 		response := httptest.NewRecorder()
-		Handler{Store: testStore{}}.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		Handler{Store: testStore{}, Packages: packagestore.Local{Root: t.TempDir()}}.ServeHTTP(response,
+			httptest.NewRequest(http.MethodGet, path, nil))
 		if !strings.Contains(response.Body.String(), "body{max-width:1250px") {
 			t.Errorf("%s does not include the shared layout", path)
 		}

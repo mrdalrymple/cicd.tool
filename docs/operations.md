@@ -129,6 +129,7 @@ Images are not yet pushed to or pulled from a registry: a host in `prefix` only 
 | Component | Purpose |
 | --- | --- |
 | `ui` | The Builds web UI and its API. |
+| `packages` | The Packages pages, their API, and downloads. |
 | `info` | The administrator Info dashboard and diagnostics API. |
 | `webhook` | GitHub push webhook listener. |
 | `poll` | Polls registered branch heads. |
@@ -136,7 +137,9 @@ Images are not yet pushed to or pulled from a registry: a host in `prefix` only 
 
 With no component names, `serve` starts everything available. Naming one or more starts exactly those, for example `.\dev.ps1 serve ui info`. Run `cicd serve --help` for every option.
 
-- **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, Info at `/info/` (diagnostics at `/info/api/diagnostics`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
+- **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, packages at `/packages` and `/api/packages`, Info at `/info/` (diagnostics at `/info/api/diagnostics`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
+- **Packages on its own:** the other components' pages link to `/packages`, so name `packages` along with `ui` (`serve ui packages`) unless a proxy sends `/packages` and `/api/packages` to another process. `ui` alone answers 404 there.
+- **A separate packages pod:** run `serve packages --addr 0.0.0.0:8080`, with `CICD_CONTROL_REPO` and the same workspace as the other processes, and probe `/healthz`. It currently has to be on the same machine or node, sharing the workspace volume: the database is SQLite, which must not be shared over a network. It reads the control repo when it starts, so restart it after changing `package_storage` unless it shares the checkout. Set `max_conversions` for a pod with its own CPU limit if a quarter of it is too few.
 - **Info variants:** Info serves its dashboard and diagnostics API by default. `--component api` exposes only the API. `--component ui --api-url https://host/api/diagnostics` serves only the dashboard and proxies API requests.
 - **Protected upstream:** give `--api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token. The upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy.
 - **Webhook secret:** set `CICD_WEBHOOK_SECRET` to enable webhooks in the default mode. Without it the default mode warns and skips the webhook while everything else continues. Naming `webhook` explicitly without a secret is an error.

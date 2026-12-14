@@ -75,7 +75,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		product.Name + " serve [ui] [info] [webhook] [poll] [worker] [flags]",
+		product.Name + " serve [ui] [packages] [info] [webhook] [poll] [worker] [flags]",
 		"With no components, all available components are started",
 		"skipped with a warning when " + product.EnvWebhookSecret + " is unset",
 		"All HTTP components share --addr",
@@ -108,8 +108,8 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all.components) != 5 {
-		t.Fatalf("default components = %v, want all five components", all.components)
+	if len(all.components) != 6 || !all.components["packages"] {
+		t.Fatalf("default components = %v, want all six components", all.components)
 	}
 	if !all.allComponents {
 		t.Fatal("no component selection should use default-all behavior")
@@ -162,7 +162,7 @@ func TestServeMuxMountsInfoAndWebhookAlongsideUI(t *testing.T) {
 	webhook := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, _ = writer.Write([]byte("webhook"))
 	})
-	handler := composeServeMux(options, ui, info, webhook)
+	handler := composeServeMux(options, ui, nil, info, webhook)
 
 	for path, expected := range map[string]string{
 		"/":                     "ui:/",
@@ -184,11 +184,50 @@ func TestServeMuxRedirectsInfoOnlyInstanceToDashboard(t *testing.T) {
 		components:    map[string]bool{"info": true},
 		infoComponent: web.InfoComponentBoth,
 	}
-	handler := composeServeMux(options, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil)
+	handler := composeServeMux(options, nil, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
 	if response.Code != http.StatusTemporaryRedirect || response.Header().Get("Location") != "/info/" {
 		t.Fatalf("root response = %d with location %q, want redirect to Info dashboard", response.Code, response.Header().Get("Location"))
+	}
+}
+
+func TestServeMuxRoutesPackagePaths(t *testing.T) {
+	named := func(name string) http.Handler {
+		return http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			_, _ = writer.Write([]byte(name))
+		})
+	}
+	options := &serveOptions{infoComponent: web.InfoComponentBoth}
+	together := composeServeMux(options, named("ui"), named("packages"), nil, nil)
+	alone := composeServeMux(options, nil, named("packages"), nil, nil)
+	for _, test := range []struct {
+		handler    http.Handler
+		path, want string
+	}{
+		{together, "/", "ui"}, {together, "/assets/app.js", "ui"}, {together, "/healthz", "ui"},
+		{together, "/packages", "packages"}, {together, "/packages/acme/lib", "packages"},
+		{together, "/api/packages", "packages"}, {together, "/api/packages/acme/lib", "packages"},
+		{alone, "/packages", "packages"}, {alone, "/assets/app.js", "packages"}, {alone, "/healthz", "packages"},
+	} {
+		response := httptest.NewRecorder()
+		test.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, test.path, nil))
+		if response.Body.String() != test.want {
+			t.Errorf("%s = %d %q, want %q", test.path, response.Code, response.Body.String(), test.want)
+		}
+	}
+	response := httptest.NewRecorder()
+	alone.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Header().Get("Location") != "/packages" {
+		t.Errorf("packages-only root = %d %q", response.Code, response.Header().Get("Location"))
+	}
+}
+
+func TestPackagesCommandIsNotTheServeComponent(t *testing.T) {
+	var output bytes.Buffer
+	err := Run([]string{"package", "--help"}, strings.NewReader(""), &output, nil)
+	if err != nil && strings.Contains(err.Error(), "serve") {
+		t.Fatalf("package command redirected to serve: %v", err)
 	}
 }
 

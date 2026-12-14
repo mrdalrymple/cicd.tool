@@ -768,7 +768,7 @@ Examples:
 
 func printServeUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  `+product.Name+` serve [ui] [info] [webhook] [poll] [worker] [flags]
+  `+product.Name+` serve [ui] [packages] [info] [webhook] [poll] [worker] [flags]
 
 With no components, all available components are started. The webhook listener
 is skipped with a warning when `+product.EnvWebhookSecret+` is unset. When one or more
@@ -777,6 +777,7 @@ webhook requires `+product.EnvWebhookSecret+`. All HTTP components share --addr.
 
 Components:
   ui       Main web UI at /, with its API under /api
+  packages Package pages at /packages, with their API and downloads
   info     Operational dashboard at /info and API at /info/api/diagnostics
   webhook  Signed GitHub push events at /github/webhook
   poll     Poll registered repositories for updated branch heads

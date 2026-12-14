@@ -92,7 +92,8 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 	}
 
-	needsControlRepo := options.components["ui"] || options.components["webhook"] || options.components["poll"]
+	needsControlRepo := options.components["ui"] || options.components["packages"] ||
+		options.components["webhook"] || options.components["poll"]
 	var controlRepository *controlrepo.Repository
 	if needsControlRepo {
 		if cfg.ControlRepo == "" {
@@ -108,7 +109,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 
 	infoNeedsStore := options.components["info"] && options.infoComponent != web.InfoComponentUI
-	needsStore := options.components["ui"] || options.components["webhook"] ||
+	needsStore := options.components["ui"] || options.components["packages"] || options.components["webhook"] ||
 		options.components["poll"] || options.components["worker"] || infoNeedsStore
 	var store *localdata.Store
 	var workspace string
@@ -146,6 +147,9 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	if options.components["ui"] {
 		fmt.Fprintf(out, "[ui] "+product.DisplayName+" local web UI: http://%s/\n", options.addr)
 	}
+	if options.components["packages"] {
+		fmt.Fprintf(out, "[packages] "+product.DisplayName+" package pages: http://%s/packages\n", options.addr)
+	}
 	if options.components["info"] {
 		if options.infoComponent == web.InfoComponentAPI {
 			fmt.Fprintf(out, "[info-page] "+product.DisplayName+" diagnostics API: http://%s/info/api/diagnostics\n", options.addr)
@@ -158,7 +162,8 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 
 	var runners []func(context.Context) error
-	if options.components["ui"] || options.components["info"] || options.components["webhook"] {
+	if options.components["ui"] || options.components["packages"] || options.components["info"] ||
+		options.components["webhook"] {
 		fmt.Fprintln(out, "Press Ctrl+C to exit.")
 		runners = append(runners, func(ctx context.Context) error {
 			return runHTTPServer(ctx, options.addr, mux)
@@ -212,6 +217,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	}
 	componentNames := map[string]bool{
 		"ui": true, "info": true, "webhook": true, "poll": true, "worker": true,
+		"packages": true,
 	}
 	valueFlags := map[string]bool{
 		"addr": true, "poll-interval": true, "worker-concurrency": true,
@@ -321,23 +327,33 @@ func serveMux(
 	authToken string,
 	out io.Writer,
 ) http.Handler {
-	var uiHandler http.Handler
-	if options.components["ui"] {
-		ui := web.Handler{
+	// The build pages and the package pages are one kind of handler; only the
+	// latter reads the package store and converts downloads.
+	pages := func() web.Handler {
+		handler := web.Handler{
 			Store: store, Queue: queue, QueueLimit: queueLimit(cfg), AuthToken: authToken,
 			Git:      repositoryGit,
 			ShowInfo: options.components["info"] && options.infoComponent != web.InfoComponentAPI,
 			Cache:    web.NewResponseCache(time.Second),
-			Packages: packagestore.Local{Root: cfg.PackageStoreDir()},
-
-			Conversions: &packagestore.Limiter{},
 		}
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {
-			ui.Links = controlRepository
-			ui.Policies = controlRepository
+			handler.Links = controlRepository
 		}
-		uiHandler = ui
+		return handler
+	}
+	var uiHandler, packagesHandler http.Handler
+	if options.components["ui"] {
+		uiHandler = pages()
+	}
+	if options.components["packages"] {
+		handler := pages()
+		handler.Packages = packagestore.Local{Root: cfg.PackageStoreDir()}
+		handler.Conversions = &packagestore.Limiter{}
+		if controlRepository != nil {
+			handler.Policies = controlRepository
+		}
+		packagesHandler = handler
 	}
 	var infoHandler http.Handler
 	if options.components["info"] {
@@ -367,12 +383,13 @@ func serveMux(
 			},
 		}
 	}
-	return composeServeMux(options, uiHandler, infoHandler, webhookHandler)
+	return composeServeMux(options, uiHandler, packagesHandler, infoHandler, webhookHandler)
 }
 
 func composeServeMux(
 	options *serveOptions,
 	uiHandler http.Handler,
+	packagesHandler http.Handler,
 	infoHandler http.Handler,
 	webhookHandler http.Handler,
 ) http.Handler {
@@ -386,8 +403,20 @@ func composeServeMux(
 	if webhookHandler != nil {
 		mux.Handle("/github/webhook", webhookHandler)
 	}
+	if packagesHandler != nil {
+		paths := []string{"/packages", "/packages/", "/api/packages", "/api/packages/"}
+		// On its own, the pages also need their assets and a health check.
+		if uiHandler == nil {
+			paths = append(paths, "/assets/", "/healthz")
+		}
+		for _, path := range paths {
+			mux.Handle(path, packagesHandler)
+		}
+	}
 	if uiHandler != nil {
 		mux.Handle("/", uiHandler)
+	} else if packagesHandler != nil {
+		mux.Handle("/{$}", http.RedirectHandler("/packages", http.StatusTemporaryRedirect))
 	} else if infoHandler != nil && options.infoComponent != web.InfoComponentAPI {
 		mux.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
 			http.Redirect(writer, request, "/info/", http.StatusTemporaryRedirect)

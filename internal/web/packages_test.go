@@ -193,3 +193,13 @@ func TestDamagedFileDoesNotDownloadAsComplete(t *testing.T) {
 		}
 	}
 }
+
+func TestServerWithoutPackagesSaysWhereTheyAre(t *testing.T) {
+	for _, path := range []string{"/packages", "/api/packages"} {
+		response := httptest.NewRecorder()
+		Handler{Store: testStore{}}.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "packages component") {
+			t.Errorf("%s = %d %q", path, response.Code, response.Body.String())
+		}
+	}
+}
