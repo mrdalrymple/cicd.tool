@@ -58,6 +58,16 @@ func (h Handler) repositoryAPI(writer http.ResponseWriter, request *http.Request
 	}
 	// The polled routes find the repository inside the shared response.
 	switch {
+	case len(parts) == 2 && parts[1] == "commits":
+		branch := request.URL.Query().Get("branch")
+		if branch == "" {
+			http.Error(writer, "branch is required", http.StatusBadRequest)
+			return
+		}
+		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+			return h.repositoryCommits(ctx, parts[0], branch)
+		})
+		return
 	case len(parts) == 2 && parts[1] == "build-statuses":
 		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
 			return h.buildStatuses(ctx, parts[0])
@@ -86,18 +96,15 @@ func (h Handler) repositoryAPI(writer http.ResponseWriter, request *http.Request
 	switch {
 	case len(parts) == 1:
 		writeJSON(writer, http.StatusOK, repository)
-	case len(parts) == 2 && parts[1] == "commits":
-		h.repositoryCommits(writer, request, repository)
 	default:
 		http.NotFound(writer, request)
 	}
 }
 
-func (h Handler) repositoryCommits(writer http.ResponseWriter, request *http.Request, repository build.Repository) {
-	branchName := request.URL.Query().Get("branch")
-	if branchName == "" {
-		http.Error(writer, "branch is required", http.StatusBadRequest)
-		return
+func (h Handler) repositoryCommits(ctx context.Context, repositoryID, branchName string) (any, error) {
+	repository, err := h.repository(ctx, repositoryID)
+	if err != nil {
+		return nil, err
 	}
 	found := false
 	for _, branch := range repository.Branches {
@@ -107,33 +114,35 @@ func (h Handler) repositoryCommits(writer http.ResponseWriter, request *http.Req
 		}
 	}
 	if !found {
-		http.NotFound(writer, request)
-		return
+		return nil, httpError{http.StatusNotFound, "no such repository branch"}
 	}
 	if h.Git == nil {
-		http.Error(writer, "repository history is not configured", http.StatusNotImplemented)
-		return
+		return nil, httpError{http.StatusNotImplemented, "repository history is not configured"}
 	}
-	commits, err := h.Git.Commits(request.Context(), repository.URL, branchName)
+	commits, err := h.Git.Commits(ctx, repository.URL, branchName)
 	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 	if commits == nil {
 		commits = []build.Commit{}
 	}
-	statuses, err := h.Store.LatestRunStatuses(request.Context(), repository.ID)
+	statuses, err := h.Store.LatestRunStatuses(ctx, repository.ID)
 	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
+	}
+	states, err := h.jobStates(ctx, repository.URL)
+	if err != nil {
+		return nil, err
 	}
 	buildStatus := map[string]string{}
 	for _, commit := range commits {
-		if status, ok := statuses[commit.SHA]; ok {
+		if state := states[commit.SHA]; state == "queued" || state == "running" {
+			buildStatus[commit.SHA] = state
+		} else if status, ok := statuses[commit.SHA]; ok {
 			buildStatus[commit.SHA] = status
 		}
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"commits": commits, "build_status": buildStatus})
+	return map[string]any{"commits": commits, "build_status": buildStatus}, nil
 }
 
 // repository returns the registered repository with an ID, or a zero value.

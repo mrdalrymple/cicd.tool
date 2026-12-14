@@ -28,3 +28,7 @@ SQLite remains the local database; PostgreSQL and remote artifact/object stores 
 
 Hosted TLS, tenant policy, external database migrations, remote secret-store implementations, remote artifact backends, and provider adapters beyond GitHub remain integrations behind explicit configuration and interfaces.
 
+
+## Web UI: builds and packages
+
+Build pages at `/runs/{id}` and the commit view show each build's consumed and published packages and link commits to their hosting service (`source_links` configures other hosts). Pages update by polling shared, ETagged responses. A read-only Packages tab browses the package store and downloads files. Live log streaming and per-stage artifact collection are deferred. New branches appear only after a reload. Known scale limits: a package's page reads every version's manifest, consuming builds come only from this workspace's records, and the commit list reads the status of every run in the repository.

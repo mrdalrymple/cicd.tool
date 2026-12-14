@@ -662,3 +662,16 @@ func TestHandlerServesBuildPageAndSharedAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestPolledCommitListShowsQueuedBuilds(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	queue := &testQueue{requests: []build.TriggerRequest{
+		{RepositoryURL: "https://github.com/acme/tool.git", Commit: sha}}}
+	response := httptest.NewRecorder()
+	Handler{Store: testStore{}, Git: testRepositoryGit{}, Queue: queue}.ServeHTTP(response,
+		httptest.NewRequest(http.MethodGet, "/api/repositories/repo-1/commits?branch=main", nil))
+	if response.Code != http.StatusOK || response.Header().Get("ETag") == "" ||
+		!strings.Contains(response.Body.String(), `"`+sha+`":"queued"`) {
+		t.Fatalf("commits = %d %v %s", response.Code, response.Header(), response.Body.String())
+	}
+}

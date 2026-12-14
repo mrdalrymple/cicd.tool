@@ -85,6 +85,7 @@ let visibleCommitCount = commitsPerPage;
 let buildStatuses = {};
 // The pollers of the selected repository and commit.
 let statusWatch;
+let commitsWatch;
 let buildsWatch;
 function updateSelectionURL(repositoryID, branch, commit) {
   const url = new URL(location.href);
@@ -113,7 +114,24 @@ function clearBuilds() {
 }
 function stopStatusWatch() {
   if (statusWatch) statusWatch.stop();
-  statusWatch = undefined;
+  if (commitsWatch) commitsWatch.stop();
+  statusWatch = commitsWatch = undefined;
+}
+// Adds commits pushed since the list was drawn, which is where builds started
+// by polling or webhooks usually are.
+function watchCommits(repository, branch, shown) {
+  const shas = list => list.map(commit => commit.sha).join();
+  let drawn = shas(shown);
+  commitsWatch = watch('/api/repositories/' + encodeURIComponent(repository.ID) +
+    '/commits?branch=' + encodeURIComponent(branch),
+    () => idlePace,
+    data => {
+      if (shas(data.commits) === drawn) return;
+      drawn = shas(data.commits);
+      Object.assign(buildStatuses, data.build_status);
+      renderCommits(data.commits);
+    },
+    cause => { commitsStatus.textContent = 'Could not update commits: ' + cause.message; });
 }
 // Keeps the commit icons current while a repository's commits are listed.
 function watchStatuses(repository) {
@@ -240,14 +258,17 @@ async function loadBranch(branch, updateHistory = true) {
     const data = await getJSON('/api/repositories/' + encodeURIComponent(selectedRepository.ID) +
       '/commits?branch=' + encodeURIComponent(branch));
     if (request !== branchRequest) return null;
+    stopStatusWatch();
     if (!data.commits.length) {
       commitsStatus.textContent = 'No commits found on this branch.';
+      watchCommits(selectedRepository, branch, data.commits);
       return data.commits;
     }
     visibleCommitCount = commitsPerPage;
     buildStatuses = data.build_status;
     renderCommits(data.commits);
     watchStatuses(selectedRepository);
+    watchCommits(selectedRepository, branch, data.commits);
     return data.commits;
   } catch (cause) {
     if (request !== branchRequest) return null;
@@ -274,7 +295,7 @@ function renderCommits(commitList) {
     setBuildIcon(icon, buildStatuses[commit.sha]);
     button.append(icon, element('span', '', shortSHA(commit.sha) + ' - ' + commit.message));
     button.title = commit.message;
-    button.setAttribute('aria-pressed', 'false');
+    button.setAttribute('aria-pressed', String(commit.sha === selectedCommitSHA));
     button.addEventListener('click', () => loadBuilds(commit.sha));
     const detail = document.createElement('span');
     detail.className = 'metadata';

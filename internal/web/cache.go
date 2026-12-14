@@ -15,6 +15,10 @@ import (
 // request's cancellation may end.
 const produceTimeout = 30 * time.Second
 
+// maxEntries bounds the copies kept, since searches make addresses without
+// limit. Beyond it, further addresses are answered without sharing.
+const maxEntries = 10000
+
 // ResponseCache serves the responses pages poll. All requests for one address
 // share a copy for a short time, so the database is read no more often with
 // many watchers than with one, and an unchanged copy is not sent again.
@@ -67,7 +71,9 @@ func (c *ResponseCache) entry(key string) *cacheEntry {
 	entry := c.entries[key]
 	if entry == nil {
 		entry = &cacheEntry{}
-		c.entries[key] = entry
+		if len(c.entries) < maxEntries {
+			c.entries[key] = entry
+		}
 	}
 	entry.lastUsed = now
 	return entry
