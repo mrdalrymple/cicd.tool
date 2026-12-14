@@ -115,6 +115,8 @@ Build a simple, Git-focused CI/CD tool that builds target repositories from conc
 - **Build details view:** Each build shows its overall details across the full width. Below them, its stages are listed in execution order on the left, and selecting one shows its details to the right: the agent (container setup), inbox, core build-step logs, and outbox. Stage output is collected and stored with the build so it can be read there.
 - **Build cleanup and permissions:** Keep destructive build-history cleanup in the administrator CLI, not the UI; the current bearer-token model does not distinguish user roles. Provide individual completed-run deletion and confirmed bulk cleanup of completed runs, including their stage records and stored stage outputs, but not published packages. Never delete active runs through cleanup.
 
+- **Deferred UI and debugging features (wanted, not yet planned):** Live streaming of build logs while steps run; live status updates come first. A debugging aid that collects each stage's artifacts.
+
 ## Pipeline model requirements
 
 The pipeline schema version is optional. If omitted, it means version 1. Specify a version only when using a later breaking schema whose version cannot be determined automatically; avoid requiring a version field for ordinary pipelines.
