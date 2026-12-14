@@ -13,8 +13,9 @@ import (
 const streamChunk = 256 << 10
 
 // DefaultConversions is how many conversions run at once when the control repo
-// does not say: a quarter of the machine, to leave the rest for its other work.
-func DefaultConversions() int { return max(1, runtime.NumCPU()/4) }
+// does not say: a quarter of the processors, to leave the rest for other work.
+// GOMAXPROCS, unlike NumCPU, respects a container's CPU limit.
+func DefaultConversions() int { return max(1, runtime.GOMAXPROCS(0)/4) }
 
 // Limiter bounds how many conversions compress at the same time. Each uses
 // about one core. Those waiting take turns in the order they asked. The limit
