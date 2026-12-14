@@ -205,10 +205,22 @@
     "/api/packages/{namespace}/{name}/versions/{version}": {
       "get": {
         "tags": ["Packages"], "summary": "Get one version with its files and consuming builds", "operationId": "getPackageVersion", "x-used-by-ui": true,
-        "description": "Adds name, repository, run_id, run_exists, files (path, sha256, size), consumers, and consumer_page to the version. Page selects the page of consumers.",
+        "description": "Adds name, repository, run_id, storage, run_exists, files (path, sha256, size), consumers, and consumer_page to the version. Page selects the page of consumers.",
         "parameters": [{"$ref": "#/components/parameters/Namespace"}, {"$ref": "#/components/parameters/PackageName"}, {"$ref": "#/components/parameters/Version"}, {"$ref": "#/components/parameters/Page"}],
         "responses": {
           "200": {"description": "The version.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PackageVersion"}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/packages/{namespace}/{name}/versions/{version}/download": {
+      "get": {
+        "tags": ["Packages"], "summary": "Download all files of a version as one archive", "operationId": "downloadPackage", "x-used-by-ui": true,
+        "description": "The control repo's package_storage.download setting decides the form: raw sends the stored archive, or a zip of loose files; zip and zip-cached send a zip.",
+        "parameters": [{"$ref": "#/components/parameters/Namespace"}, {"$ref": "#/components/parameters/PackageName"}, {"$ref": "#/components/parameters/Version"}],
+        "responses": {
+          "200": {"description": "A zip or tar.zst attachment.", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}},
           "404": {"$ref": "#/components/responses/Error"},
           "500": {"$ref": "#/components/responses/Error"}
         }

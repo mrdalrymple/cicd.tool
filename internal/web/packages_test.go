@@ -1,6 +1,8 @@
 package web
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -118,6 +120,30 @@ func TestDownloadServesOnlyListedFiles(t *testing.T) {
 	for _, file := range []string{"../manifest.json", "linux/../../manifest.json", "missing", ""} {
 		if response := get(file); response.Code != http.StatusNotFound {
 			t.Errorf("file %q = %d, want not found", file, response.Code)
+		}
+	}
+}
+
+type fixedPolicy string
+
+func (p fixedPolicy) PackagePolicy(string) (packagestore.Policy, error) {
+	return packagestore.Policy{Download: string(p)}, nil
+}
+
+func TestDownloadAllSendsOneArchive(t *testing.T) {
+	store, entry := publishedStore(t)
+	for _, mode := range []string{"raw", "zip", "zip-cached"} {
+		response := httptest.NewRecorder()
+		Handler{Store: testStore{}, Packages: store, Policies: fixedPolicy(mode)}.ServeHTTP(response,
+			httptest.NewRequest(http.MethodGet, "/api/packages/acme/lib/versions/"+entry.Name+"/download", nil))
+		body := response.Body.Bytes()
+		archive, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+		if response.Code != http.StatusOK || err != nil || len(archive.File) != 1 || archive.File[0].Name != "linux/lib.a" {
+			t.Fatalf("%s download = %d, %v", mode, response.Code, err)
+		}
+		want := "attachment; filename=acme_lib_" + entry.Name + ".zip"
+		if got := response.Header().Get("Content-Disposition"); got != want {
+			t.Fatalf("%s disposition = %q", mode, got)
 		}
 	}
 }

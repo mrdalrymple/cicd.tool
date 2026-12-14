@@ -246,6 +246,11 @@ type ImageNamer interface {
 	ImageLocation(ctx context.Context, repositoryURL string) (imagename.Location, error)
 }
 
+// PackagePolicies says how a package is to be stored.
+type PackagePolicies interface {
+	PackagePolicy(name string) (packagestore.Policy, error)
+}
+
 type ArtifactStore interface {
 	Store(context.Context, string, string) (string, string, error)
 }
@@ -258,7 +263,9 @@ type Service struct {
 	Images    ImageNamer
 	Artifacts ArtifactStore
 	Packages  PackageStore
-	Now       func() time.Time
+	// Policies is optional; without it packages are stored as loose files.
+	Policies PackagePolicies
+	Now      func() time.Time
 }
 
 func (s *Service) CheckBuildReadiness(ctx context.Context) error {
@@ -564,6 +571,17 @@ func (s *Service) publishPackages(ctx context.Context, root string, repo Reposit
 		}
 		sources[name] = source
 	}
+	policies := make(map[string]packagestore.Policy, len(names))
+	for _, name := range names {
+		if s.Policies == nil {
+			break
+		}
+		policy, err := s.Policies.PackagePolicy(name)
+		if err != nil {
+			return fmt.Errorf("storage settings of package %q: %w", name, err)
+		}
+		policies[name] = policy
+	}
 	// Claim every name first, so a name owned elsewhere publishes nothing.
 	for _, name := range names {
 		if err := s.Packages.Claim(ctx, name, repo.URL); err != nil {
@@ -574,6 +592,7 @@ func (s *Service) publishPackages(ctx context.Context, root string, repo Reposit
 	for _, name := range names {
 		entry, err := s.Packages.Publish(ctx, packagestore.Publication{
 			Package: name, Repository: repo.URL, Commit: run.Commit, RunID: run.ID, Source: sources[name],
+			Storage: policies[name],
 		})
 		if err != nil {
 			return fmt.Errorf("publish package %q: %w", name, err)
@@ -748,7 +767,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		for _, alias := range aliases {
 			dependency := stage.Inbox[alias]
 			if name, isPackage := strings.CutPrefix(dependency, "dependency."); isPackage {
-				if err := transferPackage(prepared, name, alias, inbox, stageRun); err != nil {
+				if err := transferPackage(ctx, prepared, name, alias, inbox, stageRun); err != nil {
 					return "", err
 				}
 				continue
@@ -848,7 +867,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 
 // transferPackage copies a resolved dependency into the inbox and checks that
 // what arrived is what was published.
-func transferPackage(prepared preparedRun, name, alias, inbox string, stageRun *StageRun) error {
+func transferPackage(ctx context.Context, prepared preparedRun, name, alias, inbox string, stageRun *StageRun) error {
 	entry, exists := prepared.dependencies[name]
 	if !exists {
 		return fmt.Errorf("inbox %q references unresolved dependency %q", alias, name)
@@ -857,7 +876,7 @@ func transferPackage(prepared preparedRun, name, alias, inbox string, stageRun *
 		return fmt.Errorf("inbox alias %q is not a valid path name", alias)
 	}
 	destination := filepath.Join(inbox, alias)
-	if err := copyPath(entry.Dir, destination); err != nil {
+	if err := entry.Extract(ctx, destination); err != nil {
 		return fmt.Errorf("copy inbox %q: %w", alias, err)
 	}
 	digest, _, err := packagestore.Digest(destination)

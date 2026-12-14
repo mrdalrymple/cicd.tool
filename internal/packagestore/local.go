@@ -7,7 +7,9 @@
 //	  labels/<label>                 names the entry the label points to
 //	  <commit12>-<digest12>/
 //	    manifest.json
-//	    files/                       the package contents
+//	    files/                       the package contents, or instead
+//	    archive.zip, archive.tar.zst them in one archive
+//	    download.zip                 a zip kept for downloads, if asked for
 package packagestore
 
 import (
@@ -57,6 +59,8 @@ type Manifest struct {
 	RunID       string    `json:"run_id"`
 	PublishedAt time.Time `json:"published_at"`
 	Files       []File    `json:"files"`
+	// Archive is the method the files are stored with; empty for loose files.
+	Archive string `json:"archive,omitempty"`
 }
 
 // Entry is one published package and where it is stored.
@@ -64,7 +68,8 @@ type Entry struct {
 	Manifest
 	// Name is the entry's directory name, which labels refer to.
 	Name string
-	// Dir holds the package contents.
+	// Dir holds the contents of a version stored as loose files. Use Extract
+	// or ReadFile, which work however it is stored.
 	Dir string
 }
 
@@ -86,6 +91,8 @@ type Publication struct {
 	RunID      string
 	// Source is a directory holding exactly the package contents.
 	Source string
+	// Storage says how to store them; the zero value keeps loose files.
+	Storage Policy
 }
 
 // Local is a package store in a local or mounted directory.
@@ -242,6 +249,20 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 		Package: publication.Package, Digest: digest, Commit: strings.ToLower(publication.Commit),
 		Repository: RepositoryIdentity(publication.Repository), RunID: publication.RunID,
 		PublishedAt: now().UTC(), Files: files,
+	}
+	switch publication.Storage.Method {
+	case "", MethodNone:
+	case MethodZip, MethodTarZstd:
+		manifest.Archive = publication.Storage.Method
+		pending := Entry{Manifest: manifest, Dir: staged}
+		if err := writeArchive(ctx, pending, publication.Storage, manifest.PublishedAt); err != nil {
+			return Entry{}, fmt.Errorf("archive package %q: %w", publication.Package, err)
+		}
+		if err := os.RemoveAll(staged); err != nil {
+			return Entry{}, fmt.Errorf("archive package %q: %w", publication.Package, err)
+		}
+	default:
+		return Entry{}, fmt.Errorf("publish package %q: unknown storage method %q", publication.Package, publication.Storage.Method)
 	}
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {

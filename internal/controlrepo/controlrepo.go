@@ -16,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"app/internal/packagestore"
 	"app/internal/sourcelink"
 )
 
@@ -25,12 +26,12 @@ type Repository struct {
 	path string
 	mu   sync.Mutex
 
-	// The patterns last read, and the registry file they came from. They have
-	// their own lock so that pages never wait for a fetch or push.
-	linksMu    sync.Mutex
-	links      []sourcelink.Pattern
-	linksErr   error
-	linksStamp fileStamp
+	// The settings last read for pages and publishing, and the file they came
+	// from. They have their own lock so that neither waits for a fetch or push.
+	settingsMu    sync.Mutex
+	settings      Registry
+	settingsErr   error
+	settingsStamp fileStamp
 }
 
 type fileStamp struct {
@@ -41,8 +42,10 @@ type fileStamp struct {
 type Registry struct {
 	Images Images `yaml:"images,omitempty"`
 	// SourceLinks says how hosts address commit pages.
-	SourceLinks  []sourcelink.Pattern `yaml:"source_links,omitempty"`
-	Repositories []Registration       `yaml:"repositories"`
+	SourceLinks []sourcelink.Pattern `yaml:"source_links,omitempty"`
+	// PackageStorage says how packages are stored and downloaded.
+	PackageStorage packagestore.Settings `yaml:"package_storage,omitempty"`
+	Repositories   []Registration        `yaml:"repositories"`
 }
 
 type Registration struct {
@@ -185,8 +188,30 @@ func (r *Repository) Repositories(context.Context) ([]Registration, error) {
 // host has none configured or built in. It fails while the registry cannot be
 // read.
 func (r *Repository) CommitURL(repositoryURL, sha string) (string, error) {
-	r.linksMu.Lock()
-	defer r.linksMu.Unlock()
+	registry, fresh, err := r.cachedRegistry()
+	if err != nil {
+		if fresh {
+			log.Printf("[ui] commit links are unavailable: %v", err)
+		}
+		return "", err
+	}
+	return sourcelink.CommitURL(registry.SourceLinks, repositoryURL, sha), nil
+}
+
+// PackagePolicy returns how a package is to be stored and downloaded.
+func (r *Repository) PackagePolicy(name string) (packagestore.Policy, error) {
+	registry, _, err := r.cachedRegistry()
+	if err != nil {
+		return packagestore.Policy{}, err
+	}
+	return registry.PackageStorage.For(name), nil
+}
+
+// cachedRegistry reads the registry again only when the file changes. fresh
+// reports that this call read it.
+func (r *Repository) cachedRegistry() (registry Registry, fresh bool, err error) {
+	r.settingsMu.Lock()
+	defer r.settingsMu.Unlock()
 
 	path := filepath.Join(r.path, RegistryPath)
 	var stamp fileStamp
@@ -195,20 +220,13 @@ func (r *Repository) CommitURL(repositoryURL, sha string) (string, error) {
 	case err == nil:
 		stamp = fileStamp{modified: info.ModTime(), size: info.Size()}
 	case !os.IsNotExist(err):
-		return "", fmt.Errorf("inspect control repo registry %q: %w", path, err)
+		return Registry{}, true, fmt.Errorf("inspect control repo registry %q: %w", path, err)
 	}
-	// Pages ask often, so the file is read again only when it changes.
-	if stamp != r.linksStamp {
-		registry, err := readRegistry(path)
-		r.links, r.linksErr, r.linksStamp = registry.SourceLinks, err, stamp
-		if err != nil {
-			log.Printf("[ui] commit links are unavailable: %v", err)
-		}
+	if stamp != r.settingsStamp {
+		r.settings, r.settingsErr = readRegistry(path)
+		r.settingsStamp, fresh = stamp, true
 	}
-	if r.linksErr != nil {
-		return "", r.linksErr
-	}
-	return sourcelink.CommitURL(r.links, repositoryURL, sha), nil
+	return r.settings, fresh, r.settingsErr
 }
 
 func (r *Repository) Sync(ctx context.Context) error {
@@ -339,6 +357,9 @@ func readRegistry(path string) (Registry, error) {
 		registry.Repositories = []Registration{}
 	}
 	if err := sourcelink.Validate(registry.SourceLinks); err != nil {
+		return Registry{}, fmt.Errorf("control repo registry %q: %w", path, err)
+	}
+	if err := registry.PackageStorage.Validate(); err != nil {
 		return Registry{}, fmt.Errorf("control repo registry %q: %w", path, err)
 	}
 	if err := validateImageConfig(registry); err != nil {

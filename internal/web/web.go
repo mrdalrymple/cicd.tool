@@ -57,6 +57,8 @@ type Handler struct {
 	Cache *ResponseCache
 	// Packages is optional; without it the package pages report that.
 	Packages Packages
+	// Policies is optional; without it downloads send what is stored.
+	Policies PackagePolicies
 }
 
 // commitURL returns "" when there is no link; linkError says if that is

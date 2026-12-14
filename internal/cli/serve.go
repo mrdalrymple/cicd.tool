@@ -190,7 +190,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		if err != nil {
 			return fmt.Errorf("read worker hostname: %w", err)
 		}
-		images, err := imageNamer(cfg.ControlRepo)
+		images, err := buildSettings(cfg.ControlRepo)
 		if err != nil {
 			return err
 		}
@@ -333,6 +333,7 @@ func serveMux(
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {
 			ui.Links = controlRepository
+			ui.Policies = controlRepository
 		}
 		uiHandler = ui
 	}
@@ -483,7 +484,7 @@ func runWorkerService(
 	concurrency int,
 	docker config.DockerConfig,
 	packageStore string,
-	images build.ImageNamer,
+	images controlSettings,
 	out io.Writer,
 ) error {
 	service := &build.Service{
@@ -494,6 +495,7 @@ func runWorkerService(
 			fmt.Fprintln(out, "[worker] Docker daemon is unavailable; attempting to start it.")
 		}},
 		Images:    images,
+		Policies:  images,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Packages:  packagestore.Local{Root: packageStore},
 	}

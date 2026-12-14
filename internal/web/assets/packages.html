@@ -116,13 +116,17 @@ function showVersion(data) {
   };
   field('Digest', data.digest);
   field('Labels', data.labels.length ? labelList(data.labels) : 'None');
+  field('Stored as', data.storage === 'none' ? 'Loose files' : data.storage);
   field('Published', when(data.published_at));
   field('Repository', data.repository);
   field('Commit', commitReference(data.commit, data.commit_url));
   field('Built by', data.run_exists
     ? link('/runs/' + encodeURIComponent(data.run_id), 'build ' + data.run_id)
     : 'a build whose record was deleted');
-  const base = '/api/packages/' + data.name + '/versions/' + encodeURIComponent(data.version) + '/files/';
+  const versionURL = '/api/packages/' + data.name + '/versions/' + encodeURIComponent(data.version);
+  const base = versionURL + '/files/';
+  const all = element('p');
+  all.append(link(versionURL + '/download', 'Download all files'));
   const files = table(['File', 'Size', 'SHA-256'], data.files.map(file => {
     const download = link(base + file.path.split('/').map(encodeURIComponent).join('/'), file.path);
     download.title = 'Download';
@@ -133,7 +137,7 @@ function showVersion(data) {
       [link('/runs/' + encodeURIComponent(consumer.run_id), consumer.run_id), statusIcon(consumer.status),
         consumer.selector, when(consumer.started_at)]))
     : element('p', '', 'No recorded build has consumed this version.');
-  content.replaceChildren(details, element('h2', '', 'Files'), files,
+  content.replaceChildren(details, element('h2', '', 'Files'), all, files,
     element('h2', '', 'Consumed by'), consumers, pager(data.consumer_page));
 }
 

@@ -228,6 +228,36 @@ cicd -w <workspace> package label <name>@<selector> <label>        # add or move
 cicd -w <workspace> package transfer <name> <repository-url>       # let another repository publish it
 ```
 
+### Storage and downloads
+
+The control repo's `repositories.yaml` sets how package files are stored and downloaded, to trade compute against storage space. Without it, files are stored loose.
+
+```yaml
+package_storage:
+  default:
+    method: none      # none, zip, or tar.zst
+    download: raw     # raw, zip, or zip-cached
+  overrides:          # the first match wins; unset fields keep the default
+    - match: "namespace/*"
+      method: tar.zst
+      level: 3
+      download: zip-cached
+```
+
+| `method` | Stored as | Trade-off |
+| --- | --- | --- |
+| `none` | loose files | No compute, most space |
+| `zip` | one zip; `level` 1-9 | Opens anywhere; one file can be read on its own |
+| `tar.zst` | one archive; `level` 1-22 | Usually faster than zip for its size; reading one file means decompressing up to it. The levels map onto four encoder speeds |
+
+`method` and `level` apply when a version is published, so existing versions are not rewritten. Changing them never changes a digest, and builds consume every form. A store shared with an older release needs that release updated before it can read `zip` or `tar.zst` versions.
+
+`download` applies to **Download all files** on a version's page, including for existing versions:
+
+- `raw`: the stored archive as it is. Loose files are zipped on each download.
+- `zip`: always a zip, made on each download and not kept.
+- `zip-cached`: a zip made on the first download and kept beside the version as `download.zip`, which may be deleted. The UI server needs write access to the store.
+
 The first repository to publish a name owns it, so `transfer` is needed after a repository is renamed or moved. There is no command to remove packages yet.
 
 ## Build-history cleanup

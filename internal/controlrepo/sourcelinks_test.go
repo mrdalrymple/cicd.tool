@@ -3,6 +3,7 @@ package controlrepo
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,5 +71,27 @@ func TestCommitURLDoesNotWaitForGitOperations(t *testing.T) {
 	case <-answered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("CommitURL waited for the checkout's lock")
+	}
+}
+
+func TestPackagePolicyComesFromTheRegistry(t *testing.T) {
+	repo := &Repository{path: t.TempDir()}
+	path := filepath.Join(repo.path, RegistryPath)
+	config := "package_storage:\n  default:\n    method: zip\n  overrides:\n    - match: acme/*\n      method: tar.zst\n      download: zip-cached\nrepositories: []\n"
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := repo.PackagePolicy("acme/lib")
+	if err != nil || policy.Method != "tar.zst" || policy.Download != "zip-cached" {
+		t.Fatalf("policy = %+v, %v", policy, err)
+	}
+	// Adding a repository rewrites the registry and must keep the settings.
+	registry, err := readRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := yaml.Marshal(registry)
+	if err != nil || !strings.Contains(string(data), "match: acme/*") || !strings.Contains(string(data), "method: tar.zst") {
+		t.Fatalf("rewritten registry = %s, %v", data, err)
 	}
 }

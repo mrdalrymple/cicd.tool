@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -25,6 +26,11 @@ type Packages interface {
 	Summarize(context.Context, string) (packagestore.Summary, error)
 	Load(context.Context, string) (packagestore.Package, error)
 	Entry(context.Context, string, string) (packagestore.Entry, error)
+}
+
+// PackagePolicies says how a package is to be downloaded.
+type PackagePolicies interface {
+	PackagePolicy(name string) (packagestore.Policy, error)
 }
 
 // pageSize bounds one page of packages, versions, or consuming builds.
@@ -76,7 +82,9 @@ type versionDetail struct {
 	packageVersion
 	Name       string `json:"name"`
 	Repository string `json:"repository"`
-	RunID      string `json:"run_id"`
+	// Storage is the method the files are stored with.
+	Storage string `json:"storage"`
+	RunID   string `json:"run_id"`
 	// RunExists is false when the producing build's record was deleted.
 	RunExists bool                    `json:"run_exists"`
 	Files     []packagestore.File     `json:"files"`
@@ -135,6 +143,8 @@ func (h Handler) packageAPI(writer http.ResponseWriter, request *http.Request) {
 		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
 			return h.versionDetail(ctx, name, parts[3], requestedPage(query))
 		})
+	case len(parts) == 5 && parts[2] == "versions" && parts[4] == "download":
+		h.downloadPackage(writer, request, name, parts[3])
 	case len(parts) == 6 && parts[2] == "versions" && parts[4] == "files":
 		h.downloadPackageFile(writer, request, name, parts[3], parts[5])
 	default:
@@ -221,7 +231,8 @@ func (h Handler) versionDetail(ctx context.Context, name, entryName string, page
 	}
 	detail := versionDetail{
 		packageVersion: h.packageVersion(entry, summary.Labels), LinkError: h.linkError(), Name: name, Repository: entry.Repository, RunID: entry.RunID,
-		Files: entry.Files, Page: pageInfo{Page: page, PageSize: pageSize},
+		Storage: cmp.Or(entry.Archive, packagestore.MethodNone),
+		Files:   entry.Files, Page: pageInfo{Page: page, PageSize: pageSize},
 	}
 	if entry.RunID != "" {
 		runs, err := h.Store.Runs(ctx, entry.RunID)
@@ -240,27 +251,88 @@ func (h Handler) versionDetail(ctx context.Context, name, entryName string, page
 
 func (h Handler) downloadPackageFile(writer http.ResponseWriter, request *http.Request, name, entryName, file string) {
 	entry, err := h.Packages.Entry(request.Context(), name, entryName)
-	var location string
 	if err == nil {
-		location, err = entry.FilePath(file)
-	}
-	var content *os.File
-	if err == nil {
-		content, err = os.Open(location)
-	}
-	if errors.Is(err, packagestore.ErrNotFound) {
-		http.Error(writer, err.Error(), http.StatusNotFound)
-		return
+		err = entry.ReadFile(request.Context(), file, func(listed packagestore.File, content io.Reader) error {
+			attachment(writer, path.Base(listed.Path))
+			// Loose files can be read from any point, so resume a download.
+			if seeker, ok := content.(io.ReadSeeker); ok && entry.Archive == "" {
+				http.ServeContent(writer, request, "", entry.PublishedAt, seeker)
+				return nil
+			}
+			writer.Header().Set("Content-Length", strconv.FormatInt(listed.Size, 10))
+			_, err := io.Copy(writer, content)
+			return err
+		})
 	}
 	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		downloadFailed(writer, err)
+	}
+}
+
+// downloadPackage sends all of a version's files as one archive.
+func (h Handler) downloadPackage(writer http.ResponseWriter, request *http.Request, name, entryName string) {
+	entry, err := h.Packages.Entry(request.Context(), name, entryName)
+	policy := packagestore.Policy{Download: packagestore.DownloadRaw}
+	if err == nil && h.Policies != nil {
+		policy, err = h.Policies.PackagePolicy(name)
+	}
+	var stored, extension string
+	if err == nil {
+		stored, extension, err = entry.Bundle(request.Context(), policy.Download)
+	}
+	var content *os.File
+	if err == nil && stored != "" {
+		content, err = os.Open(stored)
+	}
+	if err != nil {
+		downloadFailed(writer, err)
 		return
 	}
-	defer content.Close()
-	// Always a download: a package must not be able to run script here.
+	filename := strings.ReplaceAll(name, "/", "_") + "_" + entry.Name + extension
+	if content != nil {
+		defer content.Close()
+		attachment(writer, filename)
+		http.ServeContent(writer, request, "", entry.PublishedAt, content)
+		return
+	}
+	attachment(writer, filename)
+	sent := &countingWriter{writer: writer}
+	if err := entry.WriteZip(request.Context(), sent); err != nil {
+		if sent.count == 0 {
+			downloadFailed(writer, err)
+			return
+		}
+		// Drop the connection, so that part of a zip is not taken for all of it.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+type countingWriter struct {
+	writer io.Writer
+	count  int
+}
+
+func (w *countingWriter) Write(data []byte) (int, error) {
+	written, err := w.writer.Write(data)
+	w.count += written
+	return written, err
+}
+
+// attachment makes the response a download: a package must not be able to run
+// script here.
+func attachment(writer http.ResponseWriter, filename string) {
 	writer.Header().Set("Content-Type", "application/octet-stream")
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	writer.Header().Set("Content-Disposition",
-		mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(file)}))
-	http.ServeContent(writer, request, "", entry.PublishedAt, io.ReadSeeker(content))
+		mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+}
+
+// downloadFailed reports a failure that happened before anything was sent.
+func downloadFailed(writer http.ResponseWriter, err error) {
+	writer.Header().Del("Content-Disposition")
+	status := http.StatusInternalServerError
+	if errors.Is(err, packagestore.ErrNotFound) {
+		status = http.StatusNotFound
+	}
+	http.Error(writer, err.Error(), status)
 }

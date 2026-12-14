@@ -275,7 +275,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	if err != nil {
 		return err
 	}
-	images, err := imageNamer(cfg.ControlRepo)
+	images, err := buildSettings(cfg.ControlRepo)
 	if err != nil {
 		return err
 	}
@@ -287,6 +287,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	git := &source.Git{Root: filepath.Join(workspace, "repositories")}
 	service := build.Service{
 		Images:    images,
+		Policies:  images,
 		Workspace: workspace,
 		Store:     store,
 		Git:       git,
@@ -521,9 +522,15 @@ func refreshConfiguredRepositories(
 	return nil
 }
 
-// imageNamer reads image naming settings from the control repo checkout, so a
-// command that builds refuses to start without one.
-func imageNamer(controlRepoPath string) (build.ImageNamer, error) {
+// controlSettings is what building takes from the control repo.
+type controlSettings interface {
+	build.ImageNamer
+	build.PackagePolicies
+}
+
+// buildSettings reads image naming and package storage settings from the
+// control repo checkout, so a command that builds refuses to start without one.
+func buildSettings(controlRepoPath string) (controlSettings, error) {
 	if controlRepoPath == "" {
 		return nil, fmt.Errorf("naming container images needs the control repo; set control_repo in the workspace config or " + product.EnvControlRepo)
 	}

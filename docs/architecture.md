@@ -39,7 +39,7 @@ Pages poll; the server does not push. The UI and the workers may be separate pro
 
 ## Package pages
 
-The package pages read the package store, not the database index, because other workspaces may publish to a shared store. Listing packages reads owners and labels only. A package's page reads every version's manifest to order them by publish time; a store with very many versions of one package would need that order indexed. Consuming builds come from this workspace's run records. Downloads serve only files listed in a version's manifest.
+The package pages read the package store, not the database index, because other workspaces may publish to a shared store. Listing packages reads owners and labels only. A package's page reads every version's manifest to order them by publish time; a store with very many versions of one package would need that order indexed. Consuming builds come from this workspace's run records. Downloads serve only files listed in a version's manifest. A version is stored as loose files or one archive, recorded in its manifest; `Entry.walk` is the one reader of every form and checks each file against the manifest.
 
 ## Web page layout
 

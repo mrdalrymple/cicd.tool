@@ -102,17 +102,6 @@ func (l Local) Entry(ctx context.Context, name, entry string) (Entry, error) {
 	return found, err
 }
 
-// FilePath returns where a file listed in an entry's manifest is stored. Only
-// listed files have a path, so no request can reach outside the entry.
-func (e Entry) FilePath(file string) (string, error) {
-	for _, listed := range e.Files {
-		if listed.Path == file && filepath.IsLocal(filepath.FromSlash(file)) {
-			return filepath.Join(e.Dir, filepath.FromSlash(file)), nil
-		}
-	}
-	return "", fmt.Errorf("%w: file %q", ErrNotFound, file)
-}
-
 // isEntryName reports whether a name can be a directory inside a package.
 func isEntryName(name string) bool {
 	return name != "" && name == filepath.Base(name) && !strings.HasPrefix(name, ".")
