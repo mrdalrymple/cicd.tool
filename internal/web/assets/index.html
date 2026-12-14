@@ -83,6 +83,9 @@ let buildRequest = 0;
 const commitsPerPage = 20;
 let visibleCommitCount = commitsPerPage;
 let buildStatuses = {};
+// The pollers of the selected repository and commit.
+let statusWatch;
+let buildsWatch;
 function updateSelectionURL(repositoryID, branch, commit) {
   const url = new URL(location.href);
   let path = '/';
@@ -98,6 +101,8 @@ function updateSelectionURL(repositoryID, branch, commit) {
 }
 function clearBuilds() {
   buildRequest++;
+  if (buildsWatch) buildsWatch.stop();
+  buildsWatch = undefined;
   buildsSection.hidden = true;
   document.getElementById('selected-commit').textContent = '';
   selectedCommitSHA = '';
@@ -106,7 +111,31 @@ function clearBuilds() {
   buildsStatus.textContent = '';
   builds.replaceChildren();
 }
+function stopStatusWatch() {
+  if (statusWatch) statusWatch.stop();
+  statusWatch = undefined;
+}
+// Keeps the commit icons current while a repository's commits are listed.
+function watchStatuses(repository) {
+  stopStatusWatch();
+  const active = status => status === 'queued' || status === 'running';
+  statusWatch = watch('/api/repositories/' + encodeURIComponent(repository.ID) + '/build-statuses',
+    data => Object.values(data.build_status).some(active) ? activePace : idlePace,
+    data => {
+      // Only recent builds are reported, so keep older results. A job that
+      // is no longer reported ended without a build.
+      for (const [sha, status] of Object.entries(buildStatuses)) {
+        if (active(status) && !data.build_status[sha]) delete buildStatuses[sha];
+      }
+      Object.assign(buildStatuses, data.build_status);
+      for (const button of commits.querySelectorAll('button.commit')) {
+        setBuildIcon(button.querySelector('.build-icon'), buildStatuses[button.dataset.sha]);
+      }
+    },
+    cause => { commitsStatus.textContent = 'Could not update build statuses: ' + cause.message; });
+}
 function clearSelection() {
+  stopStatusWatch();
   selectedRepository = undefined;
   selectedBranch = '';
   branchRequest++;
@@ -172,6 +201,7 @@ function selectRepository(repository, updateHistory = true) {
   selectedBranch = '';
   if (updateHistory) updateSelectionURL(repository.ID, '', '');
   branchRequest++;
+  stopStatusWatch();
   clearBuilds();
   commitsPanel.hidden = true;
   commits.replaceChildren();
@@ -217,6 +247,7 @@ async function loadBranch(branch, updateHistory = true) {
     visibleCommitCount = commitsPerPage;
     buildStatuses = data.build_status;
     renderCommits(data.commits);
+    watchStatuses(selectedRepository);
     return data.commits;
   } catch (cause) {
     if (request !== branchRequest) return null;
@@ -265,45 +296,45 @@ function renderCommits(commitList) {
     commits.append(item);
   }
 }
-async function loadBuilds(sha, updateHistory = true) {
-  const request = ++buildRequest;
+function loadBuilds(sha, updateHistory = true) {
+  clearBuilds();
+  const request = buildRequest;
   selectedCommitSHA = sha;
   if (updateHistory) updateSelectionURL(selectedRepository.ID, selectedBranch, sha);
-  startBuildButton.hidden = true;
-  startBuildButton.disabled = false;
   document.getElementById('selected-commit').textContent = shortSHA(sha);
   buildsSection.hidden = false;
-  builds.replaceChildren();
   buildsStatus.textContent = 'Loading builds...';
   for (const button of commits.querySelectorAll('button.commit')) {
     button.setAttribute('aria-pressed', String(button.dataset.sha === sha));
   }
-  try {
-    const data = await getJSON('/api/repositories/' + encodeURIComponent(selectedRepository.ID) +
-      '/commits/' + encodeURIComponent(sha) + '/builds');
-    if (request !== buildRequest) return;
-    // Builds arrive newest first.
-    buildStatuses[sha] = data.builds.length ? data.builds[0].run.Status : undefined;
-    const icon = commits.querySelector('button.commit[data-sha="' + CSS.escape(sha) + '"] .build-icon');
-    if (icon) setBuildIcon(icon, buildStatuses[sha]);
-    if (!data.builds.length) {
-      if (data.blocked) {
-        buildsStatus.textContent = 'This build is blocked. Retry or dismiss it at the top of the page.';
-      } else if (data.active) {
-        buildsStatus.textContent = 'A build for this commit is already queued or running.';
-      } else {
-        buildsStatus.textContent = 'No builds recorded for this commit.';
-        startBuildButton.hidden = false;
-      }
-      return;
-    }
-    buildsStatus.textContent = data.blocked
-      ? 'A new build of this commit is blocked. Retry or dismiss it at the top of the page.'
-      : data.active ? 'A build for this commit is already queued or running.' : '';
-    for (const build of data.builds) builds.append(buildCard(build, true));
-  } catch (cause) {
-    if (request !== buildRequest) return;
-    buildsStatus.textContent = 'Could not load builds: ' + cause.message;
+  buildsWatch = watch('/api/repositories/' + encodeURIComponent(selectedRepository.ID) +
+    '/commits/' + encodeURIComponent(sha) + '/builds',
+    data => data.state === 'queued' || data.state === 'running' ||
+      data.builds.some(build => build.run.Status === 'running') ? activePace : idlePace,
+    data => { if (request === buildRequest) showCommitBuilds(sha, data); },
+    cause => {
+      if (request === buildRequest) buildsStatus.textContent = 'Could not load builds: ' + cause.message;
+    });
+}
+function showCommitBuilds(sha, data) {
+  // Builds arrive newest first. A new job outranks an earlier result.
+  const status = data.state === 'queued' || data.state === 'running' ? data.state :
+    data.builds.length ? data.builds[0].run.Status : undefined;
+  buildStatuses[sha] = status;
+  const icon = commits.querySelector('button.commit[data-sha="' + CSS.escape(sha) + '"] .build-icon');
+  if (icon) setBuildIcon(icon, status);
+  showBuilds(builds, data.builds, true);
+  startBuildButton.hidden = data.active || data.builds.length > 0;
+  if (!data.active) startBuildButton.disabled = false;
+  const again = data.builds.length ? 'A new build of this commit' : 'This build';
+  if (data.state === 'blocked') {
+    buildsStatus.textContent = again + ' is blocked. Retry or dismiss it at the top of the page.';
+  } else if (data.state === 'queued') {
+    buildsStatus.textContent = again + ' is queued and waiting for a worker.';
+  } else if (data.active) {
+    buildsStatus.textContent = again + ' is running.';
+  } else {
+    buildsStatus.textContent = data.builds.length ? '' : 'No builds recorded for this commit.';
   }
 }
 async function enqueueBuild(sha, request) {
@@ -318,8 +349,7 @@ async function enqueueBuild(sha, request) {
     if (!response.ok) {
       if (response.status === 409) {
         if (request !== buildRequest) return;
-        buildsStatus.textContent = 'A build for this commit is already queued or running.';
-        startBuildButton.hidden = true;
+        buildsWatch.refresh();
         return;
       }
       const message = (await response.text()).trim();
@@ -328,6 +358,7 @@ async function enqueueBuild(sha, request) {
     if (request !== buildRequest) return;
     buildsStatus.textContent = 'Build queued.';
     startBuildButton.hidden = true;
+    buildsWatch.refresh();
   } catch (cause) {
     if (request !== buildRequest) return;
     buildsStatus.textContent = 'Could not start build: ' + cause.message;
@@ -340,7 +371,7 @@ startBuildButton.addEventListener('click', () => {
   }
 });
 const blockedSection = document.getElementById('blocked');
-let blockedSnapshot = '';
+let blockedWatch;
 async function resolveBlocked(action, item) {
   try {
     const response = await fetch('/api/builds/blocked/' + action, {
@@ -354,8 +385,8 @@ async function resolveBlocked(action, item) {
   } catch (cause) {
     error.textContent = 'Could not ' + action + ' build: ' + cause.message;
   }
-  blockedSnapshot = '';
-  await refreshBlocked();
+  blockedWatch.refresh();
+  if (buildsWatch) buildsWatch.refresh();
 }
 function blockedCard(item) {
   const card = document.createElement('article');
@@ -386,17 +417,10 @@ function blockedCard(item) {
   card.append(details);
   return card;
 }
-async function refreshBlocked() {
-  try {
-    const items = await getJSON('/api/builds/blocked');
-    const snapshot = JSON.stringify(items);
-    if (snapshot === blockedSnapshot) return;
-    blockedSnapshot = snapshot;
-    blockedSection.replaceChildren(...items.map(blockedCard));
-    if (selectedCommitSHA) loadBuilds(selectedCommitSHA, false);
-  } catch (cause) {
-    error.textContent = 'Could not load blocked builds: ' + cause.message;
-  }
+function watchBlocked() {
+  blockedWatch = watch('/api/builds/blocked', () => idlePace / 2,
+    items => blockedSection.replaceChildren(...items.map(blockedCard)),
+    cause => { error.textContent = 'Could not load blocked builds: ' + cause.message; });
 }
 async function restoreSelectionFromURL() {
   error.textContent = '';
@@ -453,8 +477,7 @@ fetch('/api/repositories')
   }).then(data => {
     repositories = data;
     document.getElementById('repositories-count').textContent = '(' + repositories.length + ')';
-    refreshBlocked();
-    setInterval(refreshBlocked, 5000);
+    watchBlocked();
     if (repositories.length === 0) {
       status.textContent = 'No repositories registered. Add one with __COMMAND__ repo add.';
       return;

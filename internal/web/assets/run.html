@@ -12,23 +12,27 @@ const runID = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1]
 const context = document.getElementById('context');
 const error = document.getElementById('error');
 const container = document.getElementById('build');
-async function load() {
-  try {
-    const build = await getJSON('/api/runs/' + encodeURIComponent(runID));
-    if (build.repository) {
-      const link = element('a', '', build.repository.full_name || build.repository.url);
-      link.href = '/builds/' + encodeURIComponent(build.repository.id);
-      context.replaceChildren('Repository ', link);
-    } else {
-      context.textContent = 'The repository of this build is no longer registered.';
-    }
-    container.replaceChildren(buildCard(build, false));
-  } catch (cause) {
-    error.textContent = cause.status === 404
-      ? 'This build does not exist. Its record may have been deleted.'
-      : 'Could not load the build: ' + cause.message;
+function show(build) {
+  error.textContent = '';
+  if (build.repository) {
+    const link = element('a', '', build.repository.full_name || build.repository.url);
+    link.href = '/builds/' + encodeURIComponent(build.repository.id);
+    context.replaceChildren('Repository ', link);
+  } else {
+    context.textContent = 'The repository of this build is no longer registered.';
   }
+  showBuilds(container, [build], false);
 }
-load();
+// A finished build does not change again.
+watch('/api/runs/' + encodeURIComponent(runID),
+  build => build.run.Status === 'running' ? activePace : 0, show,
+  cause => {
+    if (cause.status === 404) {
+      container.replaceChildren();
+      error.textContent = 'This build does not exist. Its record may have been deleted.';
+    } else {
+      error.textContent = 'Could not load the build: ' + cause.message;
+    }
+  });
 </script>
 </main></body></html>

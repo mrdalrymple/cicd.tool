@@ -180,7 +180,9 @@ The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a b
 - Every build also has its own page at `/runs/<id>`, reached from the build's ID.
 - **Package inbox** lists the packages the build consumed, each with the build and commit that produced it. **Package outbox** lists what the build published. A producing build whose record has been deleted is shown without a link.
 - Selecting a stage shows four sections beside the list: **Agent** (image selection or build output, and container start), **Inbox** (files received from upstream stages), **Logs** (build steps and their output), and **Outbox** (stored files and output hash). Errors appear under the phase that failed. A failed stage is selected first.
-- Logs appear once their phase finishes; they do not stream while it runs. Select the commit again to refresh. Builds recorded by earlier versions have no logs.
+- Build statuses update without a reload, from queued through each stage and phase, including builds started by polling or webhooks. A page checks every 2 seconds while a build is queued or running and every 10 seconds otherwise, and not at all while its tab is hidden.
+- Everyone watching the same build shares one copy of its status on the server, kept for a second, so more watchers do not mean more database reads.
+- Logs appear once their phase finishes; they do not stream while it runs. Builds recorded by earlier versions have no logs.
 - Pipeline commands and their output are stored as written, so steps must not print secrets.
 - The URL follows the selection (for example `/builds/<repository>/branches/<branch>/commits/<sha>`), so refreshing or sharing a link keeps it, and Back and Forward work.
 - A commit with no recorded build and no queued or running job offers **Build this commit**. The UI and API reject another request for that repository and commit while a job is queued, running, or blocked.

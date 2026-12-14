@@ -15,6 +15,7 @@ type Store interface {
 	Runs(context.Context, string) ([]build.Run, error)
 	RunsForCommit(context.Context, string, string) ([]build.Run, error)
 	LatestRunStatuses(context.Context, string) (map[string]string, error)
+	RecentRunStatuses(context.Context, string, int) (map[string]string, error)
 	Stages(context.Context, string) ([]build.StageRun, error)
 	StageLogs(context.Context, string, string) (map[string]string, bool, error)
 	RunPackages(context.Context, string) ([]build.RunPackage, error)
@@ -26,7 +27,9 @@ type RepositoryGit interface {
 
 type Queue interface {
 	EnqueueBuild(context.Context, build.TriggerRequest, int) (bool, error)
-	HasActiveBuild(context.Context, string, string) (bool, error)
+	// BuildJobStates maps each commit of a repository that has a queued,
+	// running, or blocked build job to that state.
+	BuildJobStates(context.Context, string) (map[string]string, error)
 	BuildQueueStats(context.Context) (build.QueueStats, error)
 	CancelBuilds(context.Context) (int, error)
 	BlockedBuilds(context.Context) ([]build.BlockedBuild, error)
@@ -49,6 +52,8 @@ type Handler struct {
 	ShowInfo   bool
 	// Links is optional; without it only built-in formats are used.
 	Links SourceLinks
+	// Cache is optional; without it every request reads the store.
+	Cache *ResponseCache
 }
 
 func (h Handler) commitURL(repositoryURL, sha string) (string, error) {

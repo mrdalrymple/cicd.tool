@@ -5,6 +5,7 @@ button,input{font:inherit}
 .build-icon-succeeded{color:#1a7f37}
 .build-icon-failed{color:#a00}
 .build-icon-running{color:#9a6700}
+.build-icon-queued{color:#777}
 .metadata{color:#555;font-size:.85rem}
 .source-link{display:inline-flex;margin-left:.35rem;vertical-align:text-bottom;color:#2463a6}
 .source-link svg{width:1rem;height:1rem}

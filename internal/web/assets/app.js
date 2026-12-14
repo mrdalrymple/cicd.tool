@@ -29,8 +29,64 @@ function phaseLabel(name) {
     artifact_stashing: 'Artifact stashing'
   })[name] || name.replaceAll('_', ' ');
 }
-// Remembers the chosen stage of each run, so reloading builds keeps it.
+// What the reader chose, so that redrawing a build keeps it.
 const selectedStages = new Map();
+const openSections = new Map();
+// Stage logs by run and stage, so that redrawing does not fetch them again.
+const stageLogs = new Map();
+// How often a page asks again, in milliseconds.
+const activePace = 2000;
+const idlePace = 10000;
+// Asks for a URL repeatedly while the tab is visible, and calls onData when the
+// answer changes. pace(data) is the wait before the next request; 0 ends it.
+function watch(url, pace, onData, onError) {
+  let previous;
+  let timer;
+  let stopped = false;
+  let sequence = 0;
+  let wait = activePace;
+  async function ask() {
+    clearTimeout(timer);
+    const request = ++sequence;
+    try {
+      const data = await getJSON(url);
+      // A newer request or stop() overtook this one.
+      if (stopped || request !== sequence) return;
+      const text = JSON.stringify(data);
+      wait = pace(data);
+      if (text !== previous) {
+        previous = text;
+        onData(data);
+      }
+    } catch (cause) {
+      if (stopped || request !== sequence) return;
+      previous = undefined;
+      wait = cause.status === 404 ? 0 : idlePace;
+      onError(cause);
+    }
+    // Spread out, so that many watchers do not all ask at once.
+    if (wait && !document.hidden) timer = setTimeout(ask, wait * (0.9 + Math.random() * 0.2));
+  }
+  function visibility() {
+    if (document.hidden) clearTimeout(timer);
+    else if (wait) ask();
+  }
+  document.addEventListener('visibilitychange', visibility);
+  ask();
+  return {
+    // Ask now and report the answer even if it has not changed.
+    refresh() {
+      previous = undefined;
+      wait = activePace;
+      ask();
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', visibility);
+    }
+  };
+}
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -41,7 +97,8 @@ const circle = '<circle cx="12" cy="12" r="9"></circle>';
 const statusShapes = {
   succeeded: '<path d="m8 12 3 3 5-6"></path>',
   failed: '<path d="m9 9 6 6M15 9l-6 6"></path>',
-  running: '<path d="M12 7v5l3 2"></path>'
+  running: '<path d="M12 7v5l3 2"></path>',
+  queued: '<path d="M8 12h.01M12 12h.01M16 12h.01"></path>'
 };
 // Any other status (none, pending, skipped) shows as an empty circle.
 function setStatusIcon(icon, status, label) {
@@ -67,14 +124,17 @@ function timing(started, finished) {
   return 'Started ' + new Date(started).toLocaleString() +
     (isSet(finished) ? ' | Finished ' + new Date(finished).toLocaleString() : '');
 }
-function stageSection(title, stage, phaseName) {
+function stageSection(title, runID, stage, phaseName) {
   const phase = (stage.Phases || []).find(candidate => candidate.name === phaseName);
   const section = element('details', 'stage-section');
   const status = phase ? phase.status : '';
   const summary = element('summary', '', title);
   summary.append(statusIcon(status));
   section.append(summary);
-  section.open = phaseName === 'stage_run' || status === 'failed';
+  const key = runID + '/' + stage.Name + '/' + phaseName;
+  section.open = openSections.has(key) ? openSections.get(key) : phaseName === 'stage_run' || status === 'failed';
+  // The click comes before the section toggles.
+  summary.addEventListener('click', () => openSections.set(key, !section.open));
   if (!phase) return section;
   section.append(element('p', 'metadata', phaseLabel(phase.name) +
     (timing(phase.started_at, phase.finished_at) ? ' | ' + timing(phase.started_at, phase.finished_at) : '')));
@@ -82,12 +142,29 @@ function stageSection(title, stage, phaseName) {
   if (phase.error) section.append(element('pre', 'stage-phase-error', 'Error: ' + phase.error));
   return section;
 }
+function showLogs(sections, key, stage, logs) {
+  const running = (stage.Phases || []).find(phase => phase.name === 'stage_run');
+  const status = running ? running.status : '';
+  for (const [name, section] of Object.entries(sections)) {
+    // Strip terminal color codes, which would otherwise show as noise.
+    const text = (logs[name] || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+    if (text) {
+      const output = element('pre', '', text);
+      output.dataset.scroll = key + '/' + name;
+      section.append(output);
+    } else if (name === 'stage_run' && status !== 'skipped') {
+      const waiting = status === 'pending' || status === 'running';
+      section.append(element('p', 'metadata',
+        waiting ? 'Output appears when the build steps finish.' : 'No log output recorded.'));
+    }
+  }
+}
 async function showStage(detail, runID, stage) {
   const sections = {
-    container_setup: stageSection('Agent', stage, 'container_setup'),
-    inbox_transfer: stageSection('Inbox', stage, 'inbox_transfer'),
-    stage_run: stageSection('Logs', stage, 'stage_run'),
-    output_stashing: stageSection('Outbox', stage, 'output_stashing')
+    container_setup: stageSection('Agent', runID, stage, 'container_setup'),
+    inbox_transfer: stageSection('Inbox', runID, stage, 'inbox_transfer'),
+    stage_run: stageSection('Logs', runID, stage, 'stage_run'),
+    output_stashing: stageSection('Outbox', runID, stage, 'output_stashing')
   };
   const heading = element('h4', '', stage.Name);
   heading.append(statusIcon(stage.Status));
@@ -99,19 +176,23 @@ async function showStage(detail, runID, stage) {
   if (stage.Error && !reported) detail.append(element('p', 'stage-phase-error', 'Stage error: ' + stage.Error));
   if (stage.OutputHash) sections.output_stashing.append(element('p', 'metadata', 'Output ' + stage.OutputHash));
   detail.append(...Object.values(sections));
+  const key = runID + '/' + stage.Name;
+  // Logs change only when a phase does.
+  const signature = JSON.stringify([stage.Status, stage.Phases]);
+  const known = stageLogs.get(key);
+  if (known && known.signature === signature) {
+    showLogs(sections, key, stage, known.logs);
+    return;
+  }
   const loading = element('p', 'metadata', 'Loading logs...');
   sections.stage_run.append(loading);
   try {
     const data = await getJSON('/api/runs/' + encodeURIComponent(runID) +
       '/stages/' + encodeURIComponent(stage.Name) + '/logs');
+    stageLogs.set(key, {signature, logs: data.logs});
     // Another stage may have been selected meanwhile; these nodes are then detached.
     loading.remove();
-    for (const [name, section] of Object.entries(sections)) {
-      // Strip terminal color codes, which would otherwise show as noise.
-      const text = (data.logs[name] || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
-      if (text) section.append(element('pre', '', text));
-      else if (name === 'stage_run') section.append(element('p', 'metadata', 'No log output recorded.'));
-    }
+    showLogs(sections, key, stage, data.logs);
   } catch (cause) {
     loading.className = 'stage-phase-error';
     loading.textContent = 'Could not load logs: ' + cause.message;
@@ -124,7 +205,6 @@ function stageBrowser(runID, stages) {
   const detail = element('section', 'stage-detail');
   const buttons = new Map();
   const select = stage => {
-    selectedStages.set(runID, stage.Name);
     for (const [name, button] of buttons) button.setAttribute('aria-pressed', String(name === stage.Name));
     showStage(detail, runID, stage);
   };
@@ -134,14 +214,19 @@ function stageBrowser(runID, stages) {
     const button = element('button', 'stage-select');
     button.type = 'button';
     button.append(element('span', '', stage.Name), statusIcon(stage.Status));
-    button.addEventListener('click', () => select(stage));
+    button.dataset.focus = runID + '/' + stage.Name;
+    button.addEventListener('click', () => {
+      selectedStages.set(runID, stage.Name);
+      select(stage);
+    });
     buttons.set(stage.Name, button);
     item.append(button);
     list.append(item);
   });
   container.append(list, detail);
   select(stages.find(stage => stage.Name === selectedStages.get(runID)) ||
-    stages.find(stage => stage.Status === 'failed') || stages[0]);
+    stages.find(stage => stage.Status === 'failed') ||
+    stages.find(stage => stage.Status === 'running') || stages[0]);
   return container;
 }
 async function getJSON(url) {
@@ -213,4 +298,42 @@ function buildCard(build, linkToPage) {
   card.append(packages);
   if (build.stages.length) card.append(stageBrowser(build.run.ID, build.stages));
   return card;
+}
+// Draws builds into a container, newest first. Cards of unchanged builds are
+// left alone, so their scroll positions and selections survive an update.
+function showBuilds(container, builds, linkToPage) {
+  const existing = new Map();
+  for (const card of container.children) existing.set(card.dataset.run, card);
+  let position = container.firstElementChild;
+  for (const build of builds) {
+    const text = JSON.stringify(build);
+    const old = existing.get(build.run.ID);
+    existing.delete(build.run.ID);
+    let card = old;
+    if (!old || old.dataset.build !== text) {
+      card = buildCard(build, linkToPage);
+      card.dataset.run = build.run.ID;
+      card.dataset.build = text;
+    }
+    if (old && card !== old) {
+      replaceKeepingPlace(old, card);
+      if (position === old) position = card;
+    }
+    if (card === position) position = position.nextElementSibling;
+    else container.insertBefore(card, position);
+  }
+  for (const card of existing.values()) card.remove();
+}
+function replaceKeepingPlace(old, card) {
+  const scrolled = [...old.querySelectorAll('[data-scroll]')].map(node => [node.dataset.scroll, node.scrollTop]);
+  const focused = old.contains(document.activeElement) && document.activeElement.dataset.focus;
+  old.replaceWith(card);
+  for (const [key, top] of scrolled) {
+    const node = card.querySelector('[data-scroll="' + CSS.escape(key) + '"]');
+    if (node) node.scrollTop = top;
+  }
+  if (focused) {
+    const node = card.querySelector('[data-focus="' + CSS.escape(focused) + '"]');
+    if (node) node.focus();
+  }
 }

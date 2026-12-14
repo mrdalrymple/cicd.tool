@@ -327,6 +327,7 @@ func serveMux(
 			Store: store, Queue: queue, QueueLimit: queueLimit(cfg), AuthToken: authToken,
 			Git:      repositoryGit,
 			ShowInfo: options.components["info"] && options.infoComponent != web.InfoComponentAPI,
+			Cache:    web.NewResponseCache(time.Second),
 		}
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {

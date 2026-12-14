@@ -33,6 +33,10 @@ Keep the regular UI focused on the user-facing build and repository experience, 
 
 Keep destructive build-history cleanup in the administrator CLI rather than the UI while authorization remains a shared bearer token without roles. Individual deletion and bulk cleanup remove only completed run records, their stage records, and artifact directories scoped to each run ID, never published packages; bulk cleanup requires confirmation unless explicitly bypassed for automation. Active runs are preserved.
 
+## Live page updates
+
+Pages poll; the server does not push. The UI and the workers may be separate processes that share only the database, so a push channel would have to poll it too. `web.ResponseCache` answers every watcher of an address from one copy for a second, with an ETag so that an unchanged copy costs a 304. Database reads therefore grow with the number of builds being watched, not with the number of watchers. Live log streaming is deferred; it should fetch appended output rather than rewrite or resend whole logs.
+
 ## Web page layout
 
 All top-level web pages (Builds, API, Instance info) and the repository page share one layout defined in `writeNavigation` in `internal/web/pages.go`: content width, margins, and reserved scrollbar space, emitted together with the tab bar. Individual pages style only their own content and must not set `body` width or margins; otherwise the content visibly jumps when switching tabs. `TestPagesShareLayoutSoTabSwitchesDoNotJump` guards this.

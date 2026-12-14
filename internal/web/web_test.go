@@ -44,6 +44,10 @@ func (testStore) LatestRunStatuses(context.Context, string) (map[string]string, 
 	return map[string]string{strings.Repeat("a", 40): "succeeded", strings.Repeat("b", 40): "failed"}, nil
 }
 
+func (s testStore) RecentRunStatuses(ctx context.Context, id string, _ int) (map[string]string, error) {
+	return s.LatestRunStatuses(ctx, id)
+}
+
 func (testStore) StageLogs(_ context.Context, runID, name string) (map[string]string, bool, error) {
 	if runID != "run-1" || name != "build" {
 		return nil, false, nil
@@ -131,6 +135,21 @@ func (q *testQueue) HasActiveBuild(_ context.Context, repositoryURL, commit stri
 	return false, nil
 }
 
+func (q *testQueue) BuildJobStates(_ context.Context, repositoryURL string) (map[string]string, error) {
+	states := map[string]string{}
+	for _, request := range q.requests {
+		if request.RepositoryURL == repositoryURL {
+			states[request.Commit] = "queued"
+		}
+	}
+	for _, item := range q.blocked {
+		if item.RepositoryURL == repositoryURL {
+			states[item.Commit] = "blocked"
+		}
+	}
+	return states, nil
+}
+
 func (q *testQueue) BuildQueueStats(context.Context) (build.QueueStats, error) {
 	return q.stats, nil
 }
@@ -155,7 +174,7 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		!strings.Contains(response.Body.String(), `id="start-build"`) ||
 		!strings.Contains(response.Body.String(), "Build this commit") ||
 		!strings.Contains(response.Body.String(), "data.active") ||
-		!strings.Contains(response.Body.String(), "A build for this commit is already queued or running.") ||
+		!strings.Contains(response.Body.String(), "is queued and waiting for a worker.") ||
 		!strings.Contains(response.Body.String(), "async function enqueueBuild") ||
 		!strings.Contains(response.Body.String(), "function updateSelectionURL") ||
 		!strings.Contains(response.Body.String(), "'/builds/' + encodeURIComponent(repositoryID)") ||
@@ -628,7 +647,7 @@ func TestRunDetailListsPackagesAndSourceLinks(t *testing.T) {
 func TestHandlerServesBuildPageAndSharedAssets(t *testing.T) {
 	handler := Handler{Store: testStore{}}
 	for path, want := range map[string]string{
-		"/runs/run-1":     "buildCard(build, false)",
+		"/runs/run-1":     "showBuilds(container, [build], false)",
 		"/assets/app.js":  "function buildCard(",
 		"/assets/app.css": ".package-columns",
 	} {

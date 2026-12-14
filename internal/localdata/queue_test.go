@@ -258,3 +258,24 @@ func TestBuildQueueConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 		t.Fatalf("concurrent claims = %+v and %+v; want exactly one worker to claim the job", first, second)
 	}
 }
+
+func TestBuildJobStatesCoverOneRepository(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, request := range []build.TriggerRequest{
+		{RepositoryURL: "https://example.test/a", Commit: "one"},
+		{RepositoryURL: "https://example.test/b", Commit: "two"},
+	} {
+		if _, err := store.EnqueueBuild(ctx, request, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	states, err := store.BuildJobStates(ctx, "https://example.test/a")
+	if err != nil || len(states) != 1 || states["one"] != "queued" {
+		t.Fatalf("states = %v, %v", states, err)
+	}
+}

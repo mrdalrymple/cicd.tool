@@ -29,6 +29,7 @@ func (h Handler) cancel(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	count, err := h.Queue.CancelBuilds(request.Context())
+	h.Cache.forget()
 	if err != nil {
 		http.Error(writer, err.Error(), http.StatusInternalServerError)
 		return
@@ -55,17 +56,27 @@ func (h Handler) repositoryAPI(writer http.ResponseWriter, request *http.Request
 		http.NotFound(writer, request)
 		return
 	}
-	repositories, err := h.Store.Repositories(request.Context())
+	// The polled routes find the repository inside the shared response.
+	switch {
+	case len(parts) == 2 && parts[1] == "build-statuses":
+		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+			return h.buildStatuses(ctx, parts[0])
+		})
+		return
+	case len(parts) == 4 && parts[1] == "commits" && parts[3] == "builds":
+		if !validCommitSHA(parts[2]) {
+			http.Error(writer, "invalid commit SHA", http.StatusBadRequest)
+			return
+		}
+		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+			return h.commitBuilds(ctx, parts[0], parts[2])
+		})
+		return
+	}
+	repository, err := h.repository(request.Context(), parts[0])
 	if err != nil {
 		http.Error(writer, err.Error(), http.StatusInternalServerError)
 		return
-	}
-	var repository build.Repository
-	for _, candidate := range repositories {
-		if candidate.ID == parts[0] {
-			repository = candidate
-			break
-		}
 	}
 	if repository.ID == "" {
 		http.NotFound(writer, request)
@@ -77,8 +88,6 @@ func (h Handler) repositoryAPI(writer http.ResponseWriter, request *http.Request
 		writeJSON(writer, http.StatusOK, repository)
 	case len(parts) == 2 && parts[1] == "commits":
 		h.repositoryCommits(writer, request, repository)
-	case len(parts) == 4 && parts[1] == "commits" && parts[3] == "builds":
-		h.commitBuilds(writer, request, repository, parts[2])
 	default:
 		http.NotFound(writer, request)
 	}
@@ -127,28 +136,81 @@ func (h Handler) repositoryCommits(writer http.ResponseWriter, request *http.Req
 	writeJSON(writer, http.StatusOK, map[string]any{"commits": commits, "build_status": buildStatus})
 }
 
-func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request, repository build.Repository, commit string) {
-	if !validCommitSHA(commit) {
-		http.Error(writer, "invalid commit SHA", http.StatusBadRequest)
-		return
-	}
-	runs, err := h.Store.RunsForCommit(request.Context(), repository.ID, commit)
+// repository returns the registered repository with an ID, or a zero value.
+func (h Handler) repository(ctx context.Context, id string) (build.Repository, error) {
+	repositories, err := h.Store.Repositories(ctx)
 	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
-		return
+		return build.Repository{}, err
 	}
-	active := false
-	var blocked *build.BlockedBuild
-	if h.Queue != nil {
-		active, err = h.Queue.HasActiveBuild(request.Context(), repository.URL, commit)
-		if err != nil {
-			http.Error(writer, err.Error(), http.StatusInternalServerError)
-			return
+	for _, candidate := range repositories {
+		if candidate.ID == id {
+			return candidate, nil
 		}
-		all, err := h.Queue.BlockedBuilds(request.Context())
+	}
+	return build.Repository{}, nil
+}
+
+func (h Handler) jobStates(ctx context.Context, repositoryURL string) (map[string]string, error) {
+	if h.Queue == nil {
+		return map[string]string{}, nil
+	}
+	return h.Queue.BuildJobStates(ctx, repositoryURL)
+}
+
+// polledRuns bounds the runs read for the commit list's status icons.
+const polledRuns = 500
+
+// buildStatuses says how the commits of a repository are building. A queued
+// or running job outranks the recorded result of an earlier build.
+func (h Handler) buildStatuses(ctx context.Context, repositoryID string) (any, error) {
+	repository, err := h.repository(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if repository.ID == "" {
+		return nil, httpError{http.StatusNotFound, "no such repository"}
+	}
+	statuses, err := h.Store.RecentRunStatuses(ctx, repository.ID, polledRuns)
+	if err != nil {
+		return nil, err
+	}
+	if statuses == nil {
+		statuses = map[string]string{}
+	}
+	states, err := h.jobStates(ctx, repository.URL)
+	if err != nil {
+		return nil, err
+	}
+	for commit, state := range states {
+		if state == "queued" || state == "running" {
+			statuses[commit] = state
+		}
+	}
+	return map[string]any{"build_status": statuses}, nil
+}
+
+func (h Handler) commitBuilds(ctx context.Context, repositoryID, commit string) (any, error) {
+	repository, err := h.repository(ctx, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if repository.ID == "" {
+		return nil, httpError{http.StatusNotFound, "no such repository"}
+	}
+	runs, err := h.Store.RunsForCommit(ctx, repository.ID, commit)
+	if err != nil {
+		return nil, err
+	}
+	states, err := h.jobStates(ctx, repository.URL)
+	if err != nil {
+		return nil, err
+	}
+	state := states[commit]
+	var blocked *build.BlockedBuild
+	if state == "blocked" {
+		all, err := h.Queue.BlockedBuilds(ctx)
 		if err != nil {
-			http.Error(writer, err.Error(), http.StatusInternalServerError)
-			return
+			return nil, err
 		}
 		for _, item := range all {
 			if item.RepositoryURL == repository.URL && item.Commit == commit {
@@ -159,20 +221,19 @@ func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request,
 	}
 	details := make([]buildDetail, 0, len(runs))
 	for _, run := range runs {
-		detail, err := h.buildDetail(request.Context(), run, repository.URL)
+		detail, err := h.buildDetail(ctx, run, repository.URL)
 		if err != nil {
-			http.Error(writer, err.Error(), http.StatusInternalServerError)
-			return
+			return nil, err
 		}
 		details = append(details, detail)
 	}
 	// Offered even without builds, for the commit about to be built.
 	commitURL, err := h.commitURL(repository.URL, commit)
 	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"builds": details, "active": active, "blocked": blocked, "commit_url": commitURL})
+	return map[string]any{"builds": details, "active": state != "", "state": state,
+		"blocked": blocked, "commit_url": commitURL}, nil
 }
 
 func validCommitSHA(value string) bool {
@@ -207,39 +268,36 @@ func (h Handler) runDetail(writer http.ResponseWriter, request *http.Request) {
 		http.NotFound(writer, request)
 		return
 	}
-	runs, err := h.Store.Runs(request.Context(), id)
+	h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+		return h.run(ctx, id)
+	})
+}
+
+func (h Handler) run(ctx context.Context, id string) (any, error) {
+	runs, err := h.Store.Runs(ctx, id)
 	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 	if len(runs) == 0 {
-		http.NotFound(writer, request)
-		return
-	}
-	repositories, err := h.Store.Repositories(request.Context())
-	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, httpError{http.StatusNotFound, "no such build"}
 	}
 	// The repository may have been unregistered since the build ran.
-	var repository *runRepository
-	repositoryURL := ""
-	for _, candidate := range repositories {
-		if candidate.ID == runs[0].Repository {
-			repository = &runRepository{ID: candidate.ID, FullName: candidate.FullName, URL: candidate.URL}
-			repositoryURL = candidate.URL
-			break
-		}
-	}
-	detail, err := h.buildDetail(request.Context(), runs[0], repositoryURL)
+	registered, err := h.repository(ctx, runs[0].Repository)
 	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
-	writeJSON(writer, http.StatusOK, struct {
+	var repository *runRepository
+	if registered.ID != "" {
+		repository = &runRepository{ID: registered.ID, FullName: registered.FullName, URL: registered.URL}
+	}
+	detail, err := h.buildDetail(ctx, runs[0], registered.URL)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
 		buildDetail
 		Repository *runRepository `json:"repository"`
-	}{buildDetail: detail, Repository: repository})
+	}{buildDetail: detail, Repository: repository}, nil
 }
 
 type runRepository struct {
@@ -249,19 +307,19 @@ type runRepository struct {
 }
 
 func (h Handler) stageLogs(writer http.ResponseWriter, request *http.Request, runID, stage string) {
-	logs, found, err := h.Store.StageLogs(request.Context(), runID, stage)
-	if err != nil {
-		http.Error(writer, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if !found {
-		http.NotFound(writer, request)
-		return
-	}
-	if logs == nil {
-		logs = map[string]string{}
-	}
-	writeJSON(writer, http.StatusOK, map[string]any{"logs": logs})
+	h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+		logs, found, err := h.Store.StageLogs(ctx, runID, stage)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, httpError{http.StatusNotFound, "no such stage"}
+		}
+		if logs == nil {
+			logs = map[string]string{}
+		}
+		return map[string]any{"logs": logs}, nil
+	})
 }
 
 func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
@@ -302,6 +360,8 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, err.Error(), status)
 		return
 	}
+	// Also after a conflict, so the page sees the build that caused it.
+	h.Cache.forget()
 	if !added {
 		http.Error(writer, "build for this commit is already queued, running, or blocked", http.StatusConflict)
 		return
@@ -310,15 +370,13 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (h Handler) blockedBuilds(writer http.ResponseWriter, request *http.Request) {
-	blocked := []build.BlockedBuild{}
-	if h.Queue != nil {
-		var err error
-		if blocked, err = h.Queue.BlockedBuilds(request.Context()); err != nil {
-			http.Error(writer, err.Error(), http.StatusInternalServerError)
-			return
+	h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+		blocked := []build.BlockedBuild{}
+		if h.Queue == nil {
+			return blocked, nil
 		}
-	}
-	writeJSON(writer, http.StatusOK, blocked)
+		return h.Queue.BlockedBuilds(ctx)
+	})
 }
 
 func (h Handler) resolveBlocked(
@@ -339,6 +397,7 @@ func (h Handler) resolveBlocked(
 		return
 	}
 	found, err := resolve(request.Context(), input.RepositoryURL, input.Commit)
+	h.Cache.forget()
 	if err != nil {
 		http.Error(writer, err.Error(), http.StatusInternalServerError)
 		return

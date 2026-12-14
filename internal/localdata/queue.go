@@ -82,6 +82,29 @@ func (s *Store) HasActiveBuild(ctx context.Context, repositoryURL, commit string
 	return active, nil
 }
 
+// BuildJobStates returns the state of each commit of a repository that has a
+// queued, running, or blocked job.
+func (s *Store) BuildJobStates(ctx context.Context, repositoryURL string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT commit_sha,status FROM build_queue
+		WHERE status IN ('queued','running','blocked') AND repository_url=?`, repositoryURL)
+	if err != nil {
+		return nil, fmt.Errorf("list build jobs of %q: %w", repositoryURL, err)
+	}
+	defer rows.Close()
+	states := map[string]string{}
+	for rows.Next() {
+		var commit, state string
+		if err := rows.Scan(&commit, &state); err != nil {
+			return nil, fmt.Errorf("read build job of %q: %w", repositoryURL, err)
+		}
+		states[commit] = state
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate build jobs of %q: %w", repositoryURL, err)
+	}
+	return states, nil
+}
+
 func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.Duration) (BuildJob, bool, error) {
 	if workerID == "" || lease <= 0 {
 		return BuildJob{}, false, fmt.Errorf("worker ID and positive lease duration are required")

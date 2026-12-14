@@ -359,8 +359,20 @@ func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) 
 // LatestRunStatuses returns the status of the most recently started run of each
 // commit in a repository. Commits without a run are absent.
 func (s *Store) LatestRunStatuses(ctx context.Context, repositoryID string) (map[string]string, error) {
+	return s.runStatuses(ctx, repositoryID, -1)
+}
+
+// RecentRunStatuses is LatestRunStatuses over only the newest runs, for
+// callers that ask often.
+func (s *Store) RecentRunStatuses(ctx context.Context, repositoryID string, limit int) (map[string]string, error) {
+	return s.runStatuses(ctx, repositoryID, limit)
+}
+
+// runStatuses reads at most limit of a repository's newest runs; a negative
+// limit reads them all.
+func (s *Store) runStatuses(ctx context.Context, repositoryID string, limit int) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT commit_sha,status FROM runs
-		WHERE repository_id=? ORDER BY julianday(started_at) DESC`, repositoryID)
+		WHERE repository_id=? ORDER BY julianday(started_at) DESC LIMIT ?`, repositoryID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list build statuses for repository %q: %w", repositoryID, err)
 	}
