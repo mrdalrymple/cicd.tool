@@ -206,7 +206,7 @@ Kubernetes, Windows physical-worker dispatch, hosted database and storage integr
 Cleanup is an administrator CLI operation. The UI has no delete action or role-based permissions. The workspace defaults to `CICD_WORKSPACE`; run `cicd runs --help` for syntax and examples.
 
 ```text
-cicd -w <workspace> runs delete <run-id>     # one completed run, with its stage outputs and artifacts
+cicd -w <workspace> runs delete <run-id>     # one completed run and its stage outputs; packages are kept
 cicd -w <workspace> runs clear               # all completed runs; asks for confirmation
 cicd -w <workspace> runs clear --yes         # same, without the prompt
 ```

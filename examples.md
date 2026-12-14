@@ -1,6 +1,6 @@
 # Pipeline example
 
-This is the working example for the proposed target-repository pipeline format. It demonstrates the intended behavior, but the exact file name, YAML schema, and expression syntax are not yet finalized. Package dependency and publication syntax below is especially provisional. See [requirements.md](requirements.md) for authoritative requirements and open questions, and [docs/architecture.md](docs/architecture.md) for design boundaries.
+This is the working example for the proposed target-repository pipeline format. It demonstrates the intended behavior, but the exact file name, YAML schema, and expression syntax are not yet finalized. See [requirements.md](requirements.md) for authoritative requirements and open questions, and [docs/architecture.md](docs/architecture.md) for design boundaries.
 
 The proposed file location is `.cicd/pipeline.yaml`.
 
@@ -62,10 +62,9 @@ stages:
     outbox:
       - build/bin/mytool-installer
 
-artifacts:
-  release:
-    package: acme/mytool
-    version: "${{ build.version }}"
+packages:
+  acme/mytool:
+    version: "1.0.0"
     files:
       - from: build/mytool*
         to: raw_binaries/
@@ -79,16 +78,16 @@ artifacts:
 - `stages` is a mapping; declaration order has no execution meaning.
 - The `installer` stage depends on `build` because its `inbox.binaries` refers to `build`. It receives all files declared in `build.outbox`; the consumer does not repeat the file list.
 - `${{ inbox.binaries }}` represents the mounted input location for that alias. The runner resolves it safely for the command environment; pipelines should not hard-code workspace paths.
-- `outbox` declares which files a stage preserves for downstream stages and artifacts. Paths are relative to the stage's source checkout.
-- `artifacts.release` declares a package, selects files from stage outputs, and maps them to paths inside the package. `/` means the package root. Declaring the artifact implicitly makes it available for storage/consumption according to control-repo policy; no separate `publish` block is needed. The control repo, not this pipeline, chooses package format, storage backend, and destination.
-- `dependencies` uses a logical package coordinate (`namespace/name`) and an artifact label, not a Git URL. A human-readable release label such as `2.4.1` and a content-addressed package SHA such as `sha256:...` are both valid selectors. The digest acts as an implicit, immutable label and selects that exact package content.
+- `outbox` declares which files a stage preserves for downstream stages and packages. Paths are relative to the stage's source checkout.
+- `packages.acme/mytool` declares a package named `acme/mytool`, selects files from stage outputs, and maps them to paths inside the package. `/` means the package root. Declaring it publishes it to the package store once all stages succeed; there is no separate `publish` block.
+- `dependencies` names a package and a selector, not a Git URL. `version` is a label (`2.4.1`), `commit:<sha or unique prefix>`, or `sha256:<digest>`.
 - A declared package dependency can be bound to a stage inbox alias. The runner materializes the resolved package and exposes its location through `${{ inbox.shared-library }}`; the consumer does not need to know the package registry URL or local workspace path.
-- When a human-readable label is selected, the system records and logs both that requested label and the actual resolved package digest. The digest is included in the build's effective input identity.
+- The worker resolves dependencies before any stage runs and records the requested selector, resolved digest and producing commit; the consuming stage's inbox log shows them. A dependency that cannot be resolved blocks the job.
 - If `build.version` is injected into the build command or binary, its resolved value is a build input and contributes to effective build identity. More generally, identity includes all resolved non-secret parameters and input package digests; changing any of them creates a distinct build identity. A version used only as package metadata need not change the compiled build identity, though it remains recorded as package metadata.
 - The control-repo workflow orchestrator supplies `build.version` using a configurable versioning function/policy evaluated before execution. The target pipeline consumes that value; branch/tag-to-version rules belong to the control repo.
 - Version generation should be deterministic for the same immutable trigger context and policy revision. If a version function uses mutable data such as the current time, that resolved value must be captured as an explicit input.
-- The package name and version label are metadata on the artifact declaration. The control repo maps that package namespace to a configured package catalog/registry and storage backend. The system records the producing repository, commit, run, package contents, and immutable digests.
-- The package coordinate is a stable product identity that is independent of the source repository URL. The control repo/catalog owns the mapping from a package namespace to its authorized publisher(s) and storage location.
+- A version label moves to the newest publish, and only a build of the default branch's head moves it. Every successful build still publishes, reachable by `commit:` or `sha256:`. The store records the producing repository, commit, run, files, and digest.
+- The package name is independent of the source repository URL. The first repository to publish a name owns it until `package transfer` changes the owner.
 - The stages run in dependency order. Independent stages have no implied ordering and may be scheduled according to available capacity.
 - Each stage reports container setup (reusing the repository's existing image for that Dockerfile and platform or building it when absent, then starting the container), inbox transfer into the running container, user steps, and output stashing as separate UI phases. Inbox files are read-only. Errors are attributed to the phase that failed; final package storage errors are reported as artifact stashing.
 - A `container.dockerfile` selects the stage image build input, not a particular build mechanism. By default, the service detects Docker and runs the stage in the local Docker engine. Image building and stage execution are pluggable; advanced installations can route Linux work to Kubernetes and Windows container work to registered Windows agents.
@@ -104,14 +103,14 @@ The initial local runner consumes this provisional schema from `.cicd/pipeline.y
 - Before building, the runner checks the local Docker image store for the image's reference (by default `<prefix>/<repository path>/<name>:<os>-<arch>-<hash>`) and skips the build when it already exists. The UI records container setup, inbox transfer, user steps, and output stashing independently, including phase-specific errors.
 - The runner makes a fresh source copy for each stage and mounts it into the container (at `/workspace` for Linux or `C:\workspace` for Windows). It places each upstream outbox in the stage inbox, which is mounted read-only, then executes Linux `steps` using `sh -ec` or Windows `steps` using PowerShell. It substitutes `${{ inbox.<alias> }}` with the corresponding container path in step text.
 - `outbox` patterns are relative to the stage's source copy. Only matched files are retained and transferred to dependent stages. Unmatched patterns and paths escaping the checkout fail the run.
-- Each stage's outputs are stored at `<workspace>/artifacts/<run-id>/stages/<stage-name>`. Declared artifact mappings select files from those outputs; the resulting package contents are stored at `<workspace>/artifacts/<run-id>/artifacts/<artifact-name>`. The package/version fields are recorded in pipeline syntax but do not yet configure storage destinations or a package catalog.
+- Each stage's outputs are stored at `<workspace>/artifacts/<run-id>/stages/<stage-name>`. Packages are published to `<workspace>/packages` unless `package_store` or `CICD_PACKAGE_STORE` points elsewhere.
 - Git repositories can be added/refreshed and their cached branches inspected with `cicd repo add`, `cicd repo refresh`, and `cicd repo list`. Git maintains workspace-local mirrors, fetches remote refs, and supplies branch heads; hosting APIs are not used for repository discovery. `cicd run` accepts a repository URL and a branch, tag, `HEAD`, or commit SHA (resolved to a full SHA before queueing); `cicd runs` shows run and stage results. Before a build, the service refreshes refs and ensures the requested commit is available. These commands execute locally and require a reachable Docker daemon.
 - Start `cicd -w <workspace> serve worker --worker-concurrency <n>` to execute persisted build-queue jobs. It defaults to two concurrent builds (or `build_concurrency` from workspace config). Worker claims use renewable leases; an interrupted job is eligible for retry after its lease expires, so jobs may execute at least once.
 - `cicd -w <workspace> serve webhook` listens on loopback at `/github/webhook` by default. Configure `CICD_WEBHOOK_SECRET` in the process environment and expose the listener through suitable network routing before configuring GitHub. Pushes to the control repo fast-forward the local control checkout; other GitHub push events are signature-checked, validated, deduplicated, and added to the database queue. The worker must be running to execute those builds. Deleted-ref webhook policy remains open (the current adapter rejects deleted push events).
 - `cicd -w <workspace> serve poll --poll-interval <duration>` is an alternative when webhooks are difficult to configure. It polls all registered branch heads every five minutes by default (for example, pass `1m` to check every minute), queues builds for changed heads after the initial baseline, and caps concurrent repository refreshes at four. It does not execute builds; the worker does.
 
-This is not a finalized pipeline contract. In particular, package `dependencies` are validated as references but are not resolved by the runner. Runs currently execute inline rather than through an asynchronous queue. Kubernetes and hosted execution are not part of this local Docker runner.
+This is not a finalized pipeline contract. Expressions such as `${{ build.version }}` are not yet evaluated, and package labels containing them are rejected. Kubernetes and hosted execution are not part of this local Docker runner.
 
-The exact package coordinate rules, registry/catalog implementation, authorization model, package declaration schema, and version-function configuration remain open. Human version labels may be mutable according to registry policy, so the system resolves them to an immutable package digest before execution and records that digest in the build-input manifest. A digest selector already identifies immutable content. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
+Remote package stores, publisher authorization, and version-function configuration remain open. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
 
-The CLI validator checks stage inbox references and dependency ordering (including cycle and missing-reference errors). The Phase 2 local runner supports the execution subset described above, but does not implement package resolution, expressions, or configurable artifact publication. The parser's acceptance of this example is not confirmation of the provisional YAML syntax as a permanent interface.
+The CLI validator checks stage inbox references, dependency ordering, and the `packages` and `dependencies` blocks. The parser's acceptance of this example is not confirmation of the provisional YAML syntax as a permanent interface.
