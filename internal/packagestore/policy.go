@@ -42,6 +42,9 @@ type Override struct {
 type Settings struct {
 	Default   Policy     `yaml:"default,omitempty"`
 	Overrides []Override `yaml:"overrides,omitempty"`
+	// MaxConversions is how many downloads one server converts at once; 0
+	// takes DefaultConversions.
+	MaxConversions int `yaml:"max_conversions,omitempty"`
 }
 
 // apply lays the set fields of another policy over this one. A new method
@@ -100,6 +103,9 @@ func (p Policy) validate() error {
 
 // Validate checks the settings. Errors name the offending entry.
 func (s Settings) Validate() error {
+	if s.MaxConversions < 0 {
+		return fmt.Errorf("package_storage.max_conversions %d must be at least 1", s.MaxConversions)
+	}
 	if err := s.base().validate(); err != nil {
 		return fmt.Errorf("package_storage.default: %w", err)
 	}

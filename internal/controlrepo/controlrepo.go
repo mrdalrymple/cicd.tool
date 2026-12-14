@@ -207,6 +207,16 @@ func (r *Repository) PackagePolicy(name string) (packagestore.Policy, error) {
 	return registry.PackageStorage.For(name), nil
 }
 
+// ConversionLimit returns how many downloads to convert at once, or 0 when the
+// control repo does not say.
+func (r *Repository) ConversionLimit() (int, error) {
+	registry, _, err := r.cachedRegistry()
+	if err != nil {
+		return 0, err
+	}
+	return registry.PackageStorage.MaxConversions, nil
+}
+
 // cachedRegistry reads the registry again only when the file changes. fresh
 // reports that this call read it.
 func (r *Repository) cachedRegistry() (registry Registry, fresh bool, err error) {

@@ -77,13 +77,16 @@ func TestCommitURLDoesNotWaitForGitOperations(t *testing.T) {
 func TestPackagePolicyComesFromTheRegistry(t *testing.T) {
 	repo := &Repository{path: t.TempDir()}
 	path := filepath.Join(repo.path, RegistryPath)
-	config := "package_storage:\n  default:\n    method: zip\n  overrides:\n    - match: acme/*\n      method: tar.zst\n      download: zip-cached\nrepositories: []\n"
+	config := "package_storage:\n  max_conversions: 7\n  default:\n    method: zip\n  overrides:\n    - match: acme/*\n      method: tar.zst\n      download: zip-cached\nrepositories: []\n"
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	policy, err := repo.PackagePolicy("acme/lib")
 	if err != nil || policy.Method != "tar.zst" || policy.Download != "zip-cached" {
 		t.Fatalf("policy = %+v, %v", policy, err)
+	}
+	if limit, err := repo.ConversionLimit(); err != nil || limit != 7 {
+		t.Fatalf("conversion limit = %d, %v", limit, err)
 	}
 	// Adding a repository rewrites the registry and must keep the settings.
 	registry, err := readRegistry(path)

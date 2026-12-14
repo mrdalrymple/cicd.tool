@@ -156,7 +156,7 @@ func (e Entry) walkTar(wanted map[string]File, check visitor) error {
 		return fmt.Errorf("open package %s: %w", e.Package, err)
 	}
 	defer source.Close()
-	decoder, err := zstd.NewReader(source)
+	decoder, err := zstd.NewReader(source, zstd.WithDecoderConcurrency(1))
 	if err != nil {
 		return fmt.Errorf("open package %s: %w", e.Package, err)
 	}
@@ -288,8 +288,9 @@ var zipLocks sync.Map
 
 // Bundle returns a stored file holding all of a version in the form a download
 // mode asks for, and its extension. An empty path means that no such file is
-// kept, and the version is to be sent with WriteZip.
-func (e Entry) Bundle(ctx context.Context, mode string) (path, extension string, err error) {
+// kept, and the version is to be sent with WriteZip. wait is asked for a turn
+// before a zip is made.
+func (e Entry) Bundle(ctx context.Context, mode string, wait func(context.Context) (func(), error)) (path, extension string, err error) {
 	if e.Archive == MethodZip || (mode == DownloadRaw && e.Archive != "") {
 		return e.archivePath(), "." + e.Archive, nil
 	}
@@ -305,6 +306,11 @@ func (e Entry) Bundle(ctx context.Context, mode string) (path, extension string,
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", "", err
 	}
+	release, err := wait(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
 	// Written beside and renamed, so that no one reads part of it.
 	temporary, err := os.CreateTemp(e.root(), tempPrefix)
 	if err != nil {

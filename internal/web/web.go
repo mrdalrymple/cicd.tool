@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"app/internal/build"
+	"app/internal/packagestore"
 	"app/internal/sourcelink"
 )
 
@@ -59,6 +60,8 @@ type Handler struct {
 	Packages Packages
 	// Policies is optional; without it downloads send what is stored.
 	Policies PackagePolicies
+	// Conversions bounds the zips made for downloads at once; nil does not.
+	Conversions *packagestore.Limiter
 }
 
 // commitURL returns "" when there is no link; linkError says if that is

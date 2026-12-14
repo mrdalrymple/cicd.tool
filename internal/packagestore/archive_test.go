@@ -39,6 +39,8 @@ func publishAs(t *testing.T, policy Policy) Entry {
 	return entry
 }
 
+func noWait(context.Context) (func(), error) { return func() {}, nil }
+
 func zipContents(t *testing.T, data []byte) map[string]string {
 	t.Helper()
 	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -112,7 +114,7 @@ func TestBundleFollowsTheDownloadMode(t *testing.T) {
 		{MethodTarZstd, DownloadZipCached, cachedZip, ".zip"},
 	} {
 		entry := publishAs(t, Policy{Method: test.method})
-		location, extension, err := entry.Bundle(ctx, test.mode)
+		location, extension, err := entry.Bundle(ctx, test.mode, noWait)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +131,7 @@ func TestBundleFollowsTheDownloadMode(t *testing.T) {
 func TestCachedZipIsMadeOnce(t *testing.T) {
 	ctx := context.Background()
 	entry := publishAs(t, Policy{Method: MethodTarZstd})
-	location, _, err := entry.Bundle(ctx, DownloadZipCached)
+	location, _, err := entry.Bundle(ctx, DownloadZipCached, noWait)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +139,7 @@ func TestCachedZipIsMadeOnce(t *testing.T) {
 	if err := os.WriteFile(location, []byte("kept"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	again, _, err := entry.Bundle(ctx, DownloadZipCached)
+	again, _, err := entry.Bundle(ctx, DownloadZipCached, noWait)
 	if data, readErr := os.ReadFile(again); err != nil || readErr != nil || string(data) != "kept" {
 		t.Fatalf("second download = %q, %v, %v", data, err, readErr)
 	}

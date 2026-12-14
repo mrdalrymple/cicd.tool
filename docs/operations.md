@@ -234,6 +234,7 @@ The control repo's `repositories.yaml` sets how package files are stored and dow
 
 ```yaml
 package_storage:
+  max_conversions: 4  # default: a quarter of the cores
   default:
     method: none      # none, zip, or tar.zst
     download: raw     # raw, zip, or zip-cached
@@ -257,6 +258,8 @@ package_storage:
 - `raw`: the stored archive as it is. Loose files are zipped on each download.
 - `zip`: always a zip, made on each download and not kept.
 - `zip-cached`: a zip made on the first download and kept beside the version as `download.zip`, which may be deleted. The UI server needs write access to the store.
+
+`max_conversions` limits how many of these zips one UI server compresses at the same moment, each using about one core; the rest wait their turn. It protects the website and other work on the machine at the cost of slower downloads during a rush. A download on a slow connection does not count while it is sending. Sending a stored archive or cached zip is not limited, and neither is downloading a single file.
 
 The first repository to publish a name owns it, so `transfer` is needed after a repository is renamed or moved. There is no command to remove packages yet.
 

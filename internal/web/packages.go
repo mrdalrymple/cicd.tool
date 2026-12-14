@@ -31,6 +31,8 @@ type Packages interface {
 // PackagePolicies says how a package is to be downloaded.
 type PackagePolicies interface {
 	PackagePolicy(name string) (packagestore.Policy, error)
+	// ConversionLimit returns 0 for the default.
+	ConversionLimit() (int, error)
 }
 
 // pageSize bounds one page of packages, versions, or consuming builds.
@@ -308,12 +310,17 @@ func (w *holdingWriter) release() error {
 func (h Handler) downloadPackage(writer http.ResponseWriter, request *http.Request, name, entryName string) {
 	entry, err := h.Packages.Entry(request.Context(), name, entryName)
 	policy := packagestore.Policy{Download: packagestore.DownloadRaw}
+	limit := 0
 	if err == nil && h.Policies != nil {
 		policy, err = h.Policies.PackagePolicy(name)
+		if err == nil {
+			limit, err = h.Policies.ConversionLimit()
+		}
 	}
 	var stored, extension string
 	if err == nil {
-		stored, extension, err = entry.Bundle(request.Context(), policy.Download)
+		stored, extension, err = entry.Bundle(request.Context(), policy.Download,
+			func(ctx context.Context) (func(), error) { return h.Conversions.Hold(ctx, limit) })
 	}
 	var content *os.File
 	if err == nil && stored != "" {
@@ -332,7 +339,10 @@ func (h Handler) downloadPackage(writer http.ResponseWriter, request *http.Reque
 	}
 	attachment(writer, filename)
 	sent := &countingWriter{writer: writer}
-	if err := entry.WriteZip(request.Context(), sent); err != nil {
+	err = h.Conversions.Stream(request.Context(), limit, sent, func(out io.Writer) error {
+		return entry.WriteZip(request.Context(), out)
+	})
+	if err != nil {
 		if sent.count == 0 {
 			downloadFailed(writer, err)
 			return

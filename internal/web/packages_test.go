@@ -127,6 +127,8 @@ func TestDownloadServesOnlyListedFiles(t *testing.T) {
 
 type fixedPolicy string
 
+func (fixedPolicy) ConversionLimit() (int, error) { return 1, nil }
+
 func (p fixedPolicy) PackagePolicy(string) (packagestore.Policy, error) {
 	return packagestore.Policy{Download: string(p)}, nil
 }
@@ -135,7 +137,8 @@ func TestDownloadAllSendsOneArchive(t *testing.T) {
 	store, entry := publishedStore(t)
 	for _, mode := range []string{"raw", "zip", "zip-cached"} {
 		response := httptest.NewRecorder()
-		Handler{Store: testStore{}, Packages: store, Policies: fixedPolicy(mode)}.ServeHTTP(response,
+		Handler{Store: testStore{}, Packages: store, Policies: fixedPolicy(mode),
+			Conversions: &packagestore.Limiter{}}.ServeHTTP(response,
 			httptest.NewRequest(http.MethodGet, "/api/packages/acme/lib/versions/"+entry.Name+"/download", nil))
 		body := response.Body.Bytes()
 		archive, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
