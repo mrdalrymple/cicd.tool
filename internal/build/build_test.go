@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -108,6 +109,29 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 	// The commit is not the default branch's head, so the version did not move.
 	if _, err := service.Packages.Resolve(context.Background(), "acme/tool", "1.0"); !errors.Is(err, packagestore.ErrNotFound) {
 		t.Fatalf("version label of a non-head build: %v, want not found", err)
+	}
+}
+
+func TestVersionLabelStaysWhenTheHeadMovesDuringTheRun(t *testing.T) {
+	workspace := t.TempDir()
+	commit := strings.Repeat("a", 40)
+	repo := Repository{ID: "git:1", URL: "https://example.com/acme/tool", FullName: "acme/tool", DefaultBranch: "main",
+		Branches: []Branch{{Name: "main", Head: commit}}}
+	packages := packagestore.Local{Root: t.TempDir()}
+	service := Service{
+		Images: fakeImages{}, Workspace: workspace, Store: &memoryStore{repo: repo}, Docker: &fakeDocker{},
+		Git:       &fakeGit{repo: repo, movedHead: strings.Repeat("b", 40)},
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packages,
+	}
+	if _, err := service.Trigger(context.Background(), repo.URL, commit, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := packages.Resolve(context.Background(), "acme/tool", "commit:"+commit); err != nil {
+		t.Fatalf("package was not published: %v", err)
+	}
+	if _, err := packages.Resolve(context.Background(), "acme/tool", "1.0"); !errors.Is(err, packagestore.ErrNotFound) {
+		t.Fatalf("version label of a superseded head: %v, want not found", err)
 	}
 }
 
@@ -417,12 +441,17 @@ type fakeGit struct {
 	repo       Repository
 	operations []string
 	spec       string
+	// movedHead, when set, is the default branch's head after the first refresh.
+	movedHead string
 }
 
 func (g *fakeGit) Refresh(_ context.Context, repositoryURL string) (Repository, error) {
 	g.operations = append(g.operations, "refresh")
 	repo := g.repo
 	repo.URL = repositoryURL
+	if g.movedHead != "" && slices.Index(g.operations, "checkout") >= 0 {
+		repo.Branches = []Branch{{Name: repo.DefaultBranch, Head: g.movedHead}}
+	}
 	return repo, nil
 }
 

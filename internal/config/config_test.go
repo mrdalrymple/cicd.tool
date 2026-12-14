@@ -98,3 +98,24 @@ func TestLoadRejectsUnknownConfigFields(t *testing.T) {
 		t.Fatalf("Load error = %v, want unknown-field error", err)
 	}
 }
+
+func TestPackageStoreSurvivesSaveAndDefaultsToTheWorkspace(t *testing.T) {
+	workspace := t.TempDir()
+	cfg, err := Load(workspace, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.PackageStoreDir(), filepath.Join(workspace, "packages"); got != want {
+		t.Fatalf("default package store = %q, want %q", got, want)
+	}
+	cfg.PackageStore = "shared"
+	if err := Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = Load(workspace, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.PackageStoreDir(), filepath.Join(workspace, "shared"); got != want {
+		t.Fatalf("saved package store = %q, want %q", got, want)
+	}
+}
