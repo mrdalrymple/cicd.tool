@@ -17,6 +17,7 @@ type Store interface {
 	LatestRunStatuses(context.Context, string) (map[string]string, error)
 	Stages(context.Context, string) ([]build.StageRun, error)
 	StageLogs(context.Context, string, string) (map[string]string, bool, error)
+	RunPackages(context.Context, string) ([]build.RunPackage, error)
 }
 
 type RepositoryGit interface {
@@ -83,6 +84,10 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	case (request.URL.Path == "/builds" || strings.HasPrefix(request.URL.Path, "/builds/")) &&
 		request.Method == http.MethodGet:
 		h.serveIndex(writer)
+	case strings.HasPrefix(request.URL.Path, "/runs/") && request.Method == http.MethodGet:
+		h.serveRun(writer, request)
+	case strings.HasPrefix(request.URL.Path, "/assets/") && request.Method == http.MethodGet:
+		serveAsset(writer, request)
 	case strings.HasPrefix(request.URL.Path, "/repositories/") && request.Method == http.MethodGet:
 		h.serveRepository(writer, request)
 	case request.URL.Path == "/api/repositories" && request.Method == http.MethodGet:

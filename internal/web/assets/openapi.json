@@ -139,7 +139,9 @@
     },
     "/api/runs/{runId}": {
       "get": {
-        "tags": ["Builds"], "summary": "Get a run with its stages", "operationId": "getRun",
+        "tags": ["Builds"], "summary": "Get a run with its stages and packages", "operationId": "getRun",
+        "x-used-by-ui": true,
+        "description": "Also returns repository (id, full_name, url), or null when it is no longer registered.",
         "parameters": [{"name": "runId", "in": "path", "required": true, "schema": {"type": "string"}}],
         "responses": {
           "200": {"description": "The run.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunDetail"}}}},
@@ -200,7 +202,8 @@
       "Run": {"type": "object", "properties": {"ID": {"type": "string"}, "Repository": {"type": "string"}, "Commit": {"type": "string"}, "Status": {"type": "string"}, "Trigger": {"type": "string"}, "StartedAt": {"type": "string", "format": "date-time"}, "FinishedAt": {"type": "string", "format": "date-time"}, "Error": {"type": "string"}, "Attempts": {"type": "integer"}, "EffectiveIdentity": {"type": "string"}}},
       "StageRun": {"type": "object", "properties": {"RunID": {"type": "string"}, "Name": {"type": "string"}, "Status": {"type": "string"}, "StartedAt": {"type": "string", "format": "date-time"}, "FinishedAt": {"type": "string", "format": "date-time"}, "Error": {"type": "string"}, "OutputHash": {"type": "string"}, "Phases": {"type": "array", "items": {"$ref": "#/components/schemas/StagePhaseRun"}}}},
       "StagePhaseRun": {"type": "object", "properties": {"name": {"type": "string"}, "status": {"type": "string"}, "started_at": {"type": "string", "format": "date-time"}, "finished_at": {"type": "string", "format": "date-time"}, "detail": {"type": "string"}, "error": {"type": "string"}}},
-      "RunDetail": {"type": "object", "properties": {"run": {"$ref": "#/components/schemas/Run"}, "stages": {"type": "array", "items": {"$ref": "#/components/schemas/StageRun"}}}}
+      "RunDetail": {"type": "object", "properties": {"run": {"$ref": "#/components/schemas/Run"}, "stages": {"type": "array", "items": {"$ref": "#/components/schemas/StageRun"}}, "commit_url": {"type": "string", "description": "The commit's page on its hosting service; empty when unknown."}, "inbox": {"type": "array", "description": "Packages the build consumed.", "items": {"$ref": "#/components/schemas/PackageUse"}}, "outbox": {"type": "array", "description": "Packages the build published.", "items": {"$ref": "#/components/schemas/PackageUse"}}}},
+      "PackageUse": {"type": "object", "properties": {"name": {"type": "string"}, "alias": {"type": "string"}, "selector": {"type": "string"}, "digest": {"type": "string"}, "version": {"type": "string", "description": "Identifies the published package in the store."}, "commit": {"type": "string"}, "commit_url": {"type": "string"}, "producer_run_id": {"type": "string"}, "producer_exists": {"type": "boolean", "description": "False when the producing build's record was deleted."}}}
     }
   },
   "security": [{"bearer": []}]

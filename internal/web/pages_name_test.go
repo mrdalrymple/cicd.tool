@@ -11,6 +11,9 @@ func TestServedAssetsHaveNoNamePlaceholders(t *testing.T) {
 		"repository": repositoryPage,
 		"API docs":   apiDocsPage,
 		"OpenAPI":    string(openAPISpec),
+		"build page": runPage,
+		"script":     sharedScript,
+		"styles":     sharedStyle,
 	}
 	for name, asset := range assets {
 		if strings.Contains(asset, "__PRODUCT__") || strings.Contains(asset, "__COMMAND__") {

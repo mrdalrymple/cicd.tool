@@ -51,6 +51,16 @@ func (testStore) StageLogs(_ context.Context, runID, name string) (map[string]st
 	return map[string]string{"stage_run": "compiled"}, true, nil
 }
 
+func (testStore) RunPackages(_ context.Context, runID string) ([]build.RunPackage, error) {
+	digest := "sha256:" + strings.Repeat("d", 64)
+	return []build.RunPackage{
+		{RunID: runID, Role: build.PackageConsumed, Alias: "lib", Package: "acme/lib", Selector: "1.0",
+			Digest: digest, Commit: strings.Repeat("c", 40), Repository: "https://github.com/acme/lib", ProducerRunID: "run-1"},
+		{RunID: runID, Role: build.PackagePublished, Package: "acme/tool", Selector: "2.0",
+			Digest: digest, Commit: strings.Repeat("a", 40), Repository: "https://github.com/acme/tool", ProducerRunID: runID},
+	}, nil
+}
+
 func (testStore) Stages(context.Context, string) ([]build.StageRun, error) {
 	return []build.StageRun{{
 		RunID: "run-1", Name: "build", Status: "succeeded",
@@ -156,9 +166,10 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 		!strings.Contains(response.Body.String(), "navigator.clipboard.writeText(repository.URL)") ||
 		!strings.Contains(response.Body.String(), "open.target = '_blank'") ||
 		!strings.Contains(response.Body.String(), "open.rel = 'noopener noreferrer'") ||
-		!strings.Contains(response.Body.String(), "Container setup (image/Dockerfile)") ||
-		!strings.Contains(response.Body.String(), "function stageBrowser") ||
-		strings.Contains(response.Body.String(), "Copied repository URL") {
+		strings.Contains(response.Body.String(), "Copied repository URL") ||
+		!strings.Contains(response.Body.String(), `src="/assets/app.js"`) ||
+		!strings.Contains(sharedScript, "Container setup (image/Dockerfile)") ||
+		!strings.Contains(sharedScript, "function stageBrowser") {
 		t.Fatalf("index response does not render repositories: %d %q", response.Code, response.Body.String())
 	}
 
@@ -532,13 +543,13 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 
 func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 	for name, page := range map[string]string{
-		"builds": indexPage, "repository": repositoryPage, "api": apiDocsPage,
+		"builds": indexPage, "repository": repositoryPage, "api": apiDocsPage, "run": runPage,
 	} {
 		if strings.Contains(page, "max-width:1") || strings.Contains(page, "margin:2rem auto") {
 			t.Errorf("%s page sets its own body width; use the shared layout in writeNavigation", name)
 		}
 	}
-	for _, path := range []string{"/", "/api/docs"} {
+	for _, path := range []string{"/", "/api/docs", "/runs/run-1"} {
 		response := httptest.NewRecorder()
 		Handler{Store: testStore{}}.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if !strings.Contains(response.Body.String(), "body{max-width:1250px") {
@@ -584,5 +595,47 @@ func TestCommitBuildsLinkToTheCommitSource(t *testing.T) {
 	want := `"commit_url":"https://github.com/acme/tool/commit/` + sha + `"`
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
 		t.Fatalf("builds = %d %s; want %s", response.Code, response.Body.String(), want)
+	}
+}
+
+func TestRunDetailListsPackagesAndSourceLinks(t *testing.T) {
+	response := httptest.NewRecorder()
+	Handler{Store: testStore{}}.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/runs/run-1", nil))
+	var detail struct {
+		Repository *runRepository `json:"repository"`
+		CommitURL  string         `json:"commit_url"`
+		Inbox      []packageUse   `json:"inbox"`
+		Outbox     []packageUse   `json:"outbox"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("run detail = %d %s: %v", response.Code, response.Body.String(), err)
+	}
+	if detail.Repository == nil || detail.Repository.FullName != "acme/tool" ||
+		detail.CommitURL != "https://github.com/acme/tool/commit/"+strings.Repeat("a", 40) {
+		t.Fatalf("repository = %+v, commit URL = %q", detail.Repository, detail.CommitURL)
+	}
+	if len(detail.Inbox) != 1 || len(detail.Outbox) != 1 {
+		t.Fatalf("inbox = %+v, outbox = %+v", detail.Inbox, detail.Outbox)
+	}
+	consumed := detail.Inbox[0]
+	if consumed.Alias != "lib" || !consumed.ProducerExists ||
+		consumed.Version != strings.Repeat("c", 12)+"-"+strings.Repeat("d", 12) ||
+		consumed.CommitURL != "https://github.com/acme/lib/commit/"+strings.Repeat("c", 40) {
+		t.Fatalf("consumed package = %+v", consumed)
+	}
+}
+
+func TestHandlerServesBuildPageAndSharedAssets(t *testing.T) {
+	handler := Handler{Store: testStore{}}
+	for path, want := range map[string]string{
+		"/runs/run-1":     "buildCard(build, false)",
+		"/assets/app.js":  "function buildCard(",
+		"/assets/app.css": ".package-columns",
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
+			t.Errorf("%s = %d, want it to contain %q", path, response.Code, want)
+		}
 	}
 }

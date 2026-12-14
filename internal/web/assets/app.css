@@ -1,0 +1,33 @@
+body{font:16px system-ui,sans-serif;color:#222}
+button,input{font:inherit}
+.build-icon{display:inline-flex;flex:none;margin-top:.15rem;color:#777}
+.build-icon svg,.info-icon svg{width:1rem;height:1rem}
+.build-icon-succeeded{color:#1a7f37}
+.build-icon-failed{color:#a00}
+.build-icon-running{color:#9a6700}
+.metadata{color:#555;font-size:.85rem}
+.source-link{display:inline-flex;margin-left:.35rem;vertical-align:text-bottom;color:#2463a6}
+.source-link svg{width:1rem;height:1rem}
+article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
+.stage-phase-error,.build-error{color:#a00}
+.build-stages{display:grid;grid-template-columns:14rem minmax(0,1fr);gap:1rem;border-top:1px solid #ddd;padding-top:.75rem}
+.stage-list{display:flex;flex-direction:column;gap:.35rem;margin:0;padding:0;list-style:none}
+.stage-select{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;width:100%;padding:.5rem;text-align:left;overflow-wrap:anywhere;border:1px solid transparent;border-radius:.25rem;background:none;cursor:pointer}
+.stage-select:hover{background:#f2f6fb}
+article h3,.stage-detail h4,.stage-section summary{overflow-wrap:anywhere}
+article h3 .build-icon,.stage-detail h4 .build-icon,.stage-section summary .build-icon{margin:0 0 0 .4rem;vertical-align:text-bottom}
+.stage-detail{min-width:0}
+.stage-detail h4{margin:.25rem 0}
+.stage-section{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;margin:.5rem 0}
+.stage-section summary{cursor:pointer;font-weight:600}
+.stage-section p{margin:.5rem 0;overflow-wrap:anywhere}
+.stage-section pre{max-height:24rem;overflow:auto;margin:.5rem 0 0;padding:.5rem;background:#f6f8fa;border-radius:.25rem;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
+.stage-section pre.stage-phase-error{max-height:10rem}
+.package-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin-bottom:.75rem}
+.package-columns section{min-width:0}
+.package-columns h4{margin:.25rem 0}
+.package-list{margin:0;padding:0;list-style:none}
+.package-list li{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;margin:.35rem 0;overflow-wrap:anywhere}
+.package-list p{margin:.25rem 0 0}
+a{color:#2463a6}
+@media(max-width:850px){.build-stages,.package-columns{grid-template-columns:1fr}}

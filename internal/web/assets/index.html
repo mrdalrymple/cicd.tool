@@ -1,9 +1,8 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>__PRODUCT__</title>
+<link rel="stylesheet" href="/assets/app.css">
 <style>
-body{font:16px system-ui,sans-serif;color:#222}
-button,input{font:inherit}
 .repository-explorer{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
 .explorer-panel{min-width:0;border:1px solid #ddd;border-radius:.4rem;padding:.75rem}
 .explorer-panel h2{font-size:1.1rem;margin:.1rem 0 .75rem}
@@ -17,11 +16,6 @@ button,input{font:inherit}
 .repository-select{flex:1}
 .commit-list li{display:flex;flex-direction:column}
 .commit{display:flex;align-items:flex-start;gap:.4rem;width:100%;overflow-wrap:anywhere}
-.build-icon{display:inline-flex;flex:none;margin-top:.15rem;color:#777}
-.build-icon svg,.info-icon svg{width:1rem;height:1rem}
-.build-icon-succeeded{color:#1a7f37}
-.build-icon-failed{color:#a00}
-.build-icon-running{color:#9a6700}
 .info-icon{display:inline-flex;margin-left:.35rem;vertical-align:middle;color:#555;cursor:help}
 .info-icon[hidden]{display:none}
 .count{font-weight:400;color:#555}
@@ -32,31 +26,13 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 .repository-actions button,.repository-actions a{display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;padding:.2rem;border:0;border-radius:.25rem;background:none;color:inherit;cursor:pointer}
 .repository-actions button:hover,.repository-actions a:hover{color:#2463a6;background:#f2f6fb}
 .repository-actions svg{width:1rem;height:1rem}
-.metadata{color:#555;font-size:.85rem}
-.source-link{display:inline-flex;margin-left:.35rem;vertical-align:text-bottom;color:#2463a6}
-.source-link svg{width:1rem;height:1rem}
 #error{color:#a00}
 #builds-section{margin-top:1.25rem}
-article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
-.stage-phase-error,.build-error{color:#a00}
-.build-stages{display:grid;grid-template-columns:14rem minmax(0,1fr);gap:1rem;border-top:1px solid #ddd;padding-top:.75rem}
-.stage-list{display:flex;flex-direction:column;gap:.35rem;margin:0;padding:0;list-style:none}
-.stage-select{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;width:100%;padding:.5rem;text-align:left;overflow-wrap:anywhere;border:1px solid transparent;border-radius:.25rem;background:none;cursor:pointer}
-.stage-select:hover{background:#f2f6fb}
-article h3,.stage-detail h4,.stage-section summary{overflow-wrap:anywhere}
-article h3 .build-icon,.stage-detail h4 .build-icon,.stage-section summary .build-icon{margin:0 0 0 .4rem;vertical-align:text-bottom}
-.stage-detail{min-width:0}
-.stage-detail h4{margin:.25rem 0}
-.stage-section{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;margin:.5rem 0}
-.stage-section summary{cursor:pointer;font-weight:600}
-.stage-section p{margin:.5rem 0;overflow-wrap:anywhere}
-.stage-section pre{max-height:24rem;overflow:auto;margin:.5rem 0 0;padding:.5rem;background:#f6f8fa;border-radius:.25rem;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
-.stage-section pre.stage-phase-error{max-height:10rem}
 #start-build{margin:.5rem 0}
 #blocked article{border-color:#d9a400;background:#fffaeb}
 #blocked button{margin-right:.5rem}
 #blocked pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
-@media(max-width:850px){.repository-explorer,.build-stages{grid-template-columns:1fr}.scroll-list{max-height:18rem}}
+@media(max-width:850px){.repository-explorer{grid-template-columns:1fr}.scroll-list{max-height:18rem}}
 </style></head><body><!--nav--><main><h1>__PRODUCT__</h1>
 <p id="error" role="status"></p>
 <section id="blocked" aria-label="Blocked builds"></section>
@@ -80,6 +56,7 @@ article h3 .build-icon,.stage-detail h4 .build-icon,.stage-section summary .buil
 <section id="builds-section" hidden><h2>Builds for <code id="selected-commit"></code></h2>
 <button id="start-build" type="button" hidden>Build this commit</button>
 <p id="builds-status" role="status"></p><div id="builds"></div></section>
+<script src="/assets/app.js"></script>
 <script>
 const status = document.getElementById('repository-status');
 const list = document.getElementById('repositories');
@@ -106,149 +83,6 @@ let buildRequest = 0;
 const commitsPerPage = 20;
 let visibleCommitCount = commitsPerPage;
 let buildStatuses = {};
-function shortSHA(sha) { return sha ? sha.slice(0, 12) : ''; }
-// A commit SHA, followed by a link to its source where the host has one.
-function commitReference(sha, url) {
-  const reference = element('span');
-  const code = element('code', '', shortSHA(sha));
-  code.title = sha;
-  reference.append(code);
-  if (url) {
-    const open = element('a', 'source-link');
-    open.href = url;
-    open.target = '_blank';
-    open.rel = 'noopener noreferrer';
-    open.title = 'Open commit source in new tab';
-    open.setAttribute('aria-label', 'Open commit source in new tab');
-    open.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"></path><path d="M10 14 21 3"></path><path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"></path></svg>';
-    reference.append(open);
-  }
-  return reference;
-}
-function phaseLabel(name) {
-  return ({
-    container_setup: 'Container setup (image/Dockerfile)',
-    inbox_transfer: 'Inbox artifact transfer',
-    stage_run: 'Build steps',
-    output_stashing: 'Stage output stashing',
-    artifact_stashing: 'Artifact stashing'
-  })[name] || name.replaceAll('_', ' ');
-}
-// Remembers the chosen stage of each run, so reloading builds keeps it.
-const selectedStages = new Map();
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text) node.textContent = text;
-  return node;
-}
-const circle = '<circle cx="12" cy="12" r="9"></circle>';
-const statusShapes = {
-  succeeded: '<path d="m8 12 3 3 5-6"></path>',
-  failed: '<path d="m9 9 6 6M15 9l-6 6"></path>',
-  running: '<path d="M12 7v5l3 2"></path>'
-};
-// Any other status (none, pending, skipped) shows as an empty circle.
-function setStatusIcon(icon, status, label) {
-  icon.className = 'build-icon build-icon-' + (statusShapes[status] ? status : 'none');
-  icon.title = label;
-  icon.setAttribute('role', 'img');
-  icon.setAttribute('aria-label', label);
-  icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + circle + (statusShapes[status] || '') + '</svg>';
-}
-function statusIcon(status) {
-  const icon = element('span');
-  const label = !status || status === 'pending' ? 'Not run' : status[0].toUpperCase() + status.slice(1);
-  setStatusIcon(icon, status, label);
-  return icon;
-}
-function setBuildIcon(icon, status) {
-  setStatusIcon(icon, status, status ? 'Latest build: ' + status : 'No build');
-}
-function timing(started, finished) {
-  // Unset times arrive as the year-one zero value.
-  const isSet = value => value && !value.startsWith('0001-');
-  if (!isSet(started)) return '';
-  return 'Started ' + new Date(started).toLocaleString() +
-    (isSet(finished) ? ' | Finished ' + new Date(finished).toLocaleString() : '');
-}
-function stageSection(title, stage, phaseName) {
-  const phase = (stage.Phases || []).find(candidate => candidate.name === phaseName);
-  const section = element('details', 'stage-section');
-  const status = phase ? phase.status : '';
-  const summary = element('summary', '', title);
-  summary.append(statusIcon(status));
-  section.append(summary);
-  section.open = phaseName === 'stage_run' || status === 'failed';
-  if (!phase) return section;
-  section.append(element('p', 'metadata', phaseLabel(phase.name) +
-    (timing(phase.started_at, phase.finished_at) ? ' | ' + timing(phase.started_at, phase.finished_at) : '')));
-  if (phase.detail) section.append(element('p', '', phase.detail));
-  if (phase.error) section.append(element('pre', 'stage-phase-error', 'Error: ' + phase.error));
-  return section;
-}
-async function showStage(detail, runID, stage) {
-  const sections = {
-    container_setup: stageSection('Agent', stage, 'container_setup'),
-    inbox_transfer: stageSection('Inbox', stage, 'inbox_transfer'),
-    stage_run: stageSection('Logs', stage, 'stage_run'),
-    output_stashing: stageSection('Outbox', stage, 'output_stashing')
-  };
-  const heading = element('h4', '', stage.Name);
-  heading.append(statusIcon(stage.Status));
-  detail.replaceChildren(heading);
-  const times = timing(stage.StartedAt, stage.FinishedAt);
-  if (times) detail.append(element('p', 'metadata', times));
-  // A failed phase shows its own error; repeat the stage's only if it says more.
-  const reported = (stage.Phases || []).some(phase => phase.error && (stage.Error || '').endsWith(phase.error));
-  if (stage.Error && !reported) detail.append(element('p', 'stage-phase-error', 'Stage error: ' + stage.Error));
-  if (stage.OutputHash) sections.output_stashing.append(element('p', 'metadata', 'Output ' + stage.OutputHash));
-  detail.append(...Object.values(sections));
-  const loading = element('p', 'metadata', 'Loading logs...');
-  sections.stage_run.append(loading);
-  try {
-    const data = await getJSON('/api/runs/' + encodeURIComponent(runID) +
-      '/stages/' + encodeURIComponent(stage.Name) + '/logs');
-    // Another stage may have been selected meanwhile; these nodes are then detached.
-    loading.remove();
-    for (const [name, section] of Object.entries(sections)) {
-      // Strip terminal color codes, which would otherwise show as noise.
-      const text = (data.logs[name] || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
-      if (text) section.append(element('pre', '', text));
-      else if (name === 'stage_run') section.append(element('p', 'metadata', 'No log output recorded.'));
-    }
-  } catch (cause) {
-    loading.className = 'stage-phase-error';
-    loading.textContent = 'Could not load logs: ' + cause.message;
-  }
-}
-function stageBrowser(runID, stages) {
-  const container = element('div', 'build-stages');
-  const list = element('ol', 'stage-list');
-  list.setAttribute('aria-label', 'Stages');
-  const detail = element('section', 'stage-detail');
-  const buttons = new Map();
-  const select = stage => {
-    selectedStages.set(runID, stage.Name);
-    for (const [name, button] of buttons) button.setAttribute('aria-pressed', String(name === stage.Name));
-    showStage(detail, runID, stage);
-  };
-  // Stages arrive in dependency order, with ties broken by name.
-  stages.forEach(stage => {
-    const item = element('li');
-    const button = element('button', 'stage-select');
-    button.type = 'button';
-    button.append(element('span', '', stage.Name), statusIcon(stage.Status));
-    button.addEventListener('click', () => select(stage));
-    buttons.set(stage.Name, button);
-    item.append(button);
-    list.append(item);
-  });
-  container.append(list, detail);
-  select(stages.find(stage => stage.Name === selectedStages.get(runID)) ||
-    stages.find(stage => stage.Status === 'failed') || stages[0]);
-  return container;
-}
 function updateSelectionURL(repositoryID, branch, commit) {
   const url = new URL(location.href);
   let path = '/';
@@ -360,11 +194,6 @@ function selectRepository(repository, updateHistory = true) {
   }
   renderRepositories();
 }
-async function getJSON(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error('Request failed (' + response.status + ')');
-  return response.json();
-}
 async function loadBranch(branch, updateHistory = true) {
   const request = ++branchRequest;
   selectedBranch = branch;
@@ -471,33 +300,7 @@ async function loadBuilds(sha, updateHistory = true) {
     buildsStatus.textContent = data.blocked
       ? 'A new build of this commit is blocked. Retry or dismiss it at the top of the page.'
       : data.active ? 'A build for this commit is already queued or running.' : '';
-    for (const build of data.builds) {
-      const card = document.createElement('article');
-      const heading = document.createElement('h3');
-      heading.textContent = build.run.ID;
-      heading.append(statusIcon(build.run.Status));
-      const metadata = document.createElement('p');
-      metadata.className = 'metadata';
-      metadata.textContent = 'Trigger: ' + build.run.Trigger + ' | Attempts: ' + build.run.Attempts +
-        ' | Started: ' + new Date(build.run.StartedAt).toLocaleString() +
-        (build.run.FinishedAt ? ' | Finished: ' + new Date(build.run.FinishedAt).toLocaleString() : '');
-      const source = element('p', 'metadata', 'Commit ');
-      source.append(commitReference(sha, data.commit_url));
-      card.append(heading, source, metadata);
-      if (build.run.Error) {
-        const runError = document.createElement('p');
-        runError.className = 'build-error';
-        runError.textContent = 'Build error: ' + build.run.Error;
-        card.append(runError);
-      }
-      if (build.run.EffectiveIdentity) {
-        const identity = document.createElement('p');
-        identity.textContent = 'Effective identity: ' + build.run.EffectiveIdentity;
-        card.append(identity);
-      }
-      if (build.stages.length) card.append(stageBrowser(build.run.ID, build.stages));
-      builds.append(card);
-    }
+    for (const build of data.builds) builds.append(buildCard(build, true));
   } catch (cause) {
     if (request !== buildRequest) return;
     buildsStatus.textContent = 'Could not load builds: ' + cause.message;

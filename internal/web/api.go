@@ -157,19 +157,16 @@ func (h Handler) commitBuilds(writer http.ResponseWriter, request *http.Request,
 			}
 		}
 	}
-	type buildDetail struct {
-		Run    build.Run        `json:"run"`
-		Stages []build.StageRun `json:"stages"`
-	}
 	details := make([]buildDetail, 0, len(runs))
 	for _, run := range runs {
-		stages, err := h.Store.Stages(request.Context(), run.ID)
+		detail, err := h.buildDetail(request.Context(), run, repository.URL)
 		if err != nil {
 			http.Error(writer, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		details = append(details, buildDetail{Run: run, Stages: stages})
+		details = append(details, detail)
 	}
+	// Offered even without builds, for the commit about to be built.
 	commitURL, err := h.commitURL(repository.URL, commit)
 	if err != nil {
 		http.Error(writer, err.Error(), http.StatusInternalServerError)
@@ -219,15 +216,36 @@ func (h Handler) runDetail(writer http.ResponseWriter, request *http.Request) {
 		http.NotFound(writer, request)
 		return
 	}
-	stages, err := h.Store.Stages(request.Context(), id)
+	repositories, err := h.Store.Repositories(request.Context())
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// The repository may have been unregistered since the build ran.
+	var repository *runRepository
+	repositoryURL := ""
+	for _, candidate := range repositories {
+		if candidate.ID == runs[0].Repository {
+			repository = &runRepository{ID: candidate.ID, FullName: candidate.FullName, URL: candidate.URL}
+			repositoryURL = candidate.URL
+			break
+		}
+	}
+	detail, err := h.buildDetail(request.Context(), runs[0], repositoryURL)
 	if err != nil {
 		http.Error(writer, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(writer, http.StatusOK, struct {
-		Run    build.Run        `json:"run"`
-		Stages []build.StageRun `json:"stages"`
-	}{Run: runs[0], Stages: stages})
+		buildDetail
+		Repository *runRepository `json:"repository"`
+	}{buildDetail: detail, Repository: repository})
+}
+
+type runRepository struct {
+	ID       string `json:"id"`
+	FullName string `json:"full_name"`
+	URL      string `json:"url"`
 }
 
 func (h Handler) stageLogs(writer http.ResponseWriter, request *http.Request, runID, stage string) {

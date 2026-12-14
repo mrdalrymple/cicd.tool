@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Build - __PRODUCT__</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head><body><!--nav--><main><h1>Build</h1>
+<p id="context" class="metadata"></p>
+<p id="error" class="build-error" role="status"></p>
+<div id="build"></div>
+<script src="/assets/app.js"></script>
+<script>
+const runID = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
+const context = document.getElementById('context');
+const error = document.getElementById('error');
+const container = document.getElementById('build');
+async function load() {
+  try {
+    const build = await getJSON('/api/runs/' + encodeURIComponent(runID));
+    if (build.repository) {
+      const link = element('a', '', build.repository.full_name || build.repository.url);
+      link.href = '/builds/' + encodeURIComponent(build.repository.id);
+      context.replaceChildren('Repository ', link);
+    } else {
+      context.textContent = 'The repository of this build is no longer registered.';
+    }
+    container.replaceChildren(buildCard(build, false));
+  } catch (cause) {
+    error.textContent = cause.status === 404
+      ? 'This build does not exist. Its record may have been deleted.'
+      : 'Could not load the build: ' + cause.message;
+  }
+}
+load();
+</script>
+</main></body></html>

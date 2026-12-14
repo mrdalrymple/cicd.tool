@@ -254,7 +254,7 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 	if err := os.Chmod(temporary, 0o755); err != nil {
 		return Entry{}, fmt.Errorf("open up package directory: %w", err)
 	}
-	name := manifest.Commit[:12] + "-" + strings.TrimPrefix(digest, "sha256:")[:12]
+	name := EntryName(manifest.Commit, digest)
 	destination := filepath.Join(directory, name)
 	if renameErr := os.Rename(temporary, destination); renameErr != nil {
 		existing, err := readEntry(directory, name)
@@ -267,6 +267,16 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 		return existing, nil
 	}
 	return Entry{Manifest: manifest, Name: name, Dir: filepath.Join(destination, filesDir)}, nil
+}
+
+// EntryName is the name of the entry holding the contents with a digest that a
+// commit published, or "" when either is too short to be one.
+func EntryName(commit, digest string) string {
+	hash := strings.TrimPrefix(digest, "sha256:")
+	if len(commit) < 12 || len(hash) < 12 {
+		return ""
+	}
+	return commit[:12] + "-" + hash[:12]
 }
 
 // SetLabel points a label at an entry, moving it if it already exists.

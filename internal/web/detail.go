@@ -1,0 +1,78 @@
+package web
+
+import (
+	"context"
+
+	"app/internal/build"
+	"app/internal/packagestore"
+)
+
+// buildDetail is everything a page shows about one build.
+type buildDetail struct {
+	Run       build.Run        `json:"run"`
+	Stages    []build.StageRun `json:"stages"`
+	CommitURL string           `json:"commit_url"`
+	// Inbox is what the build consumed and Outbox what it published.
+	Inbox  []packageUse `json:"inbox"`
+	Outbox []packageUse `json:"outbox"`
+}
+
+// packageUse is a package a build consumed or published.
+type packageUse struct {
+	Name string `json:"name"`
+	// Alias is the pipeline's name for a consumed package.
+	Alias string `json:"alias,omitempty"`
+	// Selector is the version asked for, or the label a publish moved.
+	Selector string `json:"selector"`
+	Digest   string `json:"digest"`
+	// Version identifies the published package in the store.
+	Version        string `json:"version"`
+	Commit         string `json:"commit"`
+	CommitURL      string `json:"commit_url"`
+	ProducerRunID  string `json:"producer_run_id"`
+	ProducerExists bool   `json:"producer_exists"`
+}
+
+func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL string) (buildDetail, error) {
+	detail := buildDetail{Run: run, Stages: []build.StageRun{}, Inbox: []packageUse{}, Outbox: []packageUse{}}
+	stages, err := h.Store.Stages(ctx, run.ID)
+	if err != nil {
+		return buildDetail{}, err
+	}
+	if len(stages) > 0 {
+		detail.Stages = stages
+	}
+	if repositoryURL != "" {
+		if detail.CommitURL, err = h.commitURL(repositoryURL, run.Commit); err != nil {
+			return buildDetail{}, err
+		}
+	}
+	records, err := h.Store.RunPackages(ctx, run.ID)
+	if err != nil {
+		return buildDetail{}, err
+	}
+	for _, record := range records {
+		use := packageUse{
+			Name: record.Package, Alias: record.Alias, Selector: record.Selector, Digest: record.Digest,
+			Version: packagestore.EntryName(record.Commit, record.Digest),
+			Commit:  record.Commit, ProducerRunID: record.ProducerRunID,
+		}
+		if use.CommitURL, err = h.commitURL(record.Repository, record.Commit); err != nil {
+			return buildDetail{}, err
+		}
+		// An empty ID would list every run.
+		if record.ProducerRunID != "" {
+			producer, err := h.Store.Runs(ctx, record.ProducerRunID)
+			if err != nil {
+				return buildDetail{}, err
+			}
+			use.ProducerExists = len(producer) > 0
+		}
+		if record.Role == build.PackageConsumed {
+			detail.Inbox = append(detail.Inbox, use)
+		} else {
+			detail.Outbox = append(detail.Outbox, use)
+		}
+	}
+	return detail, nil
+}

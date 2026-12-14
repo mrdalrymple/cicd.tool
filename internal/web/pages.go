@@ -20,6 +20,15 @@ var indexTemplate string
 //go:embed assets/repository.html
 var repositoryTemplate string
 
+//go:embed assets/run.html
+var runTemplate string
+
+//go:embed assets/app.js
+var scriptTemplate string
+
+//go:embed assets/app.css
+var styleTemplate string
+
 //go:embed assets/api-docs.html
 var apiDocsTemplate string
 
@@ -37,6 +46,9 @@ var (
 	repositoryPage = productPlaceholders.Replace(repositoryTemplate)
 	apiDocsPage    = productPlaceholders.Replace(apiDocsTemplate)
 	openAPISpec    = []byte(productPlaceholders.Replace(openAPITemplate))
+	runPage        = productPlaceholders.Replace(runTemplate)
+	sharedScript   = productPlaceholders.Replace(scriptTemplate)
+	sharedStyle    = productPlaceholders.Replace(styleTemplate)
 )
 
 func (h Handler) serveIndex(writer http.ResponseWriter) {
@@ -51,6 +63,33 @@ func (h Handler) serveOpenAPI(writer http.ResponseWriter) {
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write(openAPISpec)
+}
+
+func (h Handler) serveRun(writer http.ResponseWriter, request *http.Request) {
+	runID := strings.TrimPrefix(request.URL.Path, "/runs/")
+	if runID == "" || strings.Contains(runID, "/") {
+		http.NotFound(writer, request)
+		return
+	}
+	h.servePage(writer, runPage, "builds")
+}
+
+// serveAsset serves the script and styles the pages share.
+func serveAsset(writer http.ResponseWriter, request *http.Request) {
+	var content, contentType string
+	switch request.URL.Path {
+	case "/assets/app.js":
+		content, contentType = sharedScript, "text/javascript; charset=utf-8"
+	case "/assets/app.css":
+		content, contentType = sharedStyle, "text/css; charset=utf-8"
+	default:
+		http.NotFound(writer, request)
+		return
+	}
+	writer.Header().Set("Content-Type", contentType)
+	// A new release must not run beside the previous release's script.
+	writer.Header().Set("Cache-Control", "no-cache")
+	_, _ = writer.Write([]byte(content))
 }
 
 func (h Handler) serveRepository(writer http.ResponseWriter, request *http.Request) {
