@@ -251,22 +251,57 @@ func (h Handler) versionDetail(ctx context.Context, name, entryName string, page
 
 func (h Handler) downloadPackageFile(writer http.ResponseWriter, request *http.Request, name, entryName, file string) {
 	entry, err := h.Packages.Entry(request.Context(), name, entryName)
-	if err == nil {
-		err = entry.ReadFile(request.Context(), file, func(listed packagestore.File, content io.Reader) error {
-			attachment(writer, path.Base(listed.Path))
-			// Loose files can be read from any point, so resume a download.
-			if seeker, ok := content.(io.ReadSeeker); ok && entry.Archive == "" {
-				http.ServeContent(writer, request, "", entry.PublishedAt, seeker)
-				return nil
-			}
-			writer.Header().Set("Content-Length", strconv.FormatInt(listed.Size, 10))
-			_, err := io.Copy(writer, content)
-			return err
-		})
-	}
 	if err != nil {
 		downloadFailed(writer, err)
+		return
 	}
+	// The file is checked as it is read, so its end is known to be wrong only
+	// after the rest was sent. Holding back the last byte until then keeps a
+	// damaged file from arriving complete.
+	sent := &countingWriter{writer: writer}
+	held := &holdingWriter{writer: sent}
+	err = entry.ReadFile(request.Context(), file, func(listed packagestore.File, content io.Reader) error {
+		attachment(writer, path.Base(listed.Path))
+		writer.Header().Set("Content-Length", strconv.FormatInt(listed.Size, 10))
+		_, err := io.Copy(held, io.LimitReader(content, listed.Size))
+		return err
+	})
+	if err == nil {
+		err = held.release()
+	}
+	if err != nil {
+		if sent.count == 0 {
+			downloadFailed(writer, err)
+			return
+		}
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// holdingWriter passes on all but the last byte written until released.
+type holdingWriter struct {
+	writer io.Writer
+	last   []byte
+}
+
+func (w *holdingWriter) Write(data []byte) (int, error) {
+	if len(data) == 0 {
+		return 0, nil
+	}
+	if err := w.release(); err != nil {
+		return 0, err
+	}
+	if _, err := w.writer.Write(data[:len(data)-1]); err != nil {
+		return 0, err
+	}
+	w.last = append(w.last, data[len(data)-1])
+	return len(data), nil
+}
+
+func (w *holdingWriter) release() error {
+	_, err := w.writer.Write(w.last)
+	w.last = w.last[:0]
+	return err
 }
 
 // downloadPackage sends all of a version's files as one archive.

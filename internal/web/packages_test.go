@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -144,6 +145,48 @@ func TestDownloadAllSendsOneArchive(t *testing.T) {
 		want := "attachment; filename=acme_lib_" + entry.Name + ".zip"
 		if got := response.Header().Get("Content-Disposition"); got != want {
 			t.Fatalf("%s disposition = %q", mode, got)
+		}
+	}
+}
+
+// A recorder would not show this: the client must see the transfer fail.
+func TestDamagedFileDoesNotDownloadAsComplete(t *testing.T) {
+	// Small files sit in the server's buffer; large ones are partly sent.
+	for _, size := range []int{7, 1 << 20} {
+		store := packagestore.Local{Root: t.TempDir()}
+		source := t.TempDir()
+		if err := os.WriteFile(filepath.Join(source, "lib.a"), bytes.Repeat([]byte("a"), size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		entry, err := store.Publish(context.Background(), packagestore.Publication{
+			Package: "acme/lib", Repository: "https://github.com/acme/lib",
+			Commit: strings.Repeat("c", 40), RunID: "run-1", Source: source,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(Handler{Store: testStore{}, Packages: store})
+		defer server.Close()
+		url := server.URL + "/api/packages/acme/lib/versions/" + entry.Name + "/files/lib.a"
+		download := func() (int, []byte, error) {
+			response, err := http.Get(url)
+			if err != nil {
+				return 0, nil, err
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			return response.StatusCode, body, err
+		}
+		if status, body, err := download(); err != nil || status != http.StatusOK || len(body) != size {
+			t.Fatalf("intact %d bytes = %d, %d bytes, %v", size, status, len(body), err)
+		}
+		for _, damaged := range [][]byte{bytes.Repeat([]byte("b"), size), bytes.Repeat([]byte("a"), size+3)} {
+			if err := os.WriteFile(filepath.Join(entry.Dir, "lib.a"), damaged, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if status, body, err := download(); err == nil && status == http.StatusOK {
+				t.Errorf("damaged %d bytes downloaded as complete: %d bytes", size, len(body))
+			}
 		}
 	}
 }
