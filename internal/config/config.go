@@ -21,9 +21,23 @@ type Config struct {
 	DatabaseURL       string       `yaml:"database_url,omitempty"`
 	ArtifactBackend   string       `yaml:"artifact_backend,omitempty"`
 	ArtifactRetention int          `yaml:"artifact_retention_days,omitempty"`
+	PackageStore      string       `yaml:"package_store,omitempty"`
 	BuildConcurrency  int          `yaml:"build_concurrency,omitempty"`
 	QueueSize         int          `yaml:"queue_size,omitempty"`
 	Docker            DockerConfig `yaml:"docker,omitempty"`
+}
+
+// PackageStoreDir is the package store directory: <workspace>/packages unless
+// configured. A relative setting is relative to the workspace.
+func (c Config) PackageStoreDir() string {
+	switch {
+	case c.PackageStore == "":
+		return filepath.Join(c.Workspace, "packages")
+	case filepath.IsAbs(c.PackageStore):
+		return filepath.Clean(c.PackageStore)
+	default:
+		return filepath.Join(c.Workspace, c.PackageStore)
+	}
 }
 
 type DockerConfig struct {
@@ -66,6 +80,9 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	if value := environment(lookup, product.EnvArtifactBackend); value != "" {
 		cfg.ArtifactBackend = value
 	}
+	if value := environment(lookup, product.EnvPackageStore); value != "" {
+		cfg.PackageStore = value
+	}
 	if value := environment(lookup, product.EnvDockerLinuxContext); value != "" {
 		if cfg.Docker.Contexts == nil {
 			cfg.Docker.Contexts = make(map[string]string)
@@ -102,6 +119,7 @@ func Save(cfg Config) error {
 		DatabaseURL       string       `yaml:"database_url,omitempty"`
 		ArtifactBackend   string       `yaml:"artifact_backend,omitempty"`
 		ArtifactRetention int          `yaml:"artifact_retention_days,omitempty"`
+		PackageStore      string       `yaml:"package_store,omitempty"`
 		BuildConcurrency  int          `yaml:"build_concurrency,omitempty"`
 		QueueSize         int          `yaml:"queue_size,omitempty"`
 		Docker            DockerConfig `yaml:"docker,omitempty"`
@@ -110,7 +128,7 @@ func Save(cfg Config) error {
 		AuthTokenRef: cfg.AuthTokenRef, WebhookSecretRef: cfg.WebhookSecretRef,
 		DatabaseURL: cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
-		QueueSize: cfg.QueueSize, Docker: cfg.Docker,
+		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize, Docker: cfg.Docker,
 	})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)

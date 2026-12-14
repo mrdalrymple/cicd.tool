@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"app/internal/imagename"
+	"app/internal/packagestore"
 	"app/internal/pipeline"
 )
 
@@ -22,6 +23,10 @@ var ErrQueueFull = errors.New("build queue is full")
 // ErrInfrastructureUnavailable means a build could not start because the
 // infrastructure it needs is not reachable. Nothing ran and no run is recorded.
 var ErrInfrastructureUnavailable = errors.New("build infrastructure is unavailable")
+
+// ErrDependencyUnavailable means a build could not start because a package it
+// depends on has not been published. Nothing ran and no run is recorded.
+var ErrDependencyUnavailable = errors.New("package dependency is not available")
 
 // BlockedBuild is a queued build held until someone retries or dismisses it.
 type BlockedBuild struct {
@@ -147,6 +152,28 @@ type StageRun struct {
 	Logs map[string]string `json:"-"`
 }
 
+// Roles a package plays in a run.
+const (
+	PackageConsumed  = "consumed"
+	PackagePublished = "published"
+)
+
+// RunPackage records one package a run consumed or published.
+type RunPackage struct {
+	RunID string
+	Role  string
+	// Alias is the pipeline's dependency name; empty for published packages.
+	Alias   string
+	Package string
+	// Selector is what was asked for, or the version label that was moved.
+	Selector string
+	Digest   string
+	// Commit, Repository and ProducerRunID say what produced the package.
+	Commit        string
+	Repository    string
+	ProducerRunID string
+}
+
 type StagePhaseRun struct {
 	Name       string    `json:"name"`
 	Status     string    `json:"status"`
@@ -165,6 +192,17 @@ type Store interface {
 	Runs(context.Context, string) ([]Run, error)
 	Stages(context.Context, string) ([]StageRun, error)
 	ClaimDelivery(context.Context, string) (bool, error)
+	SaveRunPackage(context.Context, RunPackage) error
+	IndexPackage(context.Context, packagestore.Package) error
+}
+
+// PackageStore publishes and finds packages shared between repositories.
+type PackageStore interface {
+	Claim(ctx context.Context, name, repositoryURL string) error
+	Publish(context.Context, packagestore.Publication) (packagestore.Entry, error)
+	SetLabel(ctx context.Context, name, label, entry string) error
+	Resolve(ctx context.Context, name, selector string) (packagestore.Entry, error)
+	Load(ctx context.Context, name string) (packagestore.Package, error)
 }
 
 type RepositoryGit interface {
@@ -211,6 +249,7 @@ type Service struct {
 	Docker    Docker
 	Images    ImageNamer
 	Artifacts ArtifactStore
+	Packages  PackageStore
 	Now       func() time.Time
 }
 
@@ -250,7 +289,7 @@ func (s *Service) Trigger(ctx context.Context, repoURL, commit, trigger string) 
 }
 
 func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (Run, error) {
-	if s.Store == nil || s.Git == nil || s.Docker == nil || s.Artifacts == nil {
+	if s.Store == nil || s.Git == nil || s.Docker == nil || s.Artifacts == nil || s.Packages == nil {
 		return Run{}, fmt.Errorf("build service dependencies are not configured")
 	}
 	repo, err := s.Store.RepositoryByURL(ctx, request.RepositoryURL)
@@ -314,11 +353,19 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		if err := s.checkStageEngines(ctx, prepared); err != nil {
 			return Run{}, errors.Join(err, prepared.remove())
 		}
+		// Resolve once, so every stage of the run sees the same packages.
+		prepared.dependencies, prepareErr = s.resolveDependencies(ctx, prepared.spec)
+		if errors.Is(prepareErr, ErrDependencyUnavailable) {
+			return Run{}, errors.Join(prepareErr, prepared.remove())
+		}
 	}
 	if err := s.Store.SaveRun(ctx, run); err != nil {
 		return Run{}, errors.Join(fmt.Errorf("record run: %w", err), prepared.remove())
 	}
 	err = prepareErr
+	if err == nil {
+		err = s.recordDependencies(ctx, run.ID, prepared)
+	}
 	if err == nil {
 		err = s.execute(ctx, repo, prepared, &run)
 	}
@@ -344,6 +391,8 @@ type preparedRun struct {
 	checkout string
 	spec     *pipeline.Pipeline
 	order    []string
+	// dependencies holds the resolved package of each declared dependency.
+	dependencies map[string]packagestore.Entry
 }
 
 func (p preparedRun) remove() error {
@@ -401,6 +450,50 @@ func (s *Service) checkStageEngines(ctx context.Context, prepared preparedRun) e
 	return nil
 }
 
+func (s *Service) resolveDependencies(ctx context.Context, spec *pipeline.Pipeline) (map[string]packagestore.Entry, error) {
+	resolved := make(map[string]packagestore.Entry, len(spec.Dependencies))
+	var missing []string
+	for _, alias := range sortedKeys(spec.Dependencies) {
+		dependency := spec.Dependencies[alias]
+		entry, err := s.Packages.Resolve(ctx, dependency.Package, dependency.Version)
+		if errors.Is(err, packagestore.ErrNotFound) {
+			missing = append(missing, dependency.Package+"@"+dependency.Version)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve dependency %q: %w", alias, err)
+		}
+		resolved[alias] = entry
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("%w: nothing published matches %s", ErrDependencyUnavailable, strings.Join(missing, ", "))
+	}
+	return resolved, nil
+}
+
+func (s *Service) recordDependencies(ctx context.Context, runID string, prepared preparedRun) error {
+	for _, alias := range sortedKeys(prepared.dependencies) {
+		entry := prepared.dependencies[alias]
+		if err := s.Store.SaveRunPackage(ctx, RunPackage{
+			RunID: runID, Role: PackageConsumed, Alias: alias,
+			Package: entry.Package, Selector: prepared.spec.Dependencies[alias].Version,
+			Digest: entry.Digest, Commit: entry.Commit, Repository: entry.Repository, ProducerRunID: entry.RunID,
+		}); err != nil {
+			return fmt.Errorf("record dependency %q: %w", alias, err)
+		}
+	}
+	return nil
+}
+
+func sortedKeys[V any](values map[string]V) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 func (s *Service) execute(ctx context.Context, repo Repository, prepared preparedRun, run *Run) error {
 	root, checkout, spec, order := prepared.root, prepared.checkout, prepared.spec, prepared.order
 	outputs := make(map[string]string, len(spec.Stages))
@@ -413,7 +506,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		if err := s.Store.SaveStage(ctx, stageRun); err != nil {
 			return fmt.Errorf("record stage %q start: %w", name, err)
 		}
-		outputHash, stagePath, stageErr := s.executeStage(ctx, root, checkout, repo, *run, name, stage, outputs, &stageRun)
+		outputHash, stagePath, stageErr := s.executeStage(ctx, root, checkout, repo, *run, name, stage, prepared, outputs, &stageRun)
 		stageRun.FinishedAt = s.now()
 		if stageErr != nil {
 			stageRun.Status = "failed"
@@ -445,63 +538,132 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 			return fmt.Errorf("stage %q: %w", name, stageErr)
 		}
 	}
-	if err := s.stashArtifacts(ctx, root, run.ID, spec.Artifacts, outputs); err != nil {
+	if err := s.publishPackages(ctx, root, repo, *run, spec.Packages, outputs); err != nil {
 		return fmt.Errorf("artifact stashing: %w", err)
 	}
 	return nil
 }
 
-func (s *Service) stashArtifacts(ctx context.Context, root, runID string, artifacts map[string]pipeline.Artifact, outputs map[string]string) error {
-	for name, artifact := range artifacts {
-		artifactRoot := filepath.Join(root, "artifact-"+safeName(name))
-		if err := os.MkdirAll(artifactRoot, 0o700); err != nil {
-			return fmt.Errorf("create artifact %q: %w", name, err)
+// publishPackages collects every declared package before publishing any, then
+// moves version labels once all of them are stored.
+func (s *Service) publishPackages(ctx context.Context, root string, repo Repository, run Run, packages map[string]pipeline.Package, outputs map[string]string) error {
+	names := sortedKeys(packages)
+	sources := make(map[string]string, len(names))
+	for index, name := range names {
+		source := filepath.Join(root, fmt.Sprintf("package-%d", index))
+		if err := collectPackage(source, name, packages[name], outputs); err != nil {
+			return err
 		}
-		for _, file := range artifact.Files {
-			stageName, sourcePattern, ok := strings.Cut(file.From, "/")
-			if !ok {
-				stageName = file.From
-				sourcePattern = "."
-			}
-			stageOutput, exists := outputs[stageName]
-			if !exists {
-				return fmt.Errorf("artifact %q references unknown stage output %q", name, stageName)
-			}
-			if err := ensureRelative(sourcePattern); err != nil {
-				return fmt.Errorf("artifact %q source path: %w", name, err)
-			}
-			destinationName := strings.TrimPrefix(filepath.ToSlash(file.To), "/")
-			if err := ensureRelative(destinationName); err != nil {
-				return fmt.Errorf("artifact %q destination path: %w", name, err)
-			}
-			matches, err := filepath.Glob(filepath.Join(stageOutput, filepath.FromSlash(sourcePattern)))
-			if err != nil {
-				return fmt.Errorf("artifact %q source pattern %q: %w", name, sourcePattern, err)
-			}
-			if len(matches) == 0 {
-				return fmt.Errorf("artifact %q source pattern %q matched no files", name, sourcePattern)
-			}
-			for _, match := range matches {
-				destination := filepath.Join(artifactRoot, filepath.FromSlash(destinationName))
-				if info, err := os.Stat(match); err != nil {
-					return fmt.Errorf("inspect artifact source: %w", err)
-				} else if info.IsDir() || strings.HasSuffix(file.To, "/") || strings.HasSuffix(file.To, "\\") ||
-					destinationName == "" || strings.ContainsAny(sourcePattern, "*?[") {
-					destination = filepath.Join(destination, filepath.Base(match))
-				}
-				if err := copyPath(match, destination); err != nil {
-					return fmt.Errorf("collect artifact %q: %w", name, err)
-				}
-			}
+		sources[name] = source
+	}
+	// Claim every name first, so a name owned elsewhere publishes nothing.
+	for _, name := range names {
+		if err := s.Packages.Claim(ctx, name, repo.URL); err != nil {
+			return err
 		}
-		if _, _, err := s.Artifacts.Store(ctx, filepath.Join(runID, "artifacts", name), artifactRoot); err != nil {
-			return fmt.Errorf("store artifact %q: %w", name, err)
+	}
+	entries := make(map[string]packagestore.Entry, len(names))
+	for _, name := range names {
+		entry, err := s.Packages.Publish(ctx, packagestore.Publication{
+			Package: name, Repository: repo.URL, Commit: run.Commit, RunID: run.ID, Source: sources[name],
+		})
+		if err != nil {
+			return fmt.Errorf("publish package %q: %w", name, err)
+		}
+		entries[name] = entry
+	}
+	moveLabels, err := s.stillDefaultBranchHead(ctx, repo, run.Commit, packages)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		entry := entries[name]
+		label := ""
+		if version := packages[name].Version; version != "" && moveLabels {
+			if err := s.Packages.SetLabel(ctx, name, version, entry.Name); err != nil {
+				return err
+			}
+			label = version
+		}
+		if err := s.Store.SaveRunPackage(ctx, RunPackage{
+			RunID: run.ID, Role: PackagePublished, Package: name, Selector: label,
+			Digest: entry.Digest, Commit: entry.Commit, Repository: entry.Repository, ProducerRunID: entry.RunID,
+		}); err != nil {
+			return fmt.Errorf("record package %q: %w", name, err)
+		}
+		stored, err := s.Packages.Load(ctx, name)
+		if err != nil {
+			return fmt.Errorf("read package %q: %w", name, err)
+		}
+		if err := s.Store.IndexPackage(ctx, stored); err != nil {
+			return fmt.Errorf("index package %q: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func (s *Service) executeStage(ctx context.Context, root, checkout string, repo Repository, run Run, name string, stage pipeline.Stage, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
+// stillDefaultBranchHead reports whether this build may move version labels.
+// It reads the branches again, because the head may have moved during the run.
+func (s *Service) stillDefaultBranchHead(ctx context.Context, repo Repository, commit string, packages map[string]pipeline.Package) (bool, error) {
+	versioned := false
+	for _, declared := range packages {
+		versioned = versioned || declared.Version != ""
+	}
+	if !versioned || !isDefaultBranchHead(repo, commit) {
+		return false, nil
+	}
+	current, err := s.RefreshRepository(ctx, repo.URL)
+	if err != nil {
+		return false, fmt.Errorf("check the default branch before moving version labels: %w", err)
+	}
+	return isDefaultBranchHead(current, commit), nil
+}
+
+func collectPackage(packageRoot, name string, declared pipeline.Package, outputs map[string]string) error {
+	if err := os.MkdirAll(packageRoot, 0o700); err != nil {
+		return fmt.Errorf("create package %q: %w", name, err)
+	}
+	for _, file := range declared.Files {
+		stageName, sourcePattern, ok := strings.Cut(file.From, "/")
+		if !ok {
+			stageName = file.From
+			sourcePattern = "."
+		}
+		stageOutput, exists := outputs[stageName]
+		if !exists {
+			return fmt.Errorf("package %q references unknown stage output %q", name, stageName)
+		}
+		if err := ensureRelative(sourcePattern); err != nil {
+			return fmt.Errorf("package %q source path: %w", name, err)
+		}
+		destinationName := strings.TrimPrefix(filepath.ToSlash(file.To), "/")
+		if err := ensureRelative(destinationName); err != nil {
+			return fmt.Errorf("package %q destination path: %w", name, err)
+		}
+		matches, err := filepath.Glob(filepath.Join(stageOutput, filepath.FromSlash(sourcePattern)))
+		if err != nil {
+			return fmt.Errorf("package %q source pattern %q: %w", name, sourcePattern, err)
+		}
+		if len(matches) == 0 {
+			return fmt.Errorf("package %q source pattern %q matched no files", name, sourcePattern)
+		}
+		for _, match := range matches {
+			destination := filepath.Join(packageRoot, filepath.FromSlash(destinationName))
+			if info, err := os.Stat(match); err != nil {
+				return fmt.Errorf("inspect package source: %w", err)
+			} else if info.IsDir() || strings.HasSuffix(file.To, "/") || strings.HasSuffix(file.To, "\\") ||
+				destinationName == "" || strings.ContainsAny(sourcePattern, "*?[") {
+				destination = filepath.Join(destination, filepath.Base(match))
+			}
+			if err := copyPath(match, destination); err != nil {
+				return fmt.Errorf("collect package %q: %w", name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) executeStage(ctx context.Context, root, checkout string, repo Repository, run Run, name string, stage pipeline.Stage, prepared preparedRun, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
 	runID := run.ID
 	stageRoot := filepath.Join(root, "stage-"+safeName(name))
 	var source, inbox, image, containerID string
@@ -577,6 +739,12 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		sort.Strings(aliases)
 		for _, alias := range aliases {
 			dependency := stage.Inbox[alias]
+			if name, isPackage := strings.CutPrefix(dependency, "dependency."); isPackage {
+				if err := transferPackage(prepared, name, alias, inbox, stageRun); err != nil {
+					return "", err
+				}
+				continue
+			}
 			upstream, exists := outputs[dependency]
 			if !exists {
 				return "", fmt.Errorf("inbox %q references unavailable stage %q", alias, dependency)
@@ -668,6 +836,36 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		return "", "", err
 	}
 	return outputHash, outputPath, nil
+}
+
+// transferPackage copies a resolved dependency into the inbox and checks that
+// what arrived is what was published.
+func transferPackage(prepared preparedRun, name, alias, inbox string, stageRun *StageRun) error {
+	entry, exists := prepared.dependencies[name]
+	if !exists {
+		return fmt.Errorf("inbox %q references unresolved dependency %q", alias, name)
+	}
+	if !safeAlias(alias) {
+		return fmt.Errorf("inbox alias %q is not a valid path name", alias)
+	}
+	destination := filepath.Join(inbox, alias)
+	if err := copyPath(entry.Dir, destination); err != nil {
+		return fmt.Errorf("copy inbox %q: %w", alias, err)
+	}
+	digest, _, err := packagestore.Digest(destination)
+	if err != nil {
+		return fmt.Errorf("check inbox %q: %w", alias, err)
+	}
+	if digest != entry.Digest {
+		return fmt.Errorf("package %s in the store does not match its digest %s", entry.Package, entry.Digest)
+	}
+	listing, err := listFiles(destination)
+	if err != nil {
+		return fmt.Errorf("list inbox %q: %w", alias, err)
+	}
+	stageRun.appendLog("inbox_transfer", fmt.Sprintf("%s (package %s@%s, %s, commit %s):\n%s",
+		alias, entry.Package, prepared.spec.Dependencies[name].Version, entry.Digest, entry.Commit, listing))
+	return nil
 }
 
 // maxPhaseLog bounds the stored output of one phase. The end is kept because

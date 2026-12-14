@@ -5,12 +5,14 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
 	"app/internal/imagename"
+	"app/internal/pkgref"
 )
 
 type document struct {
@@ -18,7 +20,9 @@ type document struct {
 	Functions    yaml.Node        `yaml:"functions"`
 	Dependencies yaml.Node        `yaml:"dependencies"`
 	Stages       map[string]stage `yaml:"stages"`
-	Artifacts    yaml.Node        `yaml:"artifacts"`
+	Packages     yaml.Node        `yaml:"packages"`
+	// Artifacts is only read to explain that packages: replaced it.
+	Artifacts yaml.Node `yaml:"artifacts"`
 }
 
 type stage struct {
@@ -29,8 +33,12 @@ type stage struct {
 }
 
 type Pipeline struct {
-	Stages    map[string]Stage
-	Artifacts map[string]Artifact
+	Stages map[string]Stage
+	// Packages are published by this pipeline, keyed by package name.
+	Packages map[string]Package
+	// Dependencies are packages it consumes, keyed by the name a stage inbox
+	// uses as "dependency.<name>".
+	Dependencies map[string]Dependency
 }
 
 type Stage struct {
@@ -44,13 +52,19 @@ type Stage struct {
 	Outbox []string
 }
 
-type Artifact struct {
-	Package string
-	Version string
-	Files   []ArtifactFile
+type Package struct {
+	// Version is the label the package is published under, if any.
+	Version string        `yaml:"version"`
+	Files   []PackageFile `yaml:"files"`
 }
 
-type ArtifactFile struct {
+type Dependency struct {
+	Package string `yaml:"package"`
+	// Version is a label, "commit:<sha>" or "sha256:<digest>".
+	Version string `yaml:"version"`
+}
+
+type PackageFile struct {
 	From string `yaml:"from"`
 	To   string `yaml:"to"`
 }
@@ -73,9 +87,12 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	result := &Pipeline{
-		Stages:    make(map[string]Stage, len(doc.Stages)),
-		Artifacts: make(map[string]Artifact),
+	result := &Pipeline{Stages: make(map[string]Stage, len(doc.Stages))}
+	if result.Dependencies, err = parseDependencies(doc.Dependencies); err != nil {
+		return nil, nil, err
+	}
+	if result.Packages, err = parsePackages(doc.Packages, doc.Stages); err != nil {
+		return nil, nil, err
 	}
 	for name, raw := range doc.Stages {
 		if !validIdentifier(name) {
@@ -126,48 +143,105 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 			Outbox:     append([]string(nil), raw.Outbox...),
 		}
 	}
-	var artifacts map[string]struct {
-		Package string         `yaml:"package"`
-		Version string         `yaml:"version"`
-		Files   []ArtifactFile `yaml:"files"`
-	}
-	if doc.Artifacts.Kind != 0 && doc.Artifacts.Tag != "!!null" {
-		if err := doc.Artifacts.Decode(&artifacts); err != nil {
-			return nil, nil, fmt.Errorf("parse artifacts: %w", err)
-		}
-		for name, artifact := range artifacts {
-			if !validIdentifier(name) || strings.TrimSpace(artifact.Package) == "" || len(artifact.Files) == 0 {
-				return nil, nil, fmt.Errorf("artifact %q must have a name, package, and at least one file mapping", name)
-			}
-			for _, file := range artifact.Files {
-				if strings.TrimSpace(file.From) == "" {
-					return nil, nil, fmt.Errorf("artifact %q has an empty source mapping", name)
-				}
-				source := file.From
-				if stageName, sourcePattern, found := strings.Cut(file.From, "/"); found {
-					source = sourcePattern
-					if _, exists := result.Stages[stageName]; !exists {
-						return nil, nil, fmt.Errorf("artifact %q references unknown stage %q", name, stageName)
-					}
-				} else if _, exists := result.Stages[source]; !exists {
-					return nil, nil, fmt.Errorf("artifact %q references unknown stage %q", name, source)
-				} else {
-					source = "."
-				}
-				if err := validatePipelinePath(source); err != nil {
-					return nil, nil, fmt.Errorf("artifact %q source path: %w", name, err)
-				}
-				destination := strings.TrimPrefix(file.To, "/")
-				if destination != "" {
-					if err := validatePipelinePath(destination); err != nil {
-						return nil, nil, fmt.Errorf("artifact %q destination path: %w", name, err)
-					}
-				}
-			}
-			result.Artifacts[name] = Artifact{Package: artifact.Package, Version: artifact.Version, Files: artifact.Files}
-		}
-	}
 	return result, order, nil
+}
+
+func parsePackages(node yaml.Node, stages map[string]stage) (map[string]Package, error) {
+	result := make(map[string]Package)
+	if err := decodeEntries(node, "packages", []string{"version", "files"}, &result); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(result))
+	for name := range result {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		current := result[name]
+		if err := pkgref.ValidateName(name); err != nil {
+			return nil, err
+		}
+		if current.Version != "" {
+			if err := pkgref.ValidateLabel(current.Version); err != nil {
+				return nil, fmt.Errorf("package %q version: %w", name, err)
+			}
+		}
+		if len(current.Files) == 0 {
+			return nil, fmt.Errorf("package %q must have at least one file mapping", name)
+		}
+		for _, file := range current.Files {
+			if strings.TrimSpace(file.From) == "" {
+				return nil, fmt.Errorf("package %q has an empty source mapping", name)
+			}
+			stageName, source, found := strings.Cut(file.From, "/")
+			if !found {
+				source = "."
+			}
+			if _, exists := stages[stageName]; !exists {
+				return nil, fmt.Errorf("package %q references unknown stage %q", name, stageName)
+			}
+			if err := validatePipelinePath(source); err != nil {
+				return nil, fmt.Errorf("package %q source path: %w", name, err)
+			}
+			if destination := strings.TrimPrefix(file.To, "/"); destination != "" {
+				if err := validatePipelinePath(destination); err != nil {
+					return nil, fmt.Errorf("package %q destination path: %w", name, err)
+				}
+			}
+		}
+	}
+	return result, nil
+}
+
+func parseDependencies(node yaml.Node) (map[string]Dependency, error) {
+	result := make(map[string]Dependency)
+	if err := decodeEntries(node, "dependencies", []string{"package", "version"}, &result); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(result))
+	for name := range result {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		current := result[name]
+		if strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("package dependency names must be non-empty strings")
+		}
+		if err := pkgref.ValidateName(current.Package); err != nil {
+			return nil, fmt.Errorf("dependency %q: %w", name, err)
+		}
+		if _, err := pkgref.ParseSelector(current.Version); err != nil {
+			return nil, fmt.Errorf("dependency %q version: %w", name, err)
+		}
+	}
+	return result, nil
+}
+
+// decodeEntries decodes a mapping of named mappings, rejecting unknown keys,
+// which decoding a yaml.Node would otherwise ignore.
+func decodeEntries(node yaml.Node, section string, keys []string, target any) error {
+	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
+		return nil
+	}
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("pipeline %s must be a mapping", section)
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		name, entry := node.Content[i].Value, node.Content[i+1]
+		if entry.Kind != yaml.MappingNode {
+			return fmt.Errorf("%s entry %q must be a mapping of %s", section, name, strings.Join(keys, " and "))
+		}
+		for j := 0; j < len(entry.Content); j += 2 {
+			if key := entry.Content[j].Value; !slices.Contains(keys, key) {
+				return fmt.Errorf("%s entry %q has unknown key %q; use %s", section, name, key, strings.Join(keys, " and "))
+			}
+		}
+	}
+	if err := node.Decode(target); err != nil {
+		return fmt.Errorf("parse %s: %w", section, err)
+	}
+	return nil
 }
 
 type containerSpec struct {
@@ -294,8 +368,15 @@ func validateDocument(doc document) ([]string, error) {
 	if len(doc.Stages) == 0 {
 		return nil, fmt.Errorf("pipeline must declare at least one stage")
 	}
-	declaredDependencies, err := parseDeclaredDependencies(doc.Dependencies)
+	if doc.Artifacts.Kind != 0 {
+		return nil, fmt.Errorf("artifacts: is not supported; declare packages: keyed by package name")
+	}
+	declaredDependencies, err := parseDependencies(doc.Dependencies)
 	if err != nil {
+		return nil, err
+	}
+
+	if _, err := parsePackages(doc.Packages, doc.Stages); err != nil {
 		return nil, err
 	}
 
@@ -391,27 +472,6 @@ func validateDocument(doc document) ([]string, error) {
 		return nil, fmt.Errorf("stage dependency cycle detected (unresolved stages: %s)", strings.Join(cycleStages, ", "))
 	}
 	return order, nil
-}
-
-func parseDeclaredDependencies(node yaml.Node) (map[string]struct{}, error) {
-	result := make(map[string]struct{})
-	if node.Kind == 0 || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
-		return result, nil
-	}
-	if node.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("pipeline dependencies must be a mapping")
-	}
-	for i := 0; i < len(node.Content); i += 2 {
-		name := node.Content[i]
-		if name.Kind != yaml.ScalarNode || strings.TrimSpace(name.Value) == "" {
-			return nil, fmt.Errorf("package dependency names must be non-empty strings")
-		}
-		if _, exists := result[name.Value]; exists {
-			return nil, fmt.Errorf("duplicate package dependency %q", name.Value)
-		}
-		result[name.Value] = struct{}{}
-	}
-	return result, nil
 }
 
 func parseInbox(stageName string, node yaml.Node) (map[string]string, error) {

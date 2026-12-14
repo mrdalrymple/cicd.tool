@@ -20,6 +20,7 @@ import (
 	"app/internal/controlrepo"
 	"app/internal/execution"
 	"app/internal/localdata"
+	"app/internal/packagestore"
 	"app/internal/pipeline"
 	"app/internal/product"
 	"app/internal/source"
@@ -44,6 +45,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runRepo(args[1:], workspace, out, lookup)
 	case "run":
 		return runBuild(args[1:], workspace, out, lookup)
+	case "package":
+		return runPackage(args[1:], workspace, out, lookup)
 	case "runs":
 		return runRuns(args[1:], workspace, in, out, lookup)
 	case "setup":
@@ -134,6 +137,7 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 	if err != nil {
 		return err
 	}
+	indexPackages(context.Background(), cfg, store, out)
 	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace, out); err != nil {
 		store.Close()
 		return err
@@ -290,6 +294,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 			fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.")
 		}},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 	}
 	if !isFullCommitSHA(commit) {
 		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)
@@ -319,7 +324,7 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 		case "delete":
 			if len(args) == 2 && isHelpArg(args[1]) {
 				fmt.Fprintln(out, "Usage:\n  "+product.Name+" -w <workspace> runs delete <run-id>")
-				fmt.Fprintln(out, "\nDelete one completed run and its stored stage outputs and artifacts.")
+				fmt.Fprintln(out, "\nDelete one completed run and its stored stage outputs. Published packages are kept.")
 				return nil
 			}
 			return runDeleteRun(args[1:], workspaceArg, out, lookup)
@@ -364,6 +369,13 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 				fmt.Fprintf(out, "    error: %s\n", stage.Error)
 			}
 		}
+		records, err := store.RunPackages(context.Background(), run.ID)
+		if err != nil {
+			return err
+		}
+		for _, record := range records {
+			fmt.Fprintf(out, "  %s\t%s\t%s\t%s\n", record.Role, record.Package, record.Selector, record.Digest)
+		}
 		if run.Error != "" {
 			fmt.Fprintf(out, "  error: %s\n", run.Error)
 		}
@@ -391,7 +403,7 @@ func runDeleteRun(args []string, workspaceArg string, out io.Writer, lookup conf
 	if err := store.DeleteRun(context.Background(), id, filepath.Join(workspace, "artifacts")); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Deleted run %s and its stored artifacts.\n", id)
+	fmt.Fprintf(out, "Deleted run %s and its stored artifacts. Published packages are kept.\n", id)
 	return nil
 }
 
@@ -707,6 +719,7 @@ func printUsage(out io.Writer) {
   `+product.Name+` -w <workspace> repo <add|refresh|list> [github-url]
   `+product.Name+` -w <workspace> run <repository-url> <ref>
   `+product.Name+` -w <workspace> runs [run-id]
+  `+product.Name+` -w <workspace> package <list|label|transfer>
   `+product.Name+` -w <workspace> serve [components...] [flags]
 
 Every command that uses a workspace takes it as -w/--workspace <path>, or from
@@ -719,6 +732,7 @@ Commands:
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Build a branch, tag, HEAD, or commit of a repository in local Docker
   runs         List, delete, or clear completed run history and stored artifacts
+  package      List published packages, label them, or transfer ownership
   serve        Start all services or the selected components; use '`+product.Name+` serve --help' for details`)
 }
 
@@ -732,6 +746,8 @@ Commands:
   runs         List run and stage outcomes
   delete       Delete one completed run and its stored artifacts
   clear        Delete all completed runs and their stored artifacts
+
+Published packages are kept.
 
 The clear command prompts for confirmation unless --yes is provided.
 Active runs are preserved. Omit -w when `+product.EnvWorkspace+` is set.

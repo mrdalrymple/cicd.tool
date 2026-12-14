@@ -45,6 +45,22 @@ func TestWorkerBlocksJobWhenInfrastructureIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestWorkerBlocksJobWhenDependencyIsUnavailable(t *testing.T) {
+	queue := &fakeQueue{}
+	executor := &fakeExecutor{buildErr: fmt.Errorf("%w: refused", build.ErrDependencyUnavailable)}
+	failures := 0
+	worker := Worker{
+		ID: "worker-1", Queue: queue, Executor: executor,
+		OnBuildFailure: func(localdata.BuildJob, error) { failures++ },
+	}
+	if err := worker.execute(context.Background(), localdata.BuildJob{ID: 1}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if queue.blocked != 1 || queue.completed != 0 || failures != 0 {
+		t.Fatalf("blocked/completed/failures = %d/%d/%d; want 1/0/0", queue.blocked, queue.completed, failures)
+	}
+}
+
 func TestWorkerReleasesClaimWhenShuttingDown(t *testing.T) {
 	queue := &fakeQueue{}
 	executor := &fakeExecutor{started: make(chan struct{})}

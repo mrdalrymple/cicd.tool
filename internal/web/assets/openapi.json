@@ -29,7 +29,7 @@
     },
     "/api/builds/blocked": {
       "get": {
-        "tags": ["Scheduler"], "summary": "List builds blocked by unavailable infrastructure", "operationId": "listBlockedBuilds",
+        "tags": ["Scheduler"], "summary": "List builds blocked by unavailable infrastructure or unpublished dependencies", "operationId": "listBlockedBuilds",
         "x-used-by-ui": true,
         "responses": {
           "200": {"description": "Blocked builds.", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object", "properties": {"repository_url": {"type": "string"}, "commit": {"type": "string"}, "reason": {"type": "string"}, "blocked_at": {"type": "string", "format": "date-time"}}}}}}},

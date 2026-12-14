@@ -180,7 +180,7 @@ func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDurati
 	}
 	completeContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if errors.Is(buildErr, build.ErrInfrastructureUnavailable) {
+	if errors.Is(buildErr, build.ErrInfrastructureUnavailable) || errors.Is(buildErr, build.ErrDependencyUnavailable) {
 		if err := w.Queue.BlockBuildJob(completeContext, job, buildErr); err != nil {
 			return err
 		}

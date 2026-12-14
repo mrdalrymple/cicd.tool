@@ -32,6 +32,7 @@ const (
 	EnvWebhookSecret        = EnvPrefix + "WEBHOOK_SECRET"
 	EnvDatabaseURL          = EnvPrefix + "DATABASE_URL"
 	EnvArtifactBackend      = EnvPrefix + "ARTIFACT_BACKEND"
+	EnvPackageStore         = EnvPrefix + "PACKAGE_STORE"
 	EnvDockerLinuxContext   = EnvPrefix + "DOCKER_LINUX_CONTEXT"
 	EnvDockerWindowsContext = EnvPrefix + "DOCKER_WINDOWS_CONTEXT"
 )

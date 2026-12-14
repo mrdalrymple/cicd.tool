@@ -81,6 +81,23 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			cancel_requested INTEGER NOT NULL DEFAULT 0,
 			last_error TEXT NOT NULL DEFAULT ''
 		)`,
+		`CREATE TABLE IF NOT EXISTS run_packages (
+			run_id TEXT NOT NULL, role TEXT NOT NULL, alias TEXT NOT NULL, package TEXT NOT NULL,
+			selector TEXT NOT NULL, digest TEXT NOT NULL, commit_sha TEXT NOT NULL,
+			repository TEXT NOT NULL, producer_run_id TEXT NOT NULL,
+			PRIMARY KEY (run_id, role, alias, package)
+		)`,
+		// The package tables index the package store, which is the source of truth.
+		`CREATE TABLE IF NOT EXISTS packages (name TEXT PRIMARY KEY, owner TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS package_entries (
+			package TEXT NOT NULL, entry TEXT NOT NULL, digest TEXT NOT NULL, commit_sha TEXT NOT NULL,
+			repository TEXT NOT NULL, run_id TEXT NOT NULL, published_at TEXT NOT NULL,
+			PRIMARY KEY (package, entry)
+		)`,
+		`CREATE TABLE IF NOT EXISTS package_labels (
+			package TEXT NOT NULL, label TEXT NOT NULL, entry TEXT NOT NULL,
+			PRIMARY KEY (package, label)
+		)`,
 		`CREATE INDEX IF NOT EXISTS runs_repository_started ON runs(repository_id, started_at)`,
 		`CREATE INDEX IF NOT EXISTS runs_started_julianday ON runs(julianday(started_at))`,
 		`CREATE INDEX IF NOT EXISTS build_queue_status_id ON build_queue(status,id)`,
@@ -558,6 +575,9 @@ func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time) (int, error) 
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
 			return 0, fmt.Errorf("prune stages for run %q: %w", id, err)
 		}
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM run_packages WHERE run_id=?`, id); err != nil {
+			return 0, fmt.Errorf("prune packages of run %q: %w", id, err)
+		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE id=?`, id); err != nil {
 			return 0, fmt.Errorf("prune run %q: %w", id, err)
 		}
@@ -598,6 +618,9 @@ func (s *Store) DeleteRun(ctx context.Context, id, artifactRoot string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
 		return fmt.Errorf("delete stages for run %q: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM run_packages WHERE run_id=?`, id); err != nil {
+		return fmt.Errorf("delete package records for run %q: %w", id, err)
 	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=? AND finished_at != ''`, id)
 	if err != nil {
@@ -655,6 +678,9 @@ func (s *Store) ClearCompletedRuns(ctx context.Context, artifactRoot string) (in
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
 			return 0, fmt.Errorf("delete stages for run %q: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM run_packages WHERE run_id=?`, id); err != nil {
+			return 0, fmt.Errorf("delete package records for run %q: %w", id, err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=? AND finished_at != ''`, id); err != nil {
 			return 0, fmt.Errorf("delete run %q: %w", id, err)

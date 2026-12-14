@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"app/internal/artifact"
+	"app/internal/packagestore"
 	"app/internal/product"
 )
 
@@ -30,6 +31,7 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 		Git:       git,
 		Docker:    docker,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packagestore.Local{Root: t.TempDir()},
 		Now:       func() time.Time { return time.Unix(1, 0).UTC() },
 	}
 
@@ -91,11 +93,91 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 	if len(store.repo.Branches) != 1 || store.repo.Branches[0].Head != strings.Repeat("b", 40) {
 		t.Fatalf("cached branches = %#v, want refreshed Git heads", store.repo.Branches)
 	}
-	artifactRoot := filepath.Join(workspace, "artifacts", run.ID, "artifacts", "release")
+	entry, err := service.Packages.Resolve(context.Background(), "acme/tool", "commit:"+commit)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, file := range []string{"app.bin", "installer.bin"} {
-		if _, err := os.Stat(filepath.Join(artifactRoot, file)); err != nil {
-			t.Errorf("stored artifact %q missing: %v", file, err)
+		if _, err := os.Stat(filepath.Join(entry.Dir, file)); err != nil {
+			t.Errorf("published file %q missing: %v", file, err)
 		}
+	}
+	if entry.RunID != run.ID || len(store.used) != 1 || store.used[0].Role != PackagePublished || store.used[0].Digest != entry.Digest {
+		t.Fatalf("published records = %#v, entry = %#v", store.used, entry)
+	}
+	// The commit is not the default branch's head, so the version did not move.
+	if _, err := service.Packages.Resolve(context.Background(), "acme/tool", "1.0"); !errors.Is(err, packagestore.ErrNotFound) {
+		t.Fatalf("version label of a non-head build: %v, want not found", err)
+	}
+}
+
+func TestPackagesPassFromOneRepositoryToAnother(t *testing.T) {
+	ctx := context.Background()
+	packages := packagestore.Local{Root: t.TempDir()}
+	commit := strings.Repeat("a", 40)
+	build := func(url, spec string) (*memoryStore, *fakeDocker, Run, error) {
+		workspace := t.TempDir()
+		repo := Repository{ID: url, URL: url, FullName: url}
+		repo.DefaultBranch = "main"
+		repo.Branches = []Branch{{Name: "main", Head: commit}}
+		store := &memoryStore{repo: repo}
+		docker := &fakeDocker{}
+		service := Service{
+			Images: fakeImages{}, Workspace: workspace, Store: store, Docker: docker,
+			Git:       &fakeGit{repo: repo, spec: spec},
+			Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+			Packages:  packages,
+		}
+		run, err := service.Trigger(ctx, url, commit, "manual")
+		return store, docker, run, err
+	}
+	const producer = `stages:
+  build:
+    container: {dockerfile: build/Dockerfile}
+    steps: [build]
+    outbox: [app.bin]
+packages:
+  acme/lib:
+    version: "1.0"
+    files: [{from: build/app.bin, to: lib/}]
+`
+	const consumer = `dependencies:
+  lib: {package: acme/lib, version: "1.0"}
+stages:
+  build:
+    container: {dockerfile: build/Dockerfile}
+    inbox: {lib: dependency.lib}
+    steps: ["build ${{ inbox.lib }}"]
+`
+	store, docker, _, err := build("https://example.com/acme/app", consumer)
+	if !errors.Is(err, ErrDependencyUnavailable) || !strings.Contains(err.Error(), "acme/lib@1.0") {
+		t.Fatalf("build before publication = %v, want a missing dependency", err)
+	}
+	if len(store.runs) != 0 || len(docker.runs) != 0 {
+		t.Fatalf("a blocked build recorded runs %v and ran %v", store.runs, docker.runs)
+	}
+
+	if _, _, _, err := build("https://example.com/acme/lib", producer); err != nil {
+		t.Fatal(err)
+	}
+	store, _, run, err := build("https://example.com/acme/app", consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(store.used) != 1 || store.used[0].Role != PackageConsumed || store.used[0].Selector != "1.0" ||
+		store.used[0].RunID != run.ID || store.used[0].Commit != commit || store.used[0].Digest == "" {
+		t.Fatalf("consumed records = %#v", store.used)
+	}
+	logs := store.stages["build"].Logs
+	if got := logs["inbox_transfer"]; !strings.Contains(got, "package acme/lib@1.0, "+store.used[0].Digest) || !strings.Contains(got, "lib/app.bin") {
+		t.Fatalf("inbox log = %q", got)
+	}
+	if got := logs["stage_run"]; !strings.Contains(got, "$ build /inbox/lib") {
+		t.Fatalf("stage log = %q", got)
+	}
+
+	if _, _, _, err := build("https://example.com/acme/fork", producer); err == nil || !strings.Contains(err.Error(), "owned by") {
+		t.Fatalf("publish from another repository = %v, want an ownership error", err)
 	}
 }
 
@@ -110,6 +192,7 @@ func TestTriggerRecordsFailedRunAndStage(t *testing.T) {
 		Git:       &fakeGit{repo: store.repo},
 		Docker:    docker,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packagestore.Local{Root: t.TempDir()},
 		Now:       func() time.Time { return time.Unix(1, 0).UTC() },
 	}
 	run, err := service.Trigger(context.Background(), store.repo.URL, strings.Repeat("a", 40), "manual")
@@ -155,6 +238,7 @@ func TestTriggerReusesExistingImageAndReportsImageBuildFailureAsContainerPhase(t
 				Git:       &fakeGit{repo: repo},
 				Docker:    testCase.docker,
 				Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+				Packages:  packagestore.Local{Root: t.TempDir()},
 			}
 			run, err := service.Trigger(context.Background(), repo.URL, strings.Repeat("a", 40), "manual")
 			if testCase.wantStatus == "succeeded" && err != nil {
@@ -198,6 +282,7 @@ func TestTriggerRecordsNothingWhenEngineIsUnavailable(t *testing.T) {
 		Git:       &fakeGit{repo: repo},
 		Docker:    docker,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packagestore.Local{Root: t.TempDir()},
 	}
 	run, err := service.Trigger(context.Background(), repo.URL, strings.Repeat("a", 40), "manual")
 	if !errors.Is(err, ErrInfrastructureUnavailable) || !errors.Is(err, docker.readinessErr) {
@@ -224,6 +309,7 @@ func TestTriggerRejectsNonImmutableCommitReference(t *testing.T) {
 		Git:       &fakeGit{repo: store.repo},
 		Docker:    &fakeDocker{},
 		Artifacts: artifact.Local{Root: t.TempDir()},
+		Packages:  packagestore.Local{Root: t.TempDir()},
 	}
 	if _, err := service.Trigger(context.Background(), "url", "main", "manual"); err == nil {
 		t.Fatal("Trigger accepted a branch name instead of a full commit SHA")
@@ -330,6 +416,7 @@ func TestImageInputIdentityIsDockerfileContentAndPlatform(t *testing.T) {
 type fakeGit struct {
 	repo       Repository
 	operations []string
+	spec       string
 }
 
 func (g *fakeGit) Refresh(_ context.Context, repositoryURL string) (Repository, error) {
@@ -376,9 +463,8 @@ func (g *fakeGit) Checkout(_ context.Context, _, _, destination string) error {
       - build
     outbox:
       - app.bin
-artifacts:
-  release:
-    package: acme/tool
+packages:
+  acme/tool:
     version: "1.0"
     files:
       - from: build/app.bin
@@ -386,6 +472,9 @@ artifacts:
       - from: installer/installer.bin
         to: /
 `
+	if g.spec != "" {
+		spec = g.spec
+	}
 	return os.WriteFile(filepath.Join(destination, product.RepoDir, "pipeline.yaml"), []byte(spec), 0o600)
 }
 
@@ -465,6 +554,9 @@ func (d *fakeDocker) exec(container, command string) error {
 		}
 		return os.WriteFile(filepath.Join(current.source, "app.bin"), []byte("build output"), 0o700)
 	}
+	if command != "installer" {
+		return nil
+	}
 	inputRoot := filepath.Join(current.inbox, "binaries")
 	input, err := os.ReadFile(filepath.Join(inputRoot, "app.bin"))
 	if err != nil {
@@ -486,7 +578,14 @@ type memoryStore struct {
 	repo   Repository
 	runs   map[string]Run
 	stages map[string]StageRun
+	used   []RunPackage
 }
+
+func (s *memoryStore) SaveRunPackage(_ context.Context, record RunPackage) error {
+	s.used = append(s.used, record)
+	return nil
+}
+func (*memoryStore) IndexPackage(context.Context, packagestore.Package) error { return nil }
 
 func (s *memoryStore) SaveRepository(_ context.Context, repo Repository) error {
 	s.repo = repo

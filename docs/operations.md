@@ -12,6 +12,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 - [Build queue and workers](#build-queue-and-workers)
 - [Web UI](#web-ui)
 - [Docker contexts](#docker-contexts)
+- [Packages](#packages)
 - [Build-history cleanup](#build-history-cleanup)
 - [Operational information](#operational-information)
 - [API reference](#api-reference)
@@ -200,6 +201,20 @@ Environment overrides: `CICD_DOCKER_LINUX_CONTEXT` and `CICD_DOCKER_WINDOWS_CONT
 - **Windows stages:** they use PowerShell.
 
 Kubernetes, Windows physical-worker dispatch, hosted database and storage integrations, and remote secret stores remain optional deployment integrations.
+
+## Packages
+
+Everything a pipeline declares under `packages:` is published to the package store once all stages succeed, and other repositories consume it through `dependencies:` (see [examples.md](../examples.md)). The store is `<workspace>/packages`. To share it between workspaces, set `package_store` in the workspace `config.yaml`, or `CICD_PACKAGE_STORE`, to another directory.
+
+A dependency's `version` is a label, `commit:<sha or unique prefix>`, or `sha256:<digest>`. A build of the default branch's head moves the pipeline's `version` label; other builds publish without moving it. A build whose dependency is not published is listed as blocked until you retry or dismiss it.
+
+```text
+cicd -w <workspace> package list [name]                            # digests, commits and labels
+cicd -w <workspace> package label <name>@<selector> <label>        # add or move a label
+cicd -w <workspace> package transfer <name> <repository-url>       # let another repository publish it
+```
+
+The first repository to publish a name owns it, so `transfer` is needed after a repository is renamed or moved. There is no command to remove packages yet.
 
 ## Build-history cleanup
 

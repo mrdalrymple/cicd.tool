@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestLoadParsesExecutableStagesAndArtifactMappings(t *testing.T) {
+func TestLoadParsesExecutableStagesAndPackageMappings(t *testing.T) {
 	input := `
 stages:
   package:
@@ -26,9 +26,8 @@ stages:
       - ./build.sh
     outbox:
       - app
-artifacts:
-  release:
-    package: acme/app
+packages:
+  acme/app:
     version: "1.0"
     files:
       - from: build/app
@@ -45,8 +44,8 @@ artifacts:
 		t.Fatalf("package inbox = %q", got)
 	}
 	if spec.Stages["build"].Dockerfile != "build/Dockerfile" ||
-		spec.Artifacts["release"].Files[0].From != "build/app" ||
-		spec.Artifacts["release"].Files[0].To != "/" {
+		spec.Packages["acme/app"].Files[0].From != "build/app" ||
+		spec.Packages["acme/app"].Files[0].To != "/" {
 		t.Fatalf("parsed pipeline = %#v", spec)
 	}
 }
@@ -219,6 +218,34 @@ func TestValidateRejectsDifferentDockerfilesUnderOneImageName(t *testing.T) {
 	} {
 		if _, err := Validate(strings.NewReader(document(distinct[0], distinct[1]))); err != nil {
 			t.Errorf("Validate(%q): %v", distinct, err)
+		}
+	}
+}
+
+func TestPackagesAndDependenciesAreValidated(t *testing.T) {
+	const stages = "stages:\n  build:\n    container: {dockerfile: Dockerfile}\n"
+	valid := stages + "dependencies:\n  lib: {package: acme/lib, version: \"commit:0123abc\"}\n" +
+		"packages:\n  acme/app: {files: [{from: build/app, to: /}]}\n"
+	spec, _, err := Load(strings.NewReader(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Dependencies["lib"].Package != "acme/lib" || len(spec.Packages["acme/app"].Files) != 1 {
+		t.Fatalf("parsed pipeline = %#v", spec)
+	}
+	for section, want := range map[string]string{
+		"artifacts: {release: {package: acme/app}}":                                         "declare packages:",
+		"packages: {release: {files: [{from: build/app}]}}":                                 "namespace/name",
+		"packages: {acme/app: {package: acme/app, files: [{from: build/app}]}}":             `unknown key "package"`,
+		"packages: {acme/app: {version: \"${{ build.version }}\", files: [{from: build}]}}": "version",
+		"packages: {acme/app: {files: []}}":                                                 "at least one file",
+		"packages: {acme/app: {files: [{from: other/app}]}}":                                `unknown stage "other"`,
+		"dependencies: {lib: {package: acme/lib}}":                                          "version",
+		"dependencies: {lib: {package: lib, version: \"1\"}}":                               "namespace/name",
+		"dependencies: {lib: {package: acme/lib, version: \"sha256:12\"}}":                  "64-character",
+	} {
+		if _, err := Validate(strings.NewReader(stages + section + "\n")); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Validate(%q) error = %v, want %q", section, err, want)
 		}
 	}
 }

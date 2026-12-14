@@ -24,6 +24,7 @@ import (
 	"app/internal/execution"
 	"app/internal/github"
 	"app/internal/localdata"
+	"app/internal/packagestore"
 	"app/internal/polling"
 	"app/internal/product"
 	"app/internal/source"
@@ -117,6 +118,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return err
 		}
 		defer store.Close()
+		indexPackages(context.Background(), cfg, store, out)
 	}
 	var repositoryGit *source.Git
 	var queue *pipelineValidatingQueue
@@ -193,7 +195,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return err
 		}
 		runners = append(runners, func(ctx context.Context) error {
-			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg.Docker, images, out)
+			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg.Docker, cfg.PackageStoreDir(), images, out)
 		})
 	}
 	return runServeRunners(runners)
@@ -473,6 +475,7 @@ func runWorkerService(
 	hostname string,
 	concurrency int,
 	docker config.DockerConfig,
+	packageStore string,
 	images build.ImageNamer,
 	out io.Writer,
 ) error {
@@ -485,6 +488,7 @@ func runWorkerService(
 		}},
 		Images:    images,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packagestore.Local{Root: packageStore},
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup
