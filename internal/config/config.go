@@ -13,19 +13,36 @@ import (
 )
 
 type Config struct {
-	Workspace         string       `yaml:"-"`
-	ControlRepo       string       `yaml:"control_repo,omitempty"`
-	BaseURL           string       `yaml:"base_url,omitempty"`
-	AuthTokenRef      string       `yaml:"auth_token_ref,omitempty"`
-	WebhookSecretRef  string       `yaml:"webhook_secret_ref,omitempty"`
-	DatabaseURL       string       `yaml:"database_url,omitempty"`
-	ArtifactBackend   string       `yaml:"artifact_backend,omitempty"`
-	ArtifactRetention int          `yaml:"artifact_retention_days,omitempty"`
-	PackageStore      string       `yaml:"package_store,omitempty"`
-	BuildConcurrency  int          `yaml:"build_concurrency,omitempty"`
-	QueueSize         int          `yaml:"queue_size,omitempty"`
-	Docker            DockerConfig `yaml:"docker,omitempty"`
+	Workspace         string `yaml:"-"`
+	ControlRepo       string `yaml:"control_repo,omitempty"`
+	BaseURL           string `yaml:"base_url,omitempty"`
+	AuthTokenRef      string `yaml:"auth_token_ref,omitempty"`
+	WebhookSecretRef  string `yaml:"webhook_secret_ref,omitempty"`
+	DatabaseURL       string `yaml:"database_url,omitempty"`
+	ArtifactBackend   string `yaml:"artifact_backend,omitempty"`
+	ArtifactRetention int    `yaml:"artifact_retention_days,omitempty"`
+	PackageStore      string `yaml:"package_store,omitempty"`
+	BuildConcurrency  int    `yaml:"build_concurrency,omitempty"`
+	QueueSize         int    `yaml:"queue_size,omitempty"`
+	// ExecutionBackend selects where stages run. Only "docker" (an engine on
+	// this machine) exists today; "kubernetes" is reserved and rejected.
+	ExecutionBackend string       `yaml:"execution_backend,omitempty"`
+	Docker           DockerConfig `yaml:"docker,omitempty"`
 }
+
+// Execution backends. Kubernetes is the intended way for a Linux-hosted
+// service to also run Windows stages, but is not implemented yet.
+const (
+	ExecutionDocker     = "docker"
+	ExecutionKubernetes = "kubernetes"
+)
+
+// Docker engine modes saved by setup. Empty means setup has not chosen one, and
+// the runner probes the Docker contexts that exist.
+const (
+	EngineDesktop = "desktop" // Docker Desktop serves the Windows engine.
+	EngineNative  = "native"  // A Docker Engine this tool installed serves the Windows engine.
+)
 
 // PackageStoreDir is the package store directory: <workspace>/packages unless
 // configured. A relative setting is relative to the workspace.
@@ -45,6 +62,10 @@ type DockerConfig struct {
 	// WSLDistro names the WSL 2 distro hosting the Linux engine. When set on
 	// Windows, the runner starts that distro's Docker service instead of Docker Desktop.
 	WSLDistro string `yaml:"wsl_distro,omitempty"`
+	// Engine records which kind of Windows engine setup arranged: "desktop" or
+	// "native". The runner uses it to choose how to start a stopped engine and
+	// which recovery steps to print.
+	Engine string `yaml:"engine,omitempty"`
 }
 
 type LookupEnv func(string) (string, bool)
@@ -95,6 +116,21 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 		}
 		cfg.Docker.Contexts["windows"] = value
 	}
+	if value := environment(lookup, product.EnvExecutionBackend); value != "" {
+		cfg.ExecutionBackend = value
+	}
+	switch cfg.ExecutionBackend {
+	case "", ExecutionDocker:
+	case ExecutionKubernetes:
+		return Config{}, fmt.Errorf("execution_backend %q is not implemented yet; only %q is supported", cfg.ExecutionBackend, ExecutionDocker)
+	default:
+		return Config{}, fmt.Errorf("execution_backend %q is unsupported; use %q", cfg.ExecutionBackend, ExecutionDocker)
+	}
+	switch cfg.Docker.Engine {
+	case "", EngineDesktop, EngineNative:
+	default:
+		return Config{}, fmt.Errorf("docker.engine %q is unsupported; use %q or %q", cfg.Docker.Engine, EngineDesktop, EngineNative)
+	}
 	for platform, contextName := range cfg.Docker.Contexts {
 		if platform != "linux" && platform != "windows" {
 			return Config{}, fmt.Errorf("docker.contexts key %q is unsupported; use linux or windows", platform)
@@ -122,13 +158,15 @@ func Save(cfg Config) error {
 		PackageStore      string       `yaml:"package_store,omitempty"`
 		BuildConcurrency  int          `yaml:"build_concurrency,omitempty"`
 		QueueSize         int          `yaml:"queue_size,omitempty"`
+		ExecutionBackend  string       `yaml:"execution_backend,omitempty"`
 		Docker            DockerConfig `yaml:"docker,omitempty"`
 	}{
 		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef, WebhookSecretRef: cfg.WebhookSecretRef,
 		DatabaseURL: cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
-		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize, Docker: cfg.Docker,
+		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize,
+		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker,
 	})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)

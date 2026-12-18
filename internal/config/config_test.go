@@ -119,3 +119,59 @@ func TestPackageStoreSurvivesSaveAndDefaultsToTheWorkspace(t *testing.T) {
 		t.Fatalf("saved package store = %q, want %q", got, want)
 	}
 }
+
+func TestLoadRejectsKubernetesExecutionBackend(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("execution_backend: kubernetes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(workspace, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "not implemented yet") {
+		t.Fatalf("Load error = %v, want a not-implemented error rather than a silent Docker fallback", err)
+	}
+}
+
+func TestLoadValidatesExecutionBackendAndDockerEngine(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		yaml    string
+		env     map[string]string
+		wantErr string
+	}{
+		"docker backend":       {yaml: "execution_backend: docker\n"},
+		"unset backend":        {yaml: "queue_size: 5\n"},
+		"unknown backend":      {yaml: "execution_backend: swarm\n", wantErr: "unsupported"},
+		"environment override": {yaml: "execution_backend: docker\n", env: map[string]string{product.EnvExecutionBackend: "kubernetes"}, wantErr: "not implemented yet"},
+		"desktop engine":       {yaml: "docker:\n  engine: desktop\n"},
+		"native engine":        {yaml: "docker:\n  engine: native\n"},
+		"unknown engine":       {yaml: "docker:\n  engine: podman\n", wantErr: "docker.engine"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			workspace := t.TempDir()
+			if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte(testCase.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			lookup := func(key string) (string, bool) { value, ok := testCase.env[key]; return value, ok }
+			_, err := Load(workspace, "", lookup)
+			switch {
+			case testCase.wantErr == "" && err != nil:
+				t.Fatalf("Load error = %v, want none", err)
+			case testCase.wantErr != "" && (err == nil || !strings.Contains(err.Error(), testCase.wantErr)):
+				t.Fatalf("Load error = %v, want it to contain %q", err, testCase.wantErr)
+			}
+		})
+	}
+}
+
+func TestSavePersistsDockerEngine(t *testing.T) {
+	workspace := t.TempDir()
+	if err := Save(Config{Workspace: workspace, ExecutionBackend: ExecutionDocker, Docker: DockerConfig{Engine: EngineNative}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(workspace, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Docker.Engine != EngineNative || cfg.ExecutionBackend != ExecutionDocker {
+		t.Fatalf("round trip = %+v, want engine and backend preserved", cfg)
+	}
+}

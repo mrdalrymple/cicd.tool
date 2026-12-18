@@ -21,6 +21,9 @@ const (
 	ImagePrefix = Name
 	// DockerContext is the context that setup creates for the Linux engine.
 	DockerContext = Name + "-linux"
+	// DockerWindowsContext is the context that setup creates for the Windows
+	// engine it installs itself, when Docker Desktop is not used.
+	DockerWindowsContext = Name + "-windows"
 )
 
 // Environment variables.
@@ -35,4 +38,5 @@ const (
 	EnvPackageStore         = EnvPrefix + "PACKAGE_STORE"
 	EnvDockerLinuxContext   = EnvPrefix + "DOCKER_LINUX_CONTEXT"
 	EnvDockerWindowsContext = EnvPrefix + "DOCKER_WINDOWS_CONTEXT"
+	EnvExecutionBackend     = EnvPrefix + "EXECUTION_BACKEND"
 )
