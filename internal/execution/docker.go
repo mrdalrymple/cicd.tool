@@ -7,19 +7,26 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"app/internal/build"
+	"app/internal/config"
+	"app/internal/product"
 )
 
 type DockerCLI struct {
 	Executable string
 	Contexts   map[string]string
 	WSLDistro  string // WSL distro hosting the Linux engine; started instead of Docker Desktop.
-	Output     func(string)
-	OnStart    func()
+	// Engine is the Windows engine setup arranged (config.EngineDesktop or
+	// config.EngineNative). Empty means unknown: the runner then assumes Docker
+	// Desktop, as it did before setup recorded a choice.
+	Engine  string
+	Output  func(string)
+	OnStart func()
 
 	runCommand func(context.Context, string, ...string) ([]byte, error)
 	contextsMu sync.Mutex
@@ -31,6 +38,8 @@ type DockerCLI struct {
 	held       <-chan struct{} // closed when the WSL holder process exits
 	holdDistro func(distro string) (<-chan struct{}, error)
 	wslPath    func(ctx context.Context, distro, path string) (string, error)
+	goos       string                                                       // host OS; runtime.GOOS unless a test sets it
+	startCmd   func(ctx context.Context, name string, args ...string) error // starts a local engine; runStartCommand unless a test sets it
 }
 
 var _ build.Docker = (*DockerCLI)(nil)
@@ -73,15 +82,49 @@ func runStartCommand(ctx context.Context, executable string, args ...string) err
 	return nil
 }
 
-func dockerStartInstructions(goos string) string {
-	switch goos {
+func (d *DockerCLI) hostOS() string {
+	if d.goos != "" {
+		return d.goos
+	}
+	return runtime.GOOS
+}
+
+func (d *DockerCLI) startProcess(ctx context.Context, name string, args ...string) error {
+	if d.startCmd != nil {
+		return d.startCmd(ctx, name, args...)
+	}
+	return runStartCommand(ctx, name, args...)
+}
+
+// startInstructions says how to start a stopped engine on this host, or how to
+// get one when none is installed. The tool's own setup comes first on Windows
+// because it works with or without Docker Desktop.
+func (d *DockerCLI) startInstructions() string {
+	setup := "`" + product.Name + " setup docker`"
+	switch d.hostOS() {
 	case "windows":
-		return "Start Docker Desktop from the Start menu, wait for the engine to finish starting, then retry"
+		if d.Engine == config.EngineNative {
+			return "Start the Docker engine service from an Administrator terminal (`sc.exe start docker`), or run " + setup +
+				" to check what is missing. Windows engine setup needs Administrator rights, which setup prints the command for"
+		}
+		return "Run " + setup + ": it uses Docker Desktop if it is installed and otherwise installs the engines itself, " +
+			"printing any step that needs an Administrator terminal. Or start Docker Desktop from the Start menu and wait for its engine to finish starting, then retry"
 	case "darwin":
 		return "Start Docker Desktop from Applications (or run `open -a Docker`), wait for the engine to finish starting, then retry"
 	default:
-		return "Start the Docker service (for example, `sudo systemctl start docker`), then retry; use your system's service manager if it does not use systemd"
+		return "Start the Docker service (for example, `sudo systemctl start docker`), then retry; use your system's service manager if it does not use systemd. " +
+			"If Docker is not installed, run scripts/setup-docker.sh from the source checkout, or run " + setup + " to check this machine"
 	}
+}
+
+// installInstructions is appended when the docker executable cannot be found.
+func (d *DockerCLI) installInstructions() string {
+	setup := "`" + product.Name + " setup docker`"
+	if d.hostOS() == "windows" {
+		return "Run " + setup + " to install what is missing (Docker Desktop is optional)."
+	}
+	return "On Linux, run scripts/setup-docker.sh from the source checkout or see https://docs.docker.com/engine/install/; " +
+		"run " + setup + " to check this machine afterwards."
 }
 
 func (d *DockerCLI) ImageExists(ctx context.Context, image string) (bool, error) {

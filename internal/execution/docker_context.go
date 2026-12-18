@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"app/internal/build"
+	"app/internal/config"
 	"app/internal/product"
 )
 
@@ -232,11 +233,11 @@ func (d *DockerCLI) checkPlatformReady(ctx context.Context, platform string) err
 		started, startErr := d.startEngine(ctx, engine, dockerStartRetryAfter)
 		if startErr != nil {
 			return fmt.Errorf("Docker daemon for %s is unavailable: %w\n%s",
-				targetOS, errors.Join(err, startErr), dockerPlatformInstructions(targetOS, engine.name))
+				targetOS, errors.Join(err, startErr), d.platformInstructions(targetOS, engine.name))
 		}
 		if !started {
 			return fmt.Errorf("Docker daemon for %s is unavailable: %w\nAutomatic startup was already attempted; %s",
-				targetOS, err, dockerPlatformInstructions(targetOS, engine.name))
+				targetOS, err, d.platformInstructions(targetOS, engine.name))
 		}
 		serverOS, err = d.waitForEngine(ctx, engine)
 		if err != nil {
@@ -244,13 +245,13 @@ func (d *DockerCLI) checkPlatformReady(ctx context.Context, platform string) err
 				return ctx.Err()
 			}
 			return fmt.Errorf("Docker daemon for %s did not become ready: %w\n%s",
-				targetOS, err, dockerPlatformInstructions(targetOS, engine.name))
+				targetOS, err, d.platformInstructions(targetOS, engine.name))
 		}
 	}
 	if serverOS != targetOS {
 		d.forgetResolvedContext(targetOS)
 		return fmt.Errorf("Docker context %q serves %s containers, but this stage requires %s; %s",
-			engine.name, serverOS, targetOS, dockerPlatformInstructions(targetOS, engine.name))
+			engine.name, serverOS, targetOS, d.platformInstructions(targetOS, engine.name))
 	}
 	return nil
 }
@@ -353,7 +354,7 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 	output, err := d.run(ctx, "context", "ls", "--format", "{{.Name}}")
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return dockerEngineContext{}, fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH", err)
+			return dockerEngineContext{}, fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH. %s", err, d.installInstructions())
 		}
 		return dockerEngineContext{}, fmt.Errorf("list Docker contexts: %w", err)
 	}
@@ -409,11 +410,11 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 		return *currentUnavailable, nil
 	}
 	if currentOS != "" {
-		return dockerEngineContext{}, fmt.Errorf("no reachable Docker context serves %s containers; current context %q serves %s; configure docker.contexts.%s or start a separate %s daemon",
-			targetOS, current, currentOS, targetOS, targetOS)
+		return dockerEngineContext{}, fmt.Errorf("no reachable Docker context serves %s containers; current context %q serves %s; configure docker.contexts.%s or start a separate %s daemon%s",
+			targetOS, current, currentOS, targetOS, targetOS, d.hintSuffix(targetOS))
 	}
-	return dockerEngineContext{}, fmt.Errorf("no reachable Docker context serves %s containers; configure docker.contexts.%s or start a local %s daemon",
-		targetOS, targetOS, targetOS)
+	return dockerEngineContext{}, fmt.Errorf("no reachable Docker context serves %s containers; configure docker.contexts.%s or start a local %s daemon%s",
+		targetOS, targetOS, targetOS, d.hintSuffix(targetOS))
 }
 
 func (d *DockerCLI) cacheResolvedContext(targetOS string, engine dockerEngineContext) dockerEngineContext {
@@ -547,7 +548,7 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("Docker context %q did not become ready: %w", engine.name, err))
 		}
 	}
-	return fmt.Errorf("no Docker daemon is ready; %w", errors.Join(failures...))
+	return fmt.Errorf("no Docker daemon is ready; %w\n%s", errors.Join(failures...), d.startInstructions())
 }
 
 func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineContext, error) {
@@ -577,7 +578,7 @@ func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineConte
 	output, err := d.run(ctx, "context", "ls", "--format", "{{.Name}}")
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return nil, fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH", err)
+			return nil, fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH. %s", err, d.installInstructions())
 		}
 		return nil, fmt.Errorf("list Docker contexts: %w", err)
 	}
@@ -641,10 +642,17 @@ func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext,
 func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineContext) error {
 	startContext, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	switch runtime.GOOS {
+	switch d.hostOS() {
 	case "windows":
 		if d.servedByWSL(engine) {
-			return runStartCommand(startContext, "wsl.exe", "-d", d.WSLDistro, "-u", "root", "--", "systemctl", "start", "docker")
+			return d.startProcess(startContext, "wsl.exe", "-d", d.WSLDistro, "-u", "root", "--", "systemctl", "start", "docker")
+		}
+		if d.Engine == config.EngineNative {
+			// The engine setup installed is a Windows service, not an app to launch.
+			if err := d.startProcess(startContext, "sc.exe", "start", "docker"); err != nil {
+				return fmt.Errorf("start the Docker engine service (this needs an Administrator terminal): %w", err)
+			}
+			return nil
 		}
 		if _, err := d.run(startContext, "desktop", "start", "--detach"); err == nil {
 			return nil
@@ -659,7 +667,7 @@ func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineCon
 			return nil
 		} else if startContext.Err() != nil {
 			return startContext.Err()
-		} else if launchErr := runStartCommand(startContext, "open", "-a", "Docker"); launchErr != nil {
+		} else if launchErr := d.startProcess(startContext, "open", "-a", "Docker"); launchErr != nil {
 			return fmt.Errorf("`docker desktop start` failed: %v; opening Docker Desktop failed: %w", err, launchErr)
 		}
 		return nil
@@ -672,11 +680,11 @@ func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineCon
 			}
 		}
 		if strings.EqualFold(engine.host, "unix:///var/run/docker.sock") {
-			return runStartCommand(startContext, "systemctl", "start", "docker")
+			return d.startProcess(startContext, "systemctl", "start", "docker")
 		}
 		return fmt.Errorf("no safe automatic start command is known for endpoint %q", engine.host)
 	default:
-		return fmt.Errorf("automatic Docker startup is not supported on %s", runtime.GOOS)
+		return fmt.Errorf("automatic Docker startup is not supported on %s", d.hostOS())
 	}
 }
 
@@ -725,12 +733,42 @@ func isLocalDockerEndpoint(host string) bool {
 	}
 }
 
-func dockerPlatformInstructions(targetOS, contextName string) string {
-	contextSetting := fmt.Sprintf("Set `docker.contexts.%s: %s` in workspace config or `"+product.EnvPrefix+"DOCKER_%s_CONTEXT` to a named Docker context.",
-		targetOS, contextName, strings.ToUpper(targetOS))
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("Run `"+product.Name+" setup docker` to run Linux (WSL) and Windows (Docker Desktop) engines side by side, or start Docker Desktop with its %s engine, or use an independently running Docker context. Docker Desktop exposes only one engine mode at a time. %s",
-			targetOS, contextSetting)
+// platformInstructions tells the user what to do when the engine for targetOS
+// is missing or serves the wrong OS, in terms of this host and engine mode.
+func (d *DockerCLI) platformInstructions(targetOS, contextName string) string {
+	if hint := d.hostLimitHint(targetOS); hint != "" {
+		return hint
 	}
-	return fmt.Sprintf("Start the local %s Docker daemon or make its configured context reachable. %s", targetOS, contextSetting)
+	contextSetting := fmt.Sprintf("To use an engine of your own, set `docker.contexts.%s: %s` in the workspace config or `"+product.EnvPrefix+"DOCKER_%s_CONTEXT` to a named Docker context.",
+		targetOS, contextName, strings.ToUpper(targetOS))
+	return d.startInstructions() + ". " + contextSetting
+}
+
+// hostLimitHint explains why a Windows stage cannot run on a host that is not
+// Windows, or returns "" when the host is not the problem.
+func (d *DockerCLI) hostLimitHint(targetOS string) string {
+	if targetOS != "windows" || d.hostOS() == "windows" {
+		return ""
+	}
+	return "This is a " + hostName(d.hostOS()) + " host, which can only run Linux containers, so a Windows stage cannot run here. " +
+		"Run Windows stages on a Windows host (which can build Linux and Windows stages together). " +
+		"Running them from a Linux host needs Kubernetes with Windows nodes, which is planned but not available yet"
+}
+
+func (d *DockerCLI) hintSuffix(targetOS string) string {
+	if hint := d.hostLimitHint(targetOS); hint != "" {
+		return "\n" + hint
+	}
+	return ""
+}
+
+func hostName(goos string) string {
+	switch goos {
+	case "darwin":
+		return "macOS"
+	case "windows":
+		return "Windows"
+	default:
+		return "Linux"
+	}
 }

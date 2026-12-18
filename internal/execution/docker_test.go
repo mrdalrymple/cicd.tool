@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"app/internal/config"
 )
 
 func TestDockerCLIReadinessReportsMissingExecutable(t *testing.T) {
@@ -25,18 +27,116 @@ func TestDockerCLIReadinessReportsMissingExecutable(t *testing.T) {
 
 func TestDockerStartInstructionsArePlatformSpecific(t *testing.T) {
 	for _, testCase := range []struct {
-		goos string
-		want string
+		name   string
+		docker *DockerCLI
+		want   []string
 	}{
-		{goos: "windows", want: "Start Docker Desktop from the Start menu"},
-		{goos: "darwin", want: "open -a Docker"},
-		{goos: "linux", want: "sudo systemctl start docker"},
+		{name: "windows", docker: &DockerCLI{goos: "windows"}, want: []string{"setup docker", "Docker Desktop from the Start menu"}},
+		{name: "windows native", docker: &DockerCLI{goos: "windows", Engine: config.EngineNative}, want: []string{"sc.exe start docker", "Administrator"}},
+		{name: "darwin", docker: &DockerCLI{goos: "darwin"}, want: []string{"open -a Docker"}},
+		{name: "linux", docker: &DockerCLI{goos: "linux"}, want: []string{"sudo systemctl start docker", "scripts/setup-docker.sh"}},
 	} {
-		t.Run(testCase.goos, func(t *testing.T) {
-			if instructions := dockerStartInstructions(testCase.goos); !strings.Contains(instructions, testCase.want) {
-				t.Fatalf("instructions = %q; want %q", instructions, testCase.want)
+		t.Run(testCase.name, func(t *testing.T) {
+			instructions := testCase.docker.startInstructions()
+			for _, want := range testCase.want {
+				if !strings.Contains(instructions, want) {
+					t.Errorf("instructions = %q; want %q", instructions, want)
+				}
 			}
 		})
+	}
+}
+
+func TestNativeWindowsEngineIsStartedAsAService(t *testing.T) {
+	ready := false
+	var started []string
+	docker := &DockerCLI{
+		goos:     "windows",
+		Engine:   config.EngineNative,
+		Contexts: map[string]string{"windows": "native-windows"},
+		startCmd: func(_ context.Context, name string, args ...string) error {
+			started = append(started, name+" "+strings.Join(args, " "))
+			ready = true
+			return nil
+		},
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			switch strings.Join(args, " ") {
+			case "context inspect native-windows":
+				return []byte(`[{"Endpoints":{"docker":{"Host":"npipe:////./pipe/docker_engine"}}}]`), nil
+			case "--context native-windows info --format {{.OSType}}":
+				if ready {
+					return []byte("windows"), nil
+				}
+				return nil, errors.New("pipe not found")
+			}
+			t.Fatalf("unexpected Docker command: %v (Docker Desktop must not be launched for a native engine)", args)
+			return nil, nil
+		},
+	}
+	if err := docker.ForPlatform("windows/amd64").CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 1 || started[0] != "sc.exe start docker" {
+		t.Fatalf("start commands = %q; want one `sc.exe start docker`", started)
+	}
+}
+
+func TestNativeWindowsEngineStartFailureNamesAdministrator(t *testing.T) {
+	docker := &DockerCLI{
+		goos:     "windows",
+		Engine:   config.EngineNative,
+		Contexts: map[string]string{"windows": "native-windows"},
+		startCmd: func(context.Context, string, ...string) error { return errors.New("Access is denied") },
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] == "context" {
+				return []byte(`[{"Endpoints":{"docker":{"Host":"npipe:////./pipe/docker_engine"}}}]`), nil
+			}
+			return nil, errors.New("pipe not found")
+		},
+	}
+	err := docker.ForPlatform("windows/amd64").CheckBuildReadiness(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "Administrator") || !strings.Contains(err.Error(), "setup docker") {
+		t.Fatalf("err = %v; want Administrator and setup guidance", err)
+	}
+}
+
+func TestLinuxHostExplainsItCannotRunWindowsStages(t *testing.T) {
+	docker := &DockerCLI{
+		goos: "linux",
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			switch strings.Join(args, " ") {
+			case "context ls --format {{.Name}}":
+				return []byte("default\n"), nil
+			case "context show":
+				return []byte("default\n"), nil
+			case "context inspect default":
+				return []byte(`[{"Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]`), nil
+			case "--context default info --format {{.OSType}}":
+				return []byte("linux"), nil
+			}
+			t.Fatalf("unexpected Docker command: %v", args)
+			return nil, nil
+		},
+	}
+	err := docker.ForPlatform("windows/amd64").CheckBuildReadiness(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "can only run Linux containers") || !strings.Contains(err.Error(), "Kubernetes") {
+		t.Fatalf("err = %v; want the Linux-host limitation, not a generic daemon message", err)
+	}
+	if err := docker.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatalf("Linux stage on a Linux host = %v; want success", err)
+	}
+}
+
+func TestMissingDockerCLIPointsToSetup(t *testing.T) {
+	for goos, want := range map[string]string{
+		"windows": "setup docker",
+		"linux":   "scripts/setup-docker.sh",
+	} {
+		docker := DockerCLI{goos: goos, Executable: filepath.Join(t.TempDir(), "missing-docker")}
+		err := docker.CheckBuildReadiness(context.Background())
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v; want it to mention %q", goos, err, want)
+		}
 	}
 }
 
