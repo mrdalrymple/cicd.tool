@@ -12,7 +12,8 @@ A Windows host can build Linux and Windows containers at the same time:
     WSL is installed; `cicd setup docker` then installs and configures the engine
     inside a WSL distro, which needs no Administrator rights.
   * Windows containers run on a Docker Engine for Windows, installed here as the
-    "docker" service on its own named pipe (so it cannot clash with Docker Desktop).
+    "cicd-docker" service, with its own named pipe and its own data directory under
+    ProgramData, so it should not clash with Docker Desktop or another "docker" service.
 
 It installs docker.exe and dockerd.exe from Docker's official static build, turns
 on the Windows "Containers" and "Hyper-V" features if they are off (a reboot may
@@ -50,13 +51,34 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PipeName = 'cicd_engine'          # must match the named pipe `cicd setup docker` uses
-$ServiceName = 'docker'
+$ServiceName = 'cicd-docker'       # must match the service name `cicd` starts when the engine is stopped
 $GroupName = 'docker-users'
 $InstallDir = Join-Path $env:ProgramFiles 'Docker'
+$DataDir = Join-Path $env:ProgramData 'cicd-docker'   # this engine's images, containers and settings
 $RebootNeeded = $false
 
 function Say([string]$Message) { Write-Host "[setup-docker] $Message" }
 function Would([string]$Message) { Write-Host "[setup-docker] would: $Message" }
+
+# Runs a native command and returns its exit code and combined output. Windows
+# PowerShell 5.1 turns a native command's stderr into a terminating error when
+# $ErrorActionPreference is 'Stop' and stderr is redirected, so relax it here and
+# judge success by the exit code instead.
+function Invoke-Native([string]$File, [string[]]$Arguments) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $lines = & $File @Arguments 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+    } catch {
+        return [pscustomobject]@{ ExitCode = 1; Output = $_.Exception.Message }
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    # wsl.exe writes UTF-16; dropping NUL characters leaves readable text.
+    $text = (($lines -join "`n") -replace "`0", '')
+    return [pscustomobject]@{ ExitCode = $code; Output = $text }
+}
 
 function Test-Elevated {
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -72,18 +94,21 @@ if (-not $DryRun -and -not (Test-Elevated)) {
 if ($DryRun) { Say 'Dry run: nothing will be changed.' }
 
 # 1. WSL 2 hosts the Linux engine.
-& wsl.exe --status *> $null
-if ($LASTEXITCODE -eq 0) {
+if ((Invoke-Native 'wsl.exe' @('--status')).ExitCode -eq 0) {
     Say 'WSL is installed.'
 } elseif ($DryRun) {
     Would 'run: wsl --install --no-distribution (a reboot is needed afterwards)'
 } else {
     Say 'Installing WSL...'
-    & wsl.exe --install --no-distribution
-    if ($LASTEXITCODE -ne 0) { throw "wsl --install failed (exit $LASTEXITCODE)." }
+    $install = Invoke-Native 'wsl.exe' @('--install', '--no-distribution')
+    if ($install.ExitCode -ne 0) { throw "wsl --install failed (exit $($install.ExitCode)): $($install.Output)" }
     $RebootNeeded = $true
 }
-$distros = (& wsl.exe --list --quiet 2>$null) -replace "`0", '' | Where-Object { $_ -and $_ -notmatch '^docker-desktop' }
+$list = Invoke-Native 'wsl.exe' @('--list', '--quiet')
+$distros = @()
+if ($list.ExitCode -eq 0) {
+    $distros = $list.Output -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^docker-desktop' }
+}
 if (-not $distros) {
     Say 'No WSL Linux distro is installed yet. Install one with: wsl --install -d Ubuntu'
 }
@@ -189,10 +214,19 @@ if ($NoWindowsContainers) {
         throw "dockerd.exe is missing from $InstallDir."
     } else {
         if (-not $service) {
-            if ($DryRun) { Would "register dockerd as the '$ServiceName' service on pipe $PipeName for group $GroupName" }
+            if ($DryRun) { Would "register dockerd as the '$ServiceName' service on pipe $PipeName for group $GroupName, with its data in $DataDir" }
             else {
-                & $dockerdExe --register-service --service-name $ServiceName -H "npipe:////./pipe/$PipeName" --group $GroupName
-                if ($LASTEXITCODE -ne 0) { throw "dockerd --register-service failed (exit $LASTEXITCODE)." }
+                # Its own data root, exec root and config file keep this engine apart from
+                # any other dockerd, which would otherwise share C:\ProgramData\docker.
+                New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+                $configFile = Join-Path $DataDir 'daemon.json'
+                if (-not (Test-Path $configFile)) { Set-Content -Path $configFile -Value '{}' -Encoding Ascii }
+                $register = Invoke-Native $dockerdExe @(
+                    '--register-service', '--service-name', $ServiceName,
+                    '-H', "npipe:////./pipe/$PipeName", '--group', $GroupName,
+                    '--data-root', (Join-Path $DataDir 'data'), '--exec-root', (Join-Path $DataDir 'exec'),
+                    '--config-file', $configFile)
+                if ($register.ExitCode -ne 0) { throw "dockerd --register-service failed (exit $($register.ExitCode)): $($register.Output)" }
                 Say "Registered the '$ServiceName' service."
             }
         } else {
@@ -208,9 +242,9 @@ if ($NoWindowsContainers) {
             Say 'Started the Docker service.'
         }
         if (-not $DryRun) {
-            $os = & $dockerExe -H "npipe:////./pipe/$PipeName" info --format '{{.OSType}}' 2>&1
-            if ("$os".Trim() -eq 'windows') { Say 'The Windows engine answers and serves Windows containers.' }
-            else { Say "The engine did not answer yet ($os). Check: Get-Service $ServiceName, and Get-EventLog -LogName Application -Newest 20." }
+            $info = Invoke-Native $dockerExe @('-H', "npipe:////./pipe/$PipeName", 'info', '--format', '{{.OSType}}')
+            if ($info.ExitCode -eq 0 -and $info.Output.Trim() -eq 'windows') { Say 'The Windows engine answers and serves Windows containers.' }
+            else { Say "The engine did not answer yet ($($info.Output.Trim())). Check: Get-Service $ServiceName, and Get-EventLog -LogName Application -Newest 20." }
         }
     }
 }
