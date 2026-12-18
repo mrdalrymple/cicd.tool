@@ -198,6 +198,8 @@ func (s *setup) setupWindows(ctx context.Context) (Result, error) {
 	}
 	result := Result{Engine: engine, Distro: distro, LinuxContext: s.ContextName}
 	if s.LinuxOnly {
+		// No Windows engine was arranged, so there is no engine mode to record.
+		result.Engine = ""
 		s.say("Done. Linux stages use context %q (WSL). Windows stages were skipped (--linux-only).", s.ContextName)
 		return result, nil
 	}
@@ -230,6 +232,8 @@ func (s *setup) setupNativeWindows(ctx context.Context) (Result, error) {
 	}
 	result := Result{Engine: config.EngineNative, Distro: distro, LinuxContext: s.ContextName}
 	if s.LinuxOnly {
+		// No Windows engine was arranged, so there is no engine mode to record.
+		result.Engine = ""
 		s.say("Done. Linux stages use context %q (WSL). Windows stages were skipped (--linux-only).", s.ContextName)
 		return result, nil
 	}
@@ -572,6 +576,14 @@ func (s *setup) ensureWindowsEngine(ctx context.Context) error {
 }
 
 func dockerDesktopCLI() string {
+	// DockerCli.exe sits beside Docker Desktop.exe, whether Desktop was installed
+	// for all users or just this one.
+	if exe := execution.DockerDesktopExecutable(); exe != "" {
+		cli := filepath.Join(filepath.Dir(exe), "DockerCli.exe")
+		if _, err := os.Stat(cli); err == nil {
+			return cli
+		}
+	}
 	for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramW6432")} {
 		if root == "" {
 			continue

@@ -548,7 +548,7 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("Docker context %q did not become ready: %w", engine.name, err))
 		}
 	}
-	return fmt.Errorf("no Docker daemon is ready; %w\n%s", errors.Join(failures...), d.startInstructions())
+	return fmt.Errorf("no Docker daemon is ready; %w\n%s", errors.Join(failures...), d.startInstructions(""))
 }
 
 func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineContext, error) {
@@ -649,7 +649,7 @@ func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineCon
 		}
 		if d.Engine == config.EngineNative {
 			// The engine setup installed is a Windows service, not an app to launch.
-			if err := d.startProcess(startContext, "sc.exe", "start", "docker"); err != nil {
+			if err := d.startProcess(startContext, "sc.exe", "start", product.DockerService); err != nil {
 				return fmt.Errorf("start the Docker engine service (this needs an Administrator terminal): %w", err)
 			}
 			return nil
@@ -741,7 +741,7 @@ func (d *DockerCLI) platformInstructions(targetOS, contextName string) string {
 	}
 	contextSetting := fmt.Sprintf("To use an engine of your own, set `docker.contexts.%s: %s` in the workspace config or `"+product.EnvPrefix+"DOCKER_%s_CONTEXT` to a named Docker context.",
 		targetOS, contextName, strings.ToUpper(targetOS))
-	return d.startInstructions() + ". " + contextSetting
+	return d.startInstructions(targetOS) + ". " + contextSetting
 }
 
 // hostLimitHint explains why a Windows stage cannot run on a host that is not

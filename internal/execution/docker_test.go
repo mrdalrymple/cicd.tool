@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"app/internal/config"
+	"app/internal/product"
 )
 
 func TestDockerCLIReadinessReportsMissingExecutable(t *testing.T) {
@@ -29,18 +30,28 @@ func TestDockerStartInstructionsArePlatformSpecific(t *testing.T) {
 	for _, testCase := range []struct {
 		name   string
 		docker *DockerCLI
+		target string
 		want   []string
+		unwant []string
 	}{
 		{name: "windows", docker: &DockerCLI{goos: "windows"}, want: []string{"setup docker", "Docker Desktop from the Start menu"}},
-		{name: "windows native", docker: &DockerCLI{goos: "windows", Engine: config.EngineNative}, want: []string{"sc.exe start docker", "Administrator"}},
+		{name: "windows native engine", docker: &DockerCLI{goos: "windows", Engine: config.EngineNative}, target: "windows",
+			want: []string{"sc.exe start " + product.DockerService, "Administrator"}},
+		{name: "windows native, Linux engine is the one down", docker: &DockerCLI{goos: "windows", Engine: config.EngineNative, WSLDistro: "Ubuntu"}, target: "linux",
+			want: []string{"wsl -d Ubuntu -u root -- systemctl start docker"}, unwant: []string{"sc.exe"}},
 		{name: "darwin", docker: &DockerCLI{goos: "darwin"}, want: []string{"open -a Docker"}},
 		{name: "linux", docker: &DockerCLI{goos: "linux"}, want: []string{"sudo systemctl start docker", "scripts/setup-docker.sh"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			instructions := testCase.docker.startInstructions()
+			instructions := testCase.docker.startInstructions(testCase.target)
 			for _, want := range testCase.want {
 				if !strings.Contains(instructions, want) {
 					t.Errorf("instructions = %q; want %q", instructions, want)
+				}
+			}
+			for _, unwant := range testCase.unwant {
+				if strings.Contains(instructions, unwant) {
+					t.Errorf("instructions = %q; must not mention %q", instructions, unwant)
 				}
 			}
 		})
@@ -76,8 +87,8 @@ func TestNativeWindowsEngineIsStartedAsAService(t *testing.T) {
 	if err := docker.ForPlatform("windows/amd64").CheckBuildReadiness(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(started) != 1 || started[0] != "sc.exe start docker" {
-		t.Fatalf("start commands = %q; want one `sc.exe start docker`", started)
+	if len(started) != 1 || started[0] != "sc.exe start "+product.DockerService {
+		t.Fatalf("start commands = %q; want one `sc.exe start %s`", product.DockerService, started)
 	}
 }
 

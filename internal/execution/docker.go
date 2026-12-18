@@ -64,10 +64,12 @@ func dockerDesktopCandidates() []string {
 // DockerDesktopInstalled reports whether Docker Desktop is installed on this
 // Windows machine. Setup and the runner both use it, so they cannot disagree.
 func DockerDesktopInstalled() bool {
-	return dockerDesktopPath() != ""
+	return DockerDesktopExecutable() != ""
 }
 
-func dockerDesktopPath() string {
+// DockerDesktopExecutable returns the path of Docker Desktop.exe, or "" when
+// Docker Desktop is not installed.
+func DockerDesktopExecutable() string {
 	for _, path := range dockerDesktopCandidates() {
 		if _, err := os.Stat(path); err == nil {
 			return path
@@ -77,7 +79,7 @@ func dockerDesktopPath() string {
 }
 
 func launchDockerDesktopWindows() error {
-	path := dockerDesktopPath()
+	path := DockerDesktopExecutable()
 	if path == "" {
 		return fmt.Errorf("could not find Docker Desktop in its standard installation locations")
 	}
@@ -115,16 +117,20 @@ func (d *DockerCLI) startProcess(ctx context.Context, name string, args ...strin
 	return runStartCommand(ctx, name, args...)
 }
 
-// startInstructions says how to start a stopped engine on this host, or how to
-// get one when none is installed. The tool's own setup comes first on Windows
-// because it works with or without Docker Desktop.
-func (d *DockerCLI) startInstructions() string {
+// startInstructions says how to start a stopped engine for targetOS ("" when
+// any engine will do) on this host, or how to get one when none is installed.
+// The tool's own setup comes first on Windows because it works with or without
+// Docker Desktop.
+func (d *DockerCLI) startInstructions(targetOS string) string {
 	setup := "`" + product.Name + " setup docker`"
 	switch d.hostOS() {
 	case "windows":
-		if d.Engine == config.EngineNative {
-			return "Start the Docker engine service from an Administrator terminal (`sc.exe start docker`), or run " + setup +
-				" to check what is missing. Windows engine setup needs Administrator rights, which setup prints the command for"
+		if targetOS == "linux" && d.WSLDistro != "" {
+			return "Start the Linux engine in WSL (`wsl -d " + d.WSLDistro + " -u root -- systemctl start docker`), or run " + setup + " to check what is missing"
+		}
+		if targetOS == "windows" && d.Engine == config.EngineNative {
+			return "Start the Windows engine service from an Administrator terminal (`sc.exe start " + product.DockerService + "`), or run " + setup +
+				" to check what is missing. Installing it needs Administrator rights, which setup prints the command for"
 		}
 		return "Run " + setup + ": it uses Docker Desktop if it is installed and otherwise installs the engines itself, " +
 			"printing any step that needs an Administrator terminal. Or start Docker Desktop from the Start menu and wait for its engine to finish starting, then retry"

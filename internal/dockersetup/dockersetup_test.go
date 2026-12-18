@@ -224,6 +224,9 @@ func TestSetupLinuxOnlySkipsTheWindowsEngine(t *testing.T) {
 			if result.WindowsContext != "" || result.Pending != "" || result.LinuxContext == "" {
 				t.Fatalf("result = %+v, want only the Linux engine", result)
 			}
+			if result.Engine != "" {
+				t.Fatalf("Engine = %q; a setup that arranged no Windows engine must not record one, or the runner would print Windows-engine recovery steps for a Linux failure", result.Engine)
+			}
 		})
 	}
 }
@@ -349,5 +352,25 @@ func TestParseDistros(t *testing.T) {
 	distros := parseDistros(distroList)
 	if len(distros) != 3 || !distros[0].isDflt || distros[0].name != "Ubuntu-24.04" || distros[2].version != "1" {
 		t.Fatalf("distros = %+v", distros)
+	}
+}
+
+func TestDockerDesktopCLIIsFoundBesideAPerUserInstall(t *testing.T) {
+	local := t.TempDir()
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("ProgramFiles", t.TempDir())
+	t.Setenv("ProgramW6432", t.TempDir())
+	t.Setenv("ProgramFiles(x86)", t.TempDir())
+	dir := filepath.Join(local, "Programs", "DockerDesktop")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Docker Desktop.exe", "DockerCli.exe"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := dockerDesktopCLI(), filepath.Join(dir, "DockerCli.exe"); got != want {
+		t.Fatalf("dockerDesktopCLI() = %q, want %q", got, want)
 	}
 }
