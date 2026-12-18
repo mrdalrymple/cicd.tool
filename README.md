@@ -5,7 +5,7 @@ A small, Git-focused CI/CD tool. Describe build stages in your repository, and t
 ## Prerequisites
 
 - Git
-- Docker with a reachable daemon (the tool tries once to start Docker Desktop if it is stopped). To build Linux and Windows stages together on Windows, run `cicd setup docker` once
+- A Docker engine on this machine; Docker Desktop is optional. See [Docker setup](#docker-setup)
 - Go, only if you build from source
 
 ## Quickstart
@@ -20,6 +20,7 @@ Choose a folder for local data (the workspace) and set `CICD_WORKSPACE` to it on
 
 ```text
 $env:CICD_WORKSPACE = "C:\cicd-data"
+cicd setup docker
 cicd
 cicd repo add https://github.com/owner/repository
 cicd run https://github.com/owner/repository main
@@ -29,6 +30,25 @@ cicd runs
 The first `cicd` command asks you to choose a control repo, either an existing checkout or a remote to clone. Instead of setting the variable, pass `-w <workspace>` (or `--workspace`) to any command, for example `cicd -w C:\cicd-data runs`. `run` accepts a branch, tag, `HEAD`, or commit SHA.
 
 Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener. Builds update on screen as they run, and the **Packages** tab lets you browse and download what they published.
+
+## Docker setup
+
+Stages run in containers on this machine, so the tool needs a Docker engine. Docker Desktop is not required.
+
+| Host | Builds | Set up with |
+| --- | --- | --- |
+| Windows | Linux **and** Windows stages, at the same time | `cicd setup docker` |
+| Linux | Linux stages only | `scripts/setup-docker.sh`, then `cicd setup docker` to confirm |
+
+A Linux host cannot run Windows containers. Running Windows stages from a Linux host will need Kubernetes with Windows nodes, which is planned but not available yet.
+
+**Windows.** Run `cicd setup docker` once. Linux stages run on a Docker Engine inside WSL 2. Windows stages use Docker Desktop if it is installed. Without it, setup prints a one-time command to run in an Administrator PowerShell (`scripts\setup-docker.ps1`), which installs a Docker Engine for Windows; run `cicd setup docker` again afterwards. If you build no Windows stages, use `cicd setup docker --linux-only`. The setup without Docker Desktop is new and has not been verified end to end on a clean machine.
+
+**Linux.** Run `scripts/setup-docker.sh`. It installs and starts Docker Engine, asks before each step that needs `sudo`, and does nothing if Docker already works.
+
+**Your own engine.** If Docker is already set up another way, point the tool at it with Docker contexts. See [Docker contexts](docs/operations.md#docker-contexts).
+
+If Docker is not ready when the tool runs, the console says which engine is missing and prints the command that fixes it. The worker then waits and claims no builds until Docker is ready.
 
 ## Pipelines
 

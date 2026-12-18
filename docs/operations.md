@@ -194,11 +194,31 @@ The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a b
 
 ## Docker contexts
 
-Local Docker stages support Linux and Windows containers when a compatible engine is available.
+Local Docker stages support Linux and Windows containers when a compatible engine is available. Docker Desktop is optional.
 
-**Windows hosts, one command:** run `cicd -w <workspace> setup docker` to build Linux and Windows stages at the same time. It runs Linux builds on a Docker Engine inside a WSL 2 distro (listening on `127.0.0.1:2375` only, via a systemd drop-in), keeps Windows builds on Docker Desktop, creates the `cicd-linux` context, and saves `docker.contexts` and `docker.wsl_distro` to the workspace config. It prompts before installing Docker Engine in the distro, enabling systemd, or switching Docker Desktop to Windows containers (`--yes` skips prompts). It is safe to re-run. Options: `--distro`, `--port`, `--context`. WSL stops an idle distro even while Docker is running in it, so the runner keeps a `wsl.exe` process open in the distro from its first Linux build until it exits. After a reboot, the runner restarts the distro's Docker service itself.
+| Host | Linux stages | Windows stages |
+| --- | --- | --- |
+| Windows | A Docker Engine inside WSL 2 | Docker Desktop's Windows engine, or a Docker Engine for Windows installed by `scripts\setup-docker.ps1` |
+| Linux | The host's Docker Engine | Not possible. Needs Kubernetes with Windows nodes, which is planned (see [Execution backend](#execution-backend)) |
 
-Notes: Docker Desktop's WSL integration must be off for the chosen distro. The WSL engine's TCP port is unauthenticated, so any local process can control it; it is bound to loopback only.
+A Windows host builds both OS types at once because each has its own engine; Docker Desktop alone serves one at a time. A Linux host can only run Linux containers, and a Windows stage routed to one fails with a message saying so.
+
+**Windows hosts, one command:** run `cicd -w <workspace> setup docker`. It runs Linux builds on a Docker Engine inside a WSL 2 distro (listening on `127.0.0.1:2375` only, via a systemd drop-in), creates the `cicd-linux` context, and saves `docker.contexts`, `docker.wsl_distro` and `docker.engine` to the workspace config. It prompts before installing Docker Engine in the distro or enabling systemd (`--yes` skips prompts). It is safe to re-run. Options: `--distro`, `--port`, `--context`. WSL stops an idle distro even while Docker is running in it, so the runner keeps a `wsl.exe` process open in the distro from its first Linux build until it exits. After a reboot, the runner restarts the distro's Docker service itself.
+
+Windows builds use one of two engines, chosen with `--engine`:
+
+- **`auto` (default):** Docker Desktop if it is installed (all-users or per-user), otherwise `native`. The runner and setup share one detector, so they agree.
+- **`desktop`:** keep Windows builds on Docker Desktop. Setup prompts before switching Docker Desktop to Windows containers. Linux builds use the WSL engine, so this does not affect them. Fails if Docker Desktop is not installed.
+- **`native`:** a Docker Engine for Windows with no Docker Desktop. It runs as the `docker` service on its own named pipe, `\\.\pipe\cicd_engine`, so it cannot clash with Docker Desktop's pipes, and setup creates the `cicd-windows` context for it. Installing it needs Administrator rights (Windows features, a service, a `docker-users` group), so setup never does it itself: it stops at that step and prints the command to run in an Administrator PowerShell, `powershell -ExecutionPolicy Bypass -File scripts\setup-docker.ps1`. The Linux half is saved first, so Linux builds already work; `setup docker` then exits non-zero with "setup is incomplete" until you run the script, sign out and in (for the group), and run `setup docker` again. Run the script with `-DryRun` to preview it, or `-NoWindowsContainers` to install only `docker.exe`.
+- **`--linux-only`:** skip Windows containers entirely. This needs no Administrator step on a machine with WSL and docker.exe already present.
+
+If a stopped `native` engine needs starting, the runner runs `sc.exe start docker`, which needs an Administrator terminal. `dockerd --register-service` should register it to start at boot, so this normally only matters right after setup; that default is part of what is unverified below.
+
+**Linux hosts:** `cicd -w <workspace> setup docker` checks that Docker Engine is running and says what to do if it is not installed, not running, or not reachable by your user. It never runs `sudo` itself. `scripts/setup-docker.sh` does the work: it installs Docker Engine with Docker's installer, starts the service, and adds you to the `docker` group (root-equivalent, so it asks first). It does nothing if Docker already works, and supports `--yes` and `--dry-run`.
+
+Verification status, as of this writing: the setup logic and the runner's start and recovery messages are unit-tested with fakes. `scripts/setup-docker.sh` was dry-run in WSL distros with and without an engine, and its install steps have not been run. `scripts\setup-docker.ps1` has been syntax-checked only. The native Windows engine is therefore **unverified end to end**: in particular that `dockerd --register-service --group docker-users` leaves the pipe usable by a non-administrator, that Windows containers run with the features the script enables, and that the static Docker build (which has no `buildx`) builds against both engines. Do not rely on it until it has been run on a clean Windows Pro machine.
+
+Notes: Docker Desktop's WSL integration must be off for the chosen distro. The WSL engine's TCP port is unauthenticated, so any local process can control it; it is bound to loopback only. Windows containers need Windows Pro, Enterprise or Education, not Home.
 
 To configure contexts by hand instead, route each OS to a named Docker context, set this in the workspace `config.yaml`:
 
@@ -213,9 +233,13 @@ Environment overrides: `CICD_DOCKER_LINUX_CONTEXT` and `CICD_DOCKER_WINDOWS_CONT
 
 - **No contexts configured:** the runner probes available Docker contexts and picks a reachable engine reporting the requested OS. It errors if the match is ambiguous.
 - **Never switches modes:** it does not switch Docker Desktop between Linux and Windows containers. Docker Desktop on Windows runs one container OS at a time, so concurrent mixed-platform builds need two independently running, addressable engines (or compatible workers).
-- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints: once while idle, and again when a build needs the engine (at most once a minute).
+- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints (Docker Desktop, the WSL distro's service, the native Windows service, or the Linux `docker` service): once while idle, and again when a build needs the engine (at most once a minute). When it cannot, the console prints the host-specific fix, such as `cicd setup docker` or `scripts/setup-docker.sh`.
 - **Local engines only:** stage files are mounted from this machine, so a context pointing to a remote daemon is rejected.
 - **Windows stages:** they use PowerShell.
+
+### Execution backend
+
+`execution_backend` in the workspace `config.yaml` (or `CICD_EXECUTION_BACKEND`) selects where stages run. The only working value is `docker` (also the default), meaning an engine on this machine as described above. `kubernetes` is reserved for the planned Kubernetes backend, which is how a Linux-hosted service will also run Windows stages; for now it is rejected at startup with a "not implemented yet" error, and never falls back to Docker.
 
 Kubernetes, Windows physical-worker dispatch, hosted database and storage integrations, and remote secret stores remain optional deployment integrations.
 
