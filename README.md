@@ -16,11 +16,10 @@ Download the executable for your platform from the project's GitHub releases, or
 .\build.ps1
 ```
 
-Choose a folder for local data (the workspace) and set `CICD_WORKSPACE` to it once, so later commands can omit it. Then, with the executable (`.\.dev\bin\cicd.exe` after building; called `cicd` below), set up, register a repository, and build a branch:
+If Docker is not set up yet, or you want to build Linux and Windows stages together, see [Docker setup](#docker-setup) first. Choose a folder for local data (the workspace) and set `CICD_WORKSPACE` to it once, so later commands can omit it. Then, with the executable (`.\.dev\bin\cicd.exe` after building; called `cicd` below), set up, register a repository, and build a branch:
 
 ```text
 $env:CICD_WORKSPACE = "C:\cicd-data"
-cicd setup docker
 cicd
 cicd repo add https://github.com/owner/repository
 cicd run https://github.com/owner/repository main
