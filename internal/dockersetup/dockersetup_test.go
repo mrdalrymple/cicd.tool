@@ -3,9 +3,14 @@ package dockersetup
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"app/internal/config"
 	"app/internal/product"
 )
 
@@ -55,7 +60,24 @@ func healthy(c call) (string, error) {
 }
 
 func options(runner *fakeRunner) Options {
-	return Options{Runner: runner, GOOS: "windows", Yes: true}
+	return Options{Runner: runner, GOOS: "windows", Yes: true, DesktopInstalled: func() bool { return true }}
+}
+
+// nativeOptions describes a Windows host without Docker Desktop but with a
+// docker.exe on PATH.
+func nativeOptions(runner *fakeRunner) Options {
+	opts := options(runner)
+	opts.DesktopInstalled = func() bool { return false }
+	opts.LookPath = func(name string) (string, error) { return `C:\tools\` + name + ".exe", nil }
+	return opts
+}
+
+// nativeHealthy answers like a host whose native Windows engine is running.
+func nativeHealthy(c call) (string, error) {
+	if strings.Contains(c.args, "--context "+product.DockerWindowsContext) {
+		return "windows\n", nil
+	}
+	return healthy(c)
 }
 
 func TestSetupSelectsDefaultWSL2DistroAndCreatesContext(t *testing.T) {
@@ -64,7 +86,7 @@ func TestSetupSelectsDefaultWSL2DistroAndCreatesContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Distro != "Ubuntu-24.04" || result.LinuxContext != product.DockerContext || result.WindowsContext != "desktop-windows" {
+	if result.Engine != config.EngineDesktop || result.Distro != "Ubuntu-24.04" || result.LinuxContext != product.DockerContext || result.WindowsContext != "desktop-windows" {
 		t.Fatalf("result = %+v", result)
 	}
 	if !runner.ran("-d Ubuntu-24.04 -u root -- bash -s -- 2375") {
@@ -78,11 +100,178 @@ func TestSetupSelectsDefaultWSL2DistroAndCreatesContext(t *testing.T) {
 	}
 }
 
-func TestSetupRejectsNonWindowsHost(t *testing.T) {
+func TestSetupRejectsUnsupportedHost(t *testing.T) {
 	opts := options(&fakeRunner{responses: healthy})
-	opts.GOOS = "linux"
-	if _, err := Setup(context.Background(), opts); err == nil {
-		t.Fatal("expected an error on a non-Windows host")
+	opts.GOOS = "darwin"
+	if _, err := Setup(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "Windows and Linux") {
+		t.Fatalf("err = %v, want a supported-hosts error", err)
+	}
+}
+
+func TestSetupWithoutDockerDesktopUsesTheNativeEngine(t *testing.T) {
+	runner := &fakeRunner{responses: nativeHealthy}
+	result, err := Setup(context.Background(), nativeOptions(runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Engine != config.EngineNative || result.WindowsContext != product.DockerWindowsContext || result.Pending != "" {
+		t.Fatalf("result = %+v, want a ready native engine", result)
+	}
+	if !runner.ran("context create " + product.DockerWindowsContext + " --docker host=" + nativePipe) {
+		t.Error("the native Windows context was not created on its own pipe")
+	}
+	if runner.ran("-SwitchWindowsEngine") || runner.ran("desktop") {
+		t.Error("Docker Desktop was used although it is not installed")
+	}
+}
+
+func TestSetupAutoPrefersDockerDesktopWhenInstalled(t *testing.T) {
+	runner := &fakeRunner{responses: healthy}
+	opts := options(runner)
+	opts.Engine = "auto"
+	result, err := Setup(context.Background(), opts)
+	if err != nil || result.Engine != config.EngineDesktop {
+		t.Fatalf("result = %+v, err = %v; want the Docker Desktop flow", result, err)
+	}
+}
+
+func TestSetupForcedDesktopFailsWhenNotInstalled(t *testing.T) {
+	opts := nativeOptions(&fakeRunner{responses: nativeHealthy})
+	opts.Engine = config.EngineDesktop
+	if _, err := Setup(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "--engine native") {
+		t.Fatalf("err = %v, want guidance to use the native engine", err)
+	}
+}
+
+func TestSetupForcedNativeIgnoresInstalledDockerDesktop(t *testing.T) {
+	runner := &fakeRunner{responses: nativeHealthy}
+	opts := nativeOptions(runner)
+	opts.DesktopInstalled = func() bool { return true }
+	opts.Engine = config.EngineNative
+	result, err := Setup(context.Background(), opts)
+	if err != nil || result.Engine != config.EngineNative {
+		t.Fatalf("result = %+v, err = %v; want the native flow", result, err)
+	}
+}
+
+func TestSetupNativeWithoutDockerCLIPointsToTheScript(t *testing.T) {
+	runner := &fakeRunner{responses: nativeHealthy}
+	opts := nativeOptions(runner)
+	opts.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	opts.ProgramFiles = t.TempDir()
+	_, err := Setup(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), `scripts\setup-docker.ps1`) || !strings.Contains(err.Error(), "Administrator") {
+		t.Fatalf("err = %v, want the Administrator script command", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("setup changed things before the CLI existed: %v", runner.calls)
+	}
+}
+
+func TestSetupNativeFindsDockerWhereTheScriptInstallsIt(t *testing.T) {
+	programFiles := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(programFiles, "Docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installed := filepath.Join(programFiles, "Docker", "docker.exe")
+	if err := os.WriteFile(installed, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{responses: nativeHealthy}
+	opts := nativeOptions(runner)
+	opts.LookPath = func(string) (string, error) { return "", exec.ErrNotFound } // PATH predates the install
+	opts.ProgramFiles = programFiles
+	if _, err := Setup(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.ran(installed + " context create") {
+		t.Errorf("docker was not run from %s: %v", installed, runner.calls)
+	}
+}
+
+func TestSetupNativeKeepsLinuxWorkingWhenWindowsEngineIsNotReady(t *testing.T) {
+	runner := &fakeRunner{responses: func(c call) (string, error) {
+		if strings.Contains(c.args, "--context "+product.DockerWindowsContext) {
+			return "", errors.New("pipe not found")
+		}
+		return healthy(c)
+	}}
+	result, err := Setup(context.Background(), nativeOptions(runner))
+	if err != nil {
+		t.Fatalf("err = %v; a missing Windows engine must not undo the Linux setup", err)
+	}
+	if result.LinuxContext == "" || result.WindowsContext != product.DockerWindowsContext {
+		t.Fatalf("result = %+v, want both contexts saved so the script is the only step left", result)
+	}
+	for _, want := range []string{`scripts\setup-docker.ps1`, "Administrator", "--linux-only"} {
+		if !strings.Contains(result.Pending, want) {
+			t.Errorf("Pending %q does not mention %q", result.Pending, want)
+		}
+	}
+}
+
+func TestSetupLinuxOnlySkipsTheWindowsEngine(t *testing.T) {
+	for name, opts := range map[string]Options{
+		"native":  nativeOptions(&fakeRunner{responses: healthy}),
+		"desktop": options(&fakeRunner{responses: healthy}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts.LinuxOnly = true
+			result, err := Setup(context.Background(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.WindowsContext != "" || result.Pending != "" || result.LinuxContext == "" {
+				t.Fatalf("result = %+v, want only the Linux engine", result)
+			}
+		})
+	}
+}
+
+func linuxOptions(responses func(call) (string, error)) Options {
+	return Options{Runner: &fakeRunner{responses: responses}, GOOS: "linux", Yes: true}
+}
+
+func TestSetupOnLinuxHostChecksTheEngine(t *testing.T) {
+	var out strings.Builder
+	opts := linuxOptions(func(c call) (string, error) { return "linux\n", nil })
+	opts.Out = &out
+	result, err := Setup(context.Background(), opts)
+	if err != nil || result != (Result{}) {
+		t.Fatalf("result = %+v, err = %v; want nothing to save", result, err)
+	}
+	if !strings.Contains(out.String(), "Linux containers only") {
+		t.Errorf("output %q does not state the Linux-only limit", out.String())
+	}
+}
+
+func TestSetupOnLinuxHostExplainsEachFailure(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		err  error
+		want string
+	}{
+		"not installed": {fmt.Errorf("docker: %w", exec.ErrNotFound), "scripts/setup-docker.sh"},
+		"no permission": {errors.New("permission denied while trying to connect to the Docker daemon socket"), "usermod -aG docker"},
+		"daemon down":   {errors.New("Cannot connect to the Docker daemon"), "systemctl enable --now docker"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := linuxOptions(func(call) (string, error) { return "", testCase.err })
+			if _, err := Setup(context.Background(), opts); err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("err = %v, want it to mention %q", err, testCase.want)
+			}
+		})
+	}
+}
+
+func TestSetupOnLinuxHostRejectsWindowsContainers(t *testing.T) {
+	opts := linuxOptions(func(call) (string, error) { return "windows\n", nil })
+	if _, err := Setup(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "only build Linux stages") {
+		t.Fatalf("err = %v, want the Linux-host limit", err)
+	}
+	opts = linuxOptions(func(call) (string, error) { return "linux\n", nil })
+	opts.Engine = config.EngineNative
+	if _, err := Setup(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "only applies to Windows") {
+		t.Fatalf("err = %v, want --engine rejected on Linux", err)
 	}
 }
 

@@ -48,7 +48,9 @@ func (d *DockerCLI) CheckBuildReadiness(ctx context.Context) error {
 	return d.checkAnyEngine(ctx)
 }
 
-func launchDockerDesktopWindows() error {
+// dockerDesktopCandidates lists where Docker Desktop's executable is installed
+// on Windows, for either an all-users or a per-user install.
+func dockerDesktopCandidates() []string {
 	var candidates []string
 	for _, root := range []string{os.Getenv("LOCALAPPDATA"), os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {
 		if root != "" {
@@ -56,20 +58,37 @@ func launchDockerDesktopWindows() error {
 			candidates = append(candidates, filepath.Join(root, "Docker", "Docker", "Docker Desktop.exe"))
 		}
 	}
-	for _, path := range candidates {
-		if _, err := os.Stat(path); err != nil {
-			continue
+	return candidates
+}
+
+// DockerDesktopInstalled reports whether Docker Desktop is installed on this
+// Windows machine. Setup and the runner both use it, so they cannot disagree.
+func DockerDesktopInstalled() bool {
+	return dockerDesktopPath() != ""
+}
+
+func dockerDesktopPath() string {
+	for _, path := range dockerDesktopCandidates() {
+		if _, err := os.Stat(path); err == nil {
+			return path
 		}
-		command := exec.Command(path)
-		if err := command.Start(); err != nil {
-			return fmt.Errorf("start %q: %w", path, err)
-		}
-		if err := command.Process.Release(); err != nil {
-			return fmt.Errorf("release Docker Desktop process: %w", err)
-		}
-		return nil
 	}
-	return fmt.Errorf("could not find Docker Desktop in its standard installation locations")
+	return ""
+}
+
+func launchDockerDesktopWindows() error {
+	path := dockerDesktopPath()
+	if path == "" {
+		return fmt.Errorf("could not find Docker Desktop in its standard installation locations")
+	}
+	command := exec.Command(path)
+	if err := command.Start(); err != nil {
+		return fmt.Errorf("start %q: %w", path, err)
+	}
+	if err := command.Process.Release(); err != nil {
+		return fmt.Errorf("release Docker Desktop process: %w", err)
+	}
+	return nil
 }
 
 func runStartCommand(ctx context.Context, executable string, args ...string) error {

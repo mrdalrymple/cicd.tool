@@ -1,10 +1,15 @@
-// Package dockersetup prepares a Windows host to run Linux and Windows
-// container stages at the same time.
+// Package dockersetup prepares a host to run container stages.
 //
-// Docker Desktop serves one container OS at a time, so Windows containers stay
-// on Docker Desktop and Linux containers move to a Docker Engine inside WSL 2
-// that listens on a loopback TCP port. Setup is idempotent: every step detects
-// its current state and only acts when something is missing.
+// A Windows host can run Linux and Windows containers at the same time, but
+// Docker Desktop serves only one container OS at a time. So Linux containers
+// always run on a Docker Engine inside WSL 2 that listens on a loopback TCP
+// port, and Windows containers run on a second engine: Docker Desktop's when it
+// is installed, otherwise a Docker Engine for Windows that the setup script
+// installs as a service. A Linux host runs Linux containers only, on its own
+// Docker Engine. Setup is idempotent: every step detects its current state and
+// only acts when something is missing. Steps that need Administrator or root
+// rights are left to the scripts in the scripts directory, which setup points
+// to, so this program never elevates itself.
 package dockersetup
 
 import (
@@ -22,13 +27,18 @@ import (
 	"strings"
 	"time"
 
+	"app/internal/config"
+	"app/internal/execution"
 	"app/internal/product"
 )
 
 const (
 	DefaultContextName    = product.DockerContext
 	DefaultPort           = 2375
-	WindowsContextName    = "desktop-windows"
+	WindowsContextName    = "desktop-windows" // Docker Desktop's Windows engine context.
+	nativePipe            = "npipe:////./pipe/" + product.Name + "_engine"
+	windowsScript         = `scripts\setup-docker.ps1`
+	linuxScript           = "scripts/setup-docker.sh"
 	pollInterval          = 2 * time.Second
 	linuxReadyTimeout     = 30 * time.Second
 	windowsEngineTimeout  = 3 * time.Minute
@@ -61,19 +71,33 @@ type Options struct {
 	ContextName string // Docker context created for the Linux engine.
 	Port        int    // Loopback TCP port the WSL engine listens on.
 	Yes         bool   // Skip confirmation prompts.
-	In          io.Reader
-	Out         io.Writer
-	Runner      Runner
-	Docker      string // Docker CLI executable; defaults to "docker".
-	GOOS        string // Defaults to runtime GOOS; set by tests.
+	// Engine picks the Windows engine: "" or "auto" uses Docker Desktop when it
+	// is installed and otherwise the native engine; "desktop" and "native" force one.
+	Engine string
+	// LinuxOnly skips the Windows engine on a Windows host.
+	LinuxOnly bool
+	In        io.Reader
+	Out       io.Writer
+	Runner    Runner
+	Docker    string // Docker CLI executable; defaults to "docker".
+	GOOS      string // Defaults to runtime GOOS; set by tests.
+
+	// Seams for tests; the defaults inspect this machine.
+	DesktopInstalled func() bool
+	LookPath         func(string) (string, error)
+	ProgramFiles     string // Where the setup script installs docker.exe; defaults to %ProgramFiles%.
 }
 
 func goos() string { return runtime.GOOS }
 
 type Result struct {
+	Engine         string // config.EngineDesktop or config.EngineNative; empty when nothing is saved.
 	Distro         string
 	LinuxContext   string
 	WindowsContext string
+	// Pending is a step setup could not do itself (it needs Administrator
+	// rights). The rest of the result is still valid and should be saved.
+	Pending string
 }
 
 type setup struct {
@@ -81,15 +105,12 @@ type setup struct {
 	input *bufio.Reader
 }
 
-// Setup makes a Linux engine (WSL) and a Windows engine (Docker Desktop) reachable
-// side by side and returns the context names to save in the workspace config.
+// Setup arranges the engines this host needs and returns the context names to
+// save in the workspace config.
 func Setup(ctx context.Context, options Options) (Result, error) {
 	s := setup{Options: options}
 	if s.GOOS == "" {
 		s.GOOS = goos()
-	}
-	if s.GOOS != "windows" {
-		return Result{}, errors.New("setup docker is only needed on Windows hosts; on other hosts run a Docker daemon for the container OS you build")
 	}
 	if s.ContextName == "" {
 		s.ContextName = DefaultContextName
@@ -112,8 +133,58 @@ func Setup(ctx context.Context, options Options) (Result, error) {
 	if s.In == nil {
 		s.In = strings.NewReader("")
 	}
+	if s.DesktopInstalled == nil {
+		s.DesktopInstalled = execution.DockerDesktopInstalled
+	}
+	if s.LookPath == nil {
+		s.LookPath = exec.LookPath
+	}
+	if s.ProgramFiles == "" {
+		s.ProgramFiles = os.Getenv("ProgramFiles")
+	}
 	s.input = bufio.NewReader(s.In)
 
+	switch s.GOOS {
+	case "windows":
+		return s.setupWindows(ctx)
+	case "linux":
+		return s.setupLinux(ctx)
+	default:
+		return Result{}, fmt.Errorf("setup docker supports Windows and Linux hosts, not %s; on macOS use Docker Desktop and the default Docker context", s.GOOS)
+	}
+}
+
+// chooseEngine decides between Docker Desktop and the native engine for Windows
+// containers. Desktop wins by default so an existing setup keeps working.
+func (s *setup) chooseEngine() (string, error) {
+	installed := s.DesktopInstalled()
+	switch s.Engine {
+	case "", "auto":
+		if installed {
+			return config.EngineDesktop, nil
+		}
+		return config.EngineNative, nil
+	case config.EngineDesktop:
+		if !installed {
+			return "", errors.New("Docker Desktop is not installed; install it, or run without Docker Desktop with --engine native")
+		}
+		return config.EngineDesktop, nil
+	case config.EngineNative:
+		return config.EngineNative, nil
+	default:
+		return "", fmt.Errorf("unknown engine %q; use auto, desktop or native", s.Engine)
+	}
+}
+
+func (s *setup) setupWindows(ctx context.Context) (Result, error) {
+	engine, err := s.chooseEngine()
+	if err != nil {
+		return Result{}, err
+	}
+	if engine == config.EngineNative {
+		return s.setupNativeWindows(ctx)
+	}
+	s.say("Windows engine: Docker Desktop (installed).")
 	distro, err := s.selectDistro(ctx)
 	if err != nil {
 		return Result{}, err
@@ -125,11 +196,106 @@ func Setup(ctx context.Context, options Options) (Result, error) {
 	if err := s.configureLinuxContext(ctx); err != nil {
 		return Result{}, err
 	}
+	result := Result{Engine: engine, Distro: distro, LinuxContext: s.ContextName}
+	if s.LinuxOnly {
+		s.say("Done. Linux stages use context %q (WSL). Windows stages were skipped (--linux-only).", s.ContextName)
+		return result, nil
+	}
 	if err := s.ensureWindowsEngine(ctx); err != nil {
 		return Result{}, err
 	}
+	result.WindowsContext = WindowsContextName
 	s.say("Done. Linux stages use context %q (WSL) and Windows stages use %q (Docker Desktop).", s.ContextName, WindowsContextName)
-	return Result{Distro: distro, LinuxContext: s.ContextName, WindowsContext: WindowsContextName}, nil
+	return result, nil
+}
+
+// setupNativeWindows is the flow for a Windows host without Docker Desktop.
+func (s *setup) setupNativeWindows(ctx context.Context) (Result, error) {
+	s.say("Windows engine: Docker Desktop is not used; a Docker Engine for Windows is used instead.")
+	cli, err := s.findDockerCLI()
+	if err != nil {
+		return Result{}, err
+	}
+	s.Docker = cli
+	distro, err := s.selectDistro(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	s.say("Linux engine: WSL distro %q", distro)
+	if err := s.prepareWSLEngine(ctx, distro); err != nil {
+		return Result{}, err
+	}
+	if err := s.configureLinuxContext(ctx); err != nil {
+		return Result{}, err
+	}
+	result := Result{Engine: config.EngineNative, Distro: distro, LinuxContext: s.ContextName}
+	if s.LinuxOnly {
+		s.say("Done. Linux stages use context %q (WSL). Windows stages were skipped (--linux-only).", s.ContextName)
+		return result, nil
+	}
+
+	name := product.DockerWindowsContext
+	if err := s.upsertContext(ctx, name, nativePipe); err != nil {
+		return Result{}, err
+	}
+	result.WindowsContext = name
+	if osType, err := s.engineOS(ctx, name); err != nil || osType != "windows" {
+		result.Pending = fmt.Sprintf("The Windows engine is not running yet. In an Administrator PowerShell, from the source checkout, run:\n\n"+
+			"    powershell -ExecutionPolicy Bypass -File %s\n\n"+
+			"It enables the Windows container features (a reboot may be needed), installs the engine as a service and lets your user reach it. "+
+			"After it finishes, sign out and back in, then run `%s setup docker` again to confirm. "+
+			"If you only build Linux stages, run `%s setup docker --linux-only` instead", windowsScript, product.Name, product.Name)
+		s.say("Done for Linux stages (context %q). Windows stages are not ready.", s.ContextName)
+		return result, nil
+	}
+	s.say("Done. Linux stages use context %q (WSL) and Windows stages use %q (native engine).", s.ContextName, name)
+	return result, nil
+}
+
+// findDockerCLI locates docker.exe for the native flow, which needs a CLI that
+// Docker Desktop would otherwise have provided. It also checks where the setup
+// script installs it, because the current terminal's PATH may predate that.
+func (s *setup) findDockerCLI() (string, error) {
+	if path, err := s.LookPath(s.Docker); err == nil {
+		return path, nil
+	}
+	if s.ProgramFiles != "" {
+		installed := filepath.Join(s.ProgramFiles, "Docker", "docker.exe")
+		if _, err := os.Stat(installed); err == nil {
+			return installed, nil
+		}
+	}
+	return "", fmt.Errorf("the docker command was not found. Docker Desktop is not installed, so install the Docker CLI and engines first: "+
+		"in an Administrator PowerShell, from the source checkout, run:\n\n"+
+		"    powershell -ExecutionPolicy Bypass -File %s\n\n"+
+		"then open a new terminal and run `%s setup docker` again", windowsScript, product.Name)
+}
+
+// setupLinux checks a Linux host. Installing Docker Engine needs root and, for
+// the user to reach it, a group change that only takes effect on the next login,
+// so setup checks and explains instead of running sudo itself.
+func (s *setup) setupLinux(ctx context.Context) (Result, error) {
+	s.say("Linux host: this machine runs Linux containers only. Windows stages need a Windows host (or Kubernetes, which is planned).")
+	if s.Engine != "" && s.Engine != "auto" {
+		return Result{}, fmt.Errorf("--engine %s only applies to Windows hosts", s.Engine)
+	}
+	osType, err := s.engineOS(ctx, "")
+	switch {
+	case err == nil && osType == "linux":
+		s.say("Docker Engine is running and serves Linux containers. Nothing to change.")
+		return Result{}, nil
+	case err == nil:
+		return Result{}, fmt.Errorf("the current Docker context serves %q containers; this host can only build Linux stages", osType)
+	case errors.Is(err, exec.ErrNotFound):
+		return Result{}, fmt.Errorf("Docker is not installed. Run %s from the source checkout (it asks before using sudo), "+
+			"or follow https://docs.docker.com/engine/install/, then run `%s setup docker` again", linuxScript, product.Name)
+	case strings.Contains(strings.ToLower(err.Error()), "permission denied"):
+		return Result{}, fmt.Errorf("Docker is installed but your user cannot reach it. Add yourself to the docker group with "+
+			"`sudo usermod -aG docker $USER`, then log out and back in (or run %s, which does this): %w", linuxScript, err)
+	default:
+		return Result{}, fmt.Errorf("Docker is installed but its daemon is not reachable. Start it with `sudo systemctl enable --now docker` "+
+			"(or run %s, which also installs it if missing): %w", linuxScript, err)
+	}
 }
 
 func (s *setup) say(format string, args ...any) {
@@ -321,19 +487,33 @@ func (s *setup) docker(ctx context.Context, args ...string) ([]byte, error) {
 	return s.Runner.Run(ctx, "", s.Docker, args...)
 }
 
+// engineOS asks an engine which container OS it serves. An empty name means the
+// current Docker context.
 func (s *setup) engineOS(ctx context.Context, name string) (string, error) {
-	output, err := s.docker(ctx, "--context", name, "info", "--format", "{{.OSType}}")
+	args := []string{"info", "--format", "{{.OSType}}"}
+	if name != "" {
+		args = append([]string{"--context", name}, args...)
+	}
+	output, err := s.docker(ctx, args...)
 	return strings.TrimSpace(string(output)), err
 }
 
-func (s *setup) configureLinuxContext(ctx context.Context) error {
-	host := fmt.Sprintf("host=tcp://127.0.0.1:%d", s.Port)
-	if _, err := s.docker(ctx, "context", "inspect", s.ContextName); err == nil {
-		if _, err := s.docker(ctx, "context", "update", s.ContextName, "--docker", host); err != nil {
-			return fmt.Errorf("update Docker context %q: %w", s.ContextName, err)
+// upsertContext creates a Docker context for host, or repoints it if it exists.
+func (s *setup) upsertContext(ctx context.Context, name, host string) error {
+	endpoint := "host=" + host
+	if _, err := s.docker(ctx, "context", "inspect", name); err == nil {
+		if _, err := s.docker(ctx, "context", "update", name, "--docker", endpoint); err != nil {
+			return fmt.Errorf("update Docker context %q: %w", name, err)
 		}
-	} else if _, err := s.docker(ctx, "context", "create", s.ContextName, "--docker", host); err != nil {
-		return fmt.Errorf("create Docker context %q: %w", s.ContextName, err)
+	} else if _, err := s.docker(ctx, "context", "create", name, "--docker", endpoint); err != nil {
+		return fmt.Errorf("create Docker context %q: %w", name, err)
+	}
+	return nil
+}
+
+func (s *setup) configureLinuxContext(ctx context.Context) error {
+	if err := s.upsertContext(ctx, s.ContextName, fmt.Sprintf("tcp://127.0.0.1:%d", s.Port)); err != nil {
+		return err
 	}
 	// WSL localhost forwarding is the part most likely to be disabled, so prove the
 	// engine is reachable from Windows rather than assuming it.
