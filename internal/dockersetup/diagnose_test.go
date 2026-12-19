@@ -302,3 +302,43 @@ func TestDiagnoseSaysAStoppedEngineStartsItselfDuringABuild(t *testing.T) {
 		t.Errorf("a stopped but set-up engine was sent back through setup:\n%s", out)
 	}
 }
+
+func TestDiagnoseDoesNotExpectWindowsAfterALinuxOnlySetup(t *testing.T) {
+	desktop := `C:\Program Files\Docker\Docker\Docker Desktop.exe`
+	engines := fakeEngines{resolve: map[string]execution.Resolution{
+		"linux": serving(product.DockerContext, "tcp://127.0.0.1:2375", "linux", true)}}
+	diagnose := func(contexts map[string]string, workspace bool) Report {
+		options := DiagnoseOptions{
+			GOOS: "windows", Engines: engines, Config: config.Config{Docker: config.DockerConfig{Contexts: contexts}},
+			Runner: &fakeRunner{responses: func(c call) (string, error) {
+				if c.name == "sc.exe" {
+					return "", errors.New(scMissing)
+				}
+				return "", errors.New("wsl unavailable")
+			}},
+			LookPath:          func(string) (string, error) { return "", errors.New("x") },
+			Stat:              func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
+			Getenv:            func(string) string { return "" },
+			DesktopExecutable: func() string { return desktop },
+		}
+		if workspace {
+			options.Workspace = `C:\ws`
+		}
+		return Diagnose(context.Background(), options)
+	}
+
+	// Saved settings with only a Linux engine: Docker Desktop being installed must not make Windows expected.
+	linuxOnly := diagnose(map[string]string{"linux": product.DockerContext}, true)
+	if !linuxOnly.Ready() {
+		t.Fatalf("a --linux-only setup with a working Linux engine reported not ready:\n%s", text(linuxOnly))
+	}
+	// A Windows context in the settings means Windows builds are wanted, so it counts again.
+	both := diagnose(map[string]string{"linux": product.DockerContext, "windows": "desktop-windows"}, true)
+	if both.Ready() {
+		t.Fatal("a configured but unreachable Windows engine reported ready")
+	}
+	// With no workspace there is no choice to honour, so an installed Docker Desktop still implies Windows builds.
+	if diagnose(nil, false).Ready() {
+		t.Fatal("with no workspace and Docker Desktop installed, an unreachable Windows engine reported ready")
+	}
+}

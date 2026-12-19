@@ -236,7 +236,7 @@ Notes: Docker Desktop's WSL integration must be off for the chosen distro. The W
 - which engine `setup docker --engine auto` would choose; and
 - a verdict per container OS, with the command that fixes what is not ready.
 
-It is strictly read-only: it never starts an engine, installs, configures, or creates the workspace, and it does not probe a stopped WSL distro, because looking inside would start it. Engine choice goes through the same code a build uses, so the report cannot disagree with what a build would do. Without a workspace it shows what it detects on its own and cannot show saved settings. It exits 0 when every container OS this host is meant to build is ready, and 1 otherwise: Linux always, and Windows only on a Windows host that has Docker Desktop, the native engine or a configured Windows context.
+It is strictly read-only: it never starts an engine, installs, configures, or creates the workspace, and it does not probe a stopped WSL distro, because looking inside would start it. Engine choice goes through the same code a build uses, so the report cannot disagree with what a build would do. Without a workspace it shows what it detects on its own and cannot show saved settings. It exits 0 when every container OS this host is meant to build is ready, and 1 otherwise: Linux always, and Windows only on a Windows host that has Docker Desktop, the native engine or a configured Windows context. When the workspace's saved settings configure a Linux context and no Windows one, which is what `setup docker --linux-only` leaves, Windows is not expected, even if Docker Desktop is installed.
 
 To configure contexts by hand instead, route each OS to a named Docker context, set this in the workspace `config.yaml`:
 

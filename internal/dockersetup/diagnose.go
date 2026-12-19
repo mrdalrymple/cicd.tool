@@ -435,8 +435,20 @@ func (d *diagnosis) verdicts(ctx context.Context, native nativeState, wsl wslSta
 
 	linux := d.verdict(ctx, "linux", true, native, wsl)
 	windowsExpected := d.GOOS == "windows" && (d.Config.Docker.Contexts["windows"] != "" || native.Installed || d.DesktopExecutable() != "")
+	if d.linuxOnlyByChoice() {
+		windowsExpected = false
+	}
 	windows := d.verdict(ctx, "windows", windowsExpected, native, wsl)
 	d.report.Verdicts = []Verdict{linux, windows}
+}
+
+// linuxOnlyByChoice is true when a workspace's saved settings configure a Linux
+// engine and deliberately no Windows one, which is what `setup docker
+// --linux-only` leaves. Windows containers are then not expected, even if
+// Docker Desktop happens to be installed.
+func (d *diagnosis) linuxOnlyByChoice() bool {
+	return d.Workspace != "" && d.ConfigError == "" &&
+		d.Config.Docker.Contexts["linux"] != "" && d.Config.Docker.Contexts["windows"] == ""
 }
 
 func (d *diagnosis) verdict(ctx context.Context, targetOS string, expected bool, native nativeState, wsl wslState) Verdict {
