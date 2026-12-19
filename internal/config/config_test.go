@@ -120,14 +120,45 @@ func TestPackageStoreSurvivesSaveAndDefaultsToTheWorkspace(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsKubernetesExecutionBackend(t *testing.T) {
+func TestLoadKubernetesNeedsAnExplicitContextAndNamespace(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		yaml    string
+		wantErr string
+	}{
+		"complete":            {yaml: "execution_backend: kubernetes\nkubernetes:\n  context: minikube\n  namespace: builds\n"},
+		"no context":          {yaml: "execution_backend: kubernetes\nkubernetes:\n  namespace: builds\n", wantErr: "kubernetes.context"},
+		"no namespace":        {yaml: "execution_backend: kubernetes\nkubernetes:\n  context: minikube\n", wantErr: "kubernetes.namespace"},
+		"nothing":             {yaml: "execution_backend: kubernetes\n", wantErr: "kubernetes.context"},
+		"flag as context":     {yaml: "execution_backend: kubernetes\nkubernetes:\n  context: --all\n  namespace: builds\n", wantErr: "not a usable context"},
+		"bad namespace":       {yaml: "execution_backend: kubernetes\nkubernetes:\n  context: minikube\n  namespace: Builds_1\n", wantErr: "not a valid namespace"},
+		"unused when docker":  {yaml: "kubernetes:\n  context: minikube\n"},
+		"cloud style context": {yaml: "execution_backend: kubernetes\nkubernetes:\n  context: arn:aws:eks:us-east-1:1:cluster/x\n  namespace: builds\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			workspace := t.TempDir()
+			if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte(testCase.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(workspace, "", nil)
+			switch {
+			case testCase.wantErr == "" && err != nil:
+				t.Fatalf("Load error = %v, want none", err)
+			case testCase.wantErr != "" && (err == nil || !strings.Contains(err.Error(), testCase.wantErr)):
+				t.Fatalf("Load error = %v, want it to contain %q", err, testCase.wantErr)
+			}
+		})
+	}
+}
+
+func TestSaveKeepsTheKubernetesSection(t *testing.T) {
 	workspace := t.TempDir()
-	if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("execution_backend: kubernetes\n"), 0o600); err != nil {
+	want := KubernetesConfig{Context: "minikube", Namespace: "builds"}
+	if err := Save(Config{Workspace: workspace, ExecutionBackend: ExecutionKubernetes, Kubernetes: want}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Load(workspace, "", nil)
-	if err == nil || !strings.Contains(err.Error(), "not implemented yet") {
-		t.Fatalf("Load error = %v, want a not-implemented error rather than a silent Docker fallback", err)
+	cfg, err := Load(workspace, "", nil)
+	if err != nil || cfg.Kubernetes != want {
+		t.Fatalf("Load = %+v, %v; want the saved kubernetes section %+v", cfg.Kubernetes, err, want)
 	}
 }
 
@@ -140,7 +171,7 @@ func TestLoadValidatesExecutionBackendAndDockerEngine(t *testing.T) {
 		"docker backend":       {yaml: "execution_backend: docker\n"},
 		"unset backend":        {yaml: "queue_size: 5\n"},
 		"unknown backend":      {yaml: "execution_backend: swarm\n", wantErr: "unsupported"},
-		"environment override": {yaml: "execution_backend: docker\n", env: map[string]string{product.EnvExecutionBackend: "kubernetes"}, wantErr: "not implemented yet"},
+		"environment override": {yaml: "execution_backend: docker\n", env: map[string]string{product.EnvExecutionBackend: "kubernetes"}, wantErr: "kubernetes.context"},
 		"desktop engine":       {yaml: "docker:\n  engine: desktop\n"},
 		"native engine":        {yaml: "docker:\n  engine: native\n"},
 		"unknown engine":       {yaml: "docker:\n  engine: podman\n", wantErr: "docker.engine"},

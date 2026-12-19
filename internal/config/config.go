@@ -25,14 +25,25 @@ type Config struct {
 	PackageStore      string `yaml:"package_store,omitempty"`
 	BuildConcurrency  int    `yaml:"build_concurrency,omitempty"`
 	QueueSize         int    `yaml:"queue_size,omitempty"`
-	// ExecutionBackend selects where stages run. Only "docker" (an engine on
-	// this machine) exists today; "kubernetes" is reserved and rejected.
-	ExecutionBackend string       `yaml:"execution_backend,omitempty"`
-	Docker           DockerConfig `yaml:"docker,omitempty"`
+	// ExecutionBackend selects where stages run: "docker" (an engine on this
+	// machine, the default) or "kubernetes" (a pod per stage in a cluster).
+	ExecutionBackend string           `yaml:"execution_backend,omitempty"`
+	Docker           DockerConfig     `yaml:"docker,omitempty"`
+	Kubernetes       KubernetesConfig `yaml:"kubernetes,omitempty"`
+}
+
+// KubernetesConfig says which cluster and namespace run stage pods. Both are
+// required when execution_backend is "kubernetes": the program never falls back
+// to whichever kubeconfig context happens to be current, never switches it, and
+// never creates the namespace.
+type KubernetesConfig struct {
+	Context   string `yaml:"context,omitempty"`
+	Namespace string `yaml:"namespace,omitempty"`
 }
 
 // Execution backends. Kubernetes is the intended way for a Linux-hosted
-// service to also run Windows stages, but is not implemented yet.
+// service to also run Windows stages. Its stage pods are implemented; Windows
+// nodes and image delivery are not verified (see docs/operations.md).
 const (
 	ExecutionDocker     = "docker"
 	ExecutionKubernetes = "kubernetes"
@@ -133,9 +144,11 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	switch cfg.ExecutionBackend {
 	case "", ExecutionDocker:
 	case ExecutionKubernetes:
-		return Config{}, fmt.Errorf("execution_backend %q is not implemented yet; only %q is supported", cfg.ExecutionBackend, ExecutionDocker)
+		if err := cfg.Kubernetes.validate(); err != nil {
+			return Config{}, err
+		}
 	default:
-		return Config{}, fmt.Errorf("execution_backend %q is unsupported; use %q", cfg.ExecutionBackend, ExecutionDocker)
+		return Config{}, fmt.Errorf("execution_backend %q is unsupported; use %q or %q", cfg.ExecutionBackend, ExecutionDocker, ExecutionKubernetes)
 	}
 	switch cfg.Docker.Engine {
 	case "", EngineDesktop, EngineNative:
@@ -161,31 +174,52 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	return cfg, nil
 }
 
+var validNamespace = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// validate is only called when the Kubernetes backend is selected, so a Docker
+// setup is never affected by a half-written kubernetes section.
+func (k KubernetesConfig) validate() error {
+	if strings.TrimSpace(k.Context) == "" {
+		return fmt.Errorf("execution_backend %q needs kubernetes.context: name the kubeconfig context to use (see `kubectl config get-contexts`); the current context is never assumed", ExecutionKubernetes)
+	}
+	if strings.HasPrefix(k.Context, "-") || strings.ContainsAny(k.Context, " \t\r\n") {
+		return fmt.Errorf("kubernetes.context %q is not a usable context name", k.Context)
+	}
+	if k.Namespace == "" {
+		return fmt.Errorf("execution_backend %q needs kubernetes.namespace: the namespace must already exist; it is never created", ExecutionKubernetes)
+	}
+	if len(k.Namespace) > 63 || !validNamespace.MatchString(k.Namespace) {
+		return fmt.Errorf("kubernetes.namespace %q is not a valid namespace name (lowercase letters, digits and '-', at most 63 characters)", k.Namespace)
+	}
+	return nil
+}
+
 func Save(cfg Config) error {
 	if cfg.Workspace == "" {
 		return fmt.Errorf("workspace path is empty")
 	}
 	configPath := filepath.Join(cfg.Workspace, "config.yaml")
 	data, err := yaml.Marshal(struct {
-		ControlRepo       string       `yaml:"control_repo,omitempty"`
-		BaseURL           string       `yaml:"base_url,omitempty"`
-		AuthTokenRef      string       `yaml:"auth_token_ref,omitempty"`
-		WebhookSecretRef  string       `yaml:"webhook_secret_ref,omitempty"`
-		DatabaseURL       string       `yaml:"database_url,omitempty"`
-		ArtifactBackend   string       `yaml:"artifact_backend,omitempty"`
-		ArtifactRetention int          `yaml:"artifact_retention_days,omitempty"`
-		PackageStore      string       `yaml:"package_store,omitempty"`
-		BuildConcurrency  int          `yaml:"build_concurrency,omitempty"`
-		QueueSize         int          `yaml:"queue_size,omitempty"`
-		ExecutionBackend  string       `yaml:"execution_backend,omitempty"`
-		Docker            DockerConfig `yaml:"docker,omitempty"`
+		ControlRepo       string           `yaml:"control_repo,omitempty"`
+		BaseURL           string           `yaml:"base_url,omitempty"`
+		AuthTokenRef      string           `yaml:"auth_token_ref,omitempty"`
+		WebhookSecretRef  string           `yaml:"webhook_secret_ref,omitempty"`
+		DatabaseURL       string           `yaml:"database_url,omitempty"`
+		ArtifactBackend   string           `yaml:"artifact_backend,omitempty"`
+		ArtifactRetention int              `yaml:"artifact_retention_days,omitempty"`
+		PackageStore      string           `yaml:"package_store,omitempty"`
+		BuildConcurrency  int              `yaml:"build_concurrency,omitempty"`
+		QueueSize         int              `yaml:"queue_size,omitempty"`
+		ExecutionBackend  string           `yaml:"execution_backend,omitempty"`
+		Docker            DockerConfig     `yaml:"docker,omitempty"`
+		Kubernetes        KubernetesConfig `yaml:"kubernetes,omitempty"`
 	}{
 		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef, WebhookSecretRef: cfg.WebhookSecretRef,
 		DatabaseURL: cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
 		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize,
-		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker,
+		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
 	})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
