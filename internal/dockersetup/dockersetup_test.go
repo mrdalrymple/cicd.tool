@@ -74,6 +74,9 @@ func nativeOptions(runner *fakeRunner) Options {
 
 // nativeHealthy answers like a host whose native Windows engine is running.
 func nativeHealthy(c call) (string, error) {
+	if c.name == "sc.exe" && c.args == "query "+product.DockerService {
+		return "SERVICE_NAME: " + product.DockerService + "\n", nil
+	}
 	if strings.Contains(c.args, "--context "+product.DockerWindowsContext) {
 		return "windows\n", nil
 	}
@@ -125,13 +128,50 @@ func TestSetupWithoutDockerDesktopUsesTheNativeEngine(t *testing.T) {
 	}
 }
 
-func TestSetupAutoPrefersDockerDesktopWhenInstalled(t *testing.T) {
-	runner := &fakeRunner{responses: healthy}
+func TestSetupAutoUsesDockerDesktopWhenNativeIsNotInstalled(t *testing.T) {
+	runner := &fakeRunner{responses: healthy} // healthy has no native service
 	opts := options(runner)
 	opts.Engine = "auto"
 	result, err := Setup(context.Background(), opts)
 	if err != nil || result.Engine != config.EngineDesktop {
 		t.Fatalf("result = %+v, err = %v; want the Docker Desktop flow", result, err)
+	}
+}
+
+func TestSetupAutoPrefersTheNativeEngineOverDockerDesktop(t *testing.T) {
+	runner := &fakeRunner{responses: nativeHealthy}
+	opts := nativeOptions(runner)
+	opts.DesktopInstalled = func() bool { return true } // both are installed
+	result, err := Setup(context.Background(), opts)
+	if err != nil || result.Engine != config.EngineNative {
+		t.Fatalf("result = %+v, err = %v; want the native engine to win", result, err)
+	}
+	if runner.ran("-SwitchWindowsEngine") {
+		t.Error("Docker Desktop was switched although the native engine was chosen")
+	}
+}
+
+func TestSetupAutoWithNeitherInstalledGuidesToTheNativeScript(t *testing.T) {
+	runner := &fakeRunner{responses: healthy} // no native service, and Desktop is absent below
+	opts := nativeOptions(runner)
+	opts.LookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	opts.ProgramFiles = t.TempDir()
+	_, err := Setup(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), `scripts\setup-docker.ps1`) {
+		t.Fatalf("err = %v, want the script command", err)
+	}
+}
+
+func TestSetupExplicitNativeFailsWhenNotInstalled(t *testing.T) {
+	runner := &fakeRunner{responses: healthy} // no native service, though Desktop is installed
+	opts := options(runner)
+	opts.Engine = config.EngineNative
+	_, err := Setup(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), product.DockerService) || !strings.Contains(err.Error(), `scripts\setup-docker.ps1`) {
+		t.Fatalf("err = %v, want a not-installed error naming the service and script", err)
+	}
+	if runner.ran("wsl.exe") || runner.ran("context create") {
+		t.Errorf("setup changed things before failing: %v", runner.calls)
 	}
 }
 
@@ -163,7 +203,7 @@ func TestSetupNativeWithoutDockerCLIPointsToTheScript(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `scripts\setup-docker.ps1`) || !strings.Contains(err.Error(), "Administrator") {
 		t.Fatalf("err = %v, want the Administrator script command", err)
 	}
-	if len(runner.calls) != 0 {
+	if runner.ran("wsl.exe") || runner.ran("context create") {
 		t.Errorf("setup changed things before the CLI existed: %v", runner.calls)
 	}
 }

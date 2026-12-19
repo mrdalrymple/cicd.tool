@@ -71,8 +71,9 @@ type Options struct {
 	ContextName string // Docker context created for the Linux engine.
 	Port        int    // Loopback TCP port the WSL engine listens on.
 	Yes         bool   // Skip confirmation prompts.
-	// Engine picks the Windows engine: "" or "auto" uses Docker Desktop when it
-	// is installed and otherwise the native engine; "desktop" and "native" force one.
+	// Engine picks the Windows engine: "" or "auto" prefers the installed native
+	// engine, then an installed Docker Desktop; "desktop" and "native" force one
+	// and fail if it is not installed.
 	Engine string
 	// LinuxOnly skips the Windows engine on a Windows host.
 	LinuxOnly bool
@@ -154,30 +155,53 @@ func Setup(ctx context.Context, options Options) (Result, error) {
 	}
 }
 
-// chooseEngine decides between Docker Desktop and the native engine for Windows
-// containers. Desktop wins by default so an existing setup keeps working.
-func (s *setup) chooseEngine() (string, error) {
-	installed := s.DesktopInstalled()
+// nativeInstalled reports whether the Windows engine that setup-docker.ps1
+// installs is registered as a service on this machine. It says nothing about
+// whether the engine is running.
+func (s *setup) nativeInstalled(ctx context.Context) bool {
+	_, err := s.Runner.Run(ctx, "", "sc.exe", "query", product.DockerService)
+	return err == nil
+}
+
+// chooseEngine decides between the native engine and Docker Desktop for Windows
+// containers.
+//
+//	auto:    the native engine if it is installed, else Docker Desktop if it is
+//	         installed, else the native flow, which prints how to install it.
+//	native:  the native engine, and an error if it is not installed.
+//	desktop: Docker Desktop, and an error if it is not installed.
+func (s *setup) chooseEngine(ctx context.Context) (string, error) {
 	switch s.Engine {
 	case "", "auto":
-		if installed {
+		switch {
+		case s.nativeInstalled(ctx):
+			return config.EngineNative, nil
+		case s.DesktopInstalled():
 			return config.EngineDesktop, nil
+		default:
+			return config.EngineNative, nil
+		}
+	case config.EngineNative:
+		if !s.nativeInstalled(ctx) {
+			return "", fmt.Errorf("--engine native needs the native Windows engine, and the %q service is not installed. "+
+				"In an Administrator PowerShell, from the source checkout, run:\n\n"+
+				"    powershell -ExecutionPolicy Bypass -File %s\n\n"+
+				"then run `%s setup docker --engine native` again. To use whichever engine is available instead, omit --engine",
+				product.DockerService, windowsScript, product.Name)
 		}
 		return config.EngineNative, nil
 	case config.EngineDesktop:
-		if !installed {
-			return "", errors.New("Docker Desktop is not installed; install it, or run without Docker Desktop with --engine native")
+		if !s.DesktopInstalled() {
+			return "", errors.New("Docker Desktop is not installed; install it, or use --engine native once the native engine is installed")
 		}
 		return config.EngineDesktop, nil
-	case config.EngineNative:
-		return config.EngineNative, nil
 	default:
 		return "", fmt.Errorf("unknown engine %q; use auto, desktop or native", s.Engine)
 	}
 }
 
 func (s *setup) setupWindows(ctx context.Context) (Result, error) {
-	engine, err := s.chooseEngine()
+	engine, err := s.chooseEngine(ctx)
 	if err != nil {
 		return Result{}, err
 	}

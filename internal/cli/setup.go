@@ -37,7 +37,7 @@ func runSetupDocker(args []string, workspaceArg string, in io.Reader, out io.Wri
 	flags.StringVar(&options.Distro, "distro", "", "WSL 2 distro for the Linux engine (default: the default WSL 2 distro)")
 	flags.IntVar(&options.Port, "port", dockersetup.DefaultPort, "loopback TCP port for the WSL Docker Engine")
 	flags.StringVar(&options.ContextName, "context", dockersetup.DefaultContextName, "Docker context name for the Linux engine")
-	flags.StringVar(&options.Engine, "engine", "auto", "Windows engine: auto (Docker Desktop if installed), desktop, or native (no Docker Desktop)")
+	flags.StringVar(&options.Engine, "engine", "auto", "Windows engine: auto (the native engine if installed, else Docker Desktop), desktop, or native (fails if not installed)")
 	flags.BoolVar(&options.LinuxOnly, "linux-only", false, "set up only the Linux engine (skip Windows containers)")
 	flags.BoolVar(&options.Yes, "yes", false, "do not prompt before installing or changing anything")
 	if err := flags.Parse(args); err != nil {
@@ -45,10 +45,13 @@ func runSetupDocker(args []string, workspaceArg string, in io.Reader, out io.Wri
 			fmt.Fprintln(out, `Usage: `+product.Name+` -w <workspace> setup docker [--engine auto|desktop|native] [--linux-only] [--distro NAME] [--port N] [--context NAME] [--yes]
 
 Windows host: Linux builds run on a Docker Engine inside WSL 2. Windows builds
-run on Docker Desktop when it is installed (--engine auto), or on a Docker
-Engine for Windows that scripts\setup-docker.ps1 installs (--engine native).
-That script needs an Administrator PowerShell, so setup prints its command
-instead of elevating itself. Use --linux-only if you build no Windows stages.
+run on a Docker Engine for Windows that scripts\setup-docker.ps1 installs
+(--engine native), or on Docker Desktop (--engine desktop). By default
+(--engine auto) setup uses the native engine if it is installed, otherwise
+Docker Desktop if it is installed. An explicit --engine fails if that engine is
+not installed. The script needs an Administrator PowerShell, so setup prints its
+command instead of elevating itself. Use --linux-only if you build no Windows
+stages.
 
 Linux host: checks that Docker Engine is running and explains how to install or
 start it (scripts/setup-docker.sh does it). A Linux host runs Linux containers
