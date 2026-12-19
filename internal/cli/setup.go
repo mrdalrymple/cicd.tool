@@ -121,5 +121,7 @@ func applySetupResult(cfg *config.Config, result dockersetup.Result) bool {
 	}
 	cfg.Docker.WSLDistro = result.Distro
 	cfg.Docker.Engine = result.Engine
+	// A service name for your own engine would override the engine setup just arranged.
+	cfg.Docker.Service = ""
 	return true
 }

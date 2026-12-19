@@ -24,7 +24,10 @@ type DockerCLI struct {
 	// Engine is the Windows engine setup arranged (config.EngineDesktop or
 	// config.EngineNative). Empty means unknown: the runner then assumes Docker
 	// Desktop, as it did before setup recorded a choice.
-	Engine  string
+	Engine string
+	// Service names the service that runs the user's own engine; when set it is
+	// started by name instead of the defaults.
+	Service string
 	Output  func(string)
 	OnStart func()
 
@@ -110,6 +113,14 @@ func (d *DockerCLI) hostOS() string {
 	return runtime.GOOS
 }
 
+// serviceOr returns the configured service name, or fallback when none is set.
+func (d *DockerCLI) serviceOr(fallback string) string {
+	if d.Service != "" {
+		return d.Service
+	}
+	return fallback
+}
+
 func (d *DockerCLI) startProcess(ctx context.Context, name string, args ...string) error {
 	if d.startCmd != nil {
 		return d.startCmd(ctx, name, args...)
@@ -126,10 +137,10 @@ func (d *DockerCLI) startInstructions(targetOS string) string {
 	switch d.hostOS() {
 	case "windows":
 		if targetOS == "linux" && d.WSLDistro != "" {
-			return "Start the Linux engine in WSL (`wsl -d " + d.WSLDistro + " -u root -- systemctl start docker`), or run " + setup + " to check what is missing"
+			return "Start the Linux engine in WSL (`wsl -d " + d.WSLDistro + " -u root -- systemctl start " + d.serviceOr("docker") + "`), or run " + setup + " to check what is missing"
 		}
-		if targetOS == "windows" && d.Engine == config.EngineNative {
-			return "Start the Windows engine service from an Administrator terminal (`sc.exe start " + product.DockerService + "`), or run " + setup +
+		if targetOS == "windows" && (d.Engine == config.EngineNative || d.Service != "") {
+			return "Start the Windows engine service from an Administrator terminal (`sc.exe start " + d.serviceOr(product.DockerService) + "`), or run " + setup +
 				" to check what is missing. Installing it needs Administrator rights, which setup prints the command for"
 		}
 		return "Run " + setup + ": it uses Docker Desktop if it is installed and otherwise installs the engines itself, " +
@@ -137,7 +148,7 @@ func (d *DockerCLI) startInstructions(targetOS string) string {
 	case "darwin":
 		return "Start Docker Desktop from Applications (or run `open -a Docker`), wait for the engine to finish starting, then retry"
 	default:
-		return "Start the Docker service (for example, `sudo systemctl start docker`), then retry; use your system's service manager if it does not use systemd. " +
+		return "Start the Docker service (for example, `sudo systemctl start " + d.serviceOr("docker") + "`), then retry; use your system's service manager if it does not use systemd. " +
 			"If Docker is not installed, run scripts/setup-docker.sh from the source checkout, or run " + setup + " to check this machine"
 	}
 }

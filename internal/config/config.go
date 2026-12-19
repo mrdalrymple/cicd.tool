@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -66,7 +67,16 @@ type DockerConfig struct {
 	// "native". The runner uses it to choose how to start a stopped engine and
 	// which recovery steps to print.
 	Engine string `yaml:"engine,omitempty"`
+	// Service names the system service that runs your own engine (a Windows
+	// service, or a systemd unit on Linux or inside the WSL distro). When set,
+	// the runner starts it by name if the engine is down. Leave it unset to use
+	// the defaults: "docker", or the service setup installs on Windows.
+	Service string `yaml:"service,omitempty"`
 }
+
+// validServiceName accepts the characters real service names use and refuses
+// a leading dash, so the name can never be read as an option by sc.exe or systemctl.
+var validServiceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@-]*$`)
 
 type LookupEnv func(string) (string, bool)
 
@@ -130,6 +140,9 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	case "", EngineDesktop, EngineNative:
 	default:
 		return Config{}, fmt.Errorf("docker.engine %q is unsupported; use %q or %q", cfg.Docker.Engine, EngineDesktop, EngineNative)
+	}
+	if cfg.Docker.Service != "" && !validServiceName.MatchString(cfg.Docker.Service) {
+		return Config{}, fmt.Errorf("docker.service %q is not a valid service name; use letters, digits, '.', '_', '-' or '@', starting with a letter or digit", cfg.Docker.Service)
 	}
 	for platform, contextName := range cfg.Docker.Contexts {
 		if platform != "linux" && platform != "windows" {

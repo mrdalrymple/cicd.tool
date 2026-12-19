@@ -418,3 +418,83 @@ func TestDockerCLIHoldsStdinOpenUntilCommandExits(t *testing.T) {
 		t.Fatalf("unexpected output %q", output)
 	}
 }
+
+// engineDownThenUp serves a context at host, reports it down until start runs, then up as osType.
+func engineDownThenUp(t *testing.T, name, host, osType string, up *bool) func(context.Context, string, ...string) ([]byte, error) {
+	t.Helper()
+	return func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "context inspect " + name:
+			return []byte(`[{"Endpoints":{"docker":{"Host":"` + host + `"}}}]`), nil
+		case "--context " + name + " info --format {{.OSType}}":
+			if *up {
+				return []byte(osType), nil
+			}
+			return nil, errors.New("daemon unavailable")
+		}
+		t.Fatalf("unexpected Docker command: %v", args)
+		return nil, nil
+	}
+}
+
+func TestConfiguredServiceIsStartedByName(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		docker  *DockerCLI
+		target  string
+		host    string
+		osType  string
+		wantCmd string
+	}{
+		"windows engine under a custom service": {
+			docker: &DockerCLI{goos: "windows", Service: "my-engine"},
+			target: "windows/amd64", host: "npipe:////./pipe/mine", osType: "windows",
+			wantCmd: "sc.exe start my-engine",
+		},
+		"linux engine on a custom socket": {
+			docker: &DockerCLI{goos: "linux", Service: "docker-rootless"},
+			target: "linux/amd64", host: "unix:///run/user/1000/docker.sock", osType: "linux",
+			wantCmd: "systemctl start docker-rootless",
+		},
+		"linux engine in WSL under a custom unit": {
+			docker: &DockerCLI{goos: "windows", WSLDistro: "Ubuntu", Service: "moby"},
+			target: "linux/amd64", host: "tcp://127.0.0.1:2375", osType: "linux",
+			wantCmd: "wsl.exe -d Ubuntu -u root -- systemctl start moby",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			up := false
+			var started []string
+			docker := testCase.docker
+			docker.Contexts = map[string]string{strings.SplitN(testCase.target, "/", 2)[0]: "mine"}
+			docker.runCommand = engineDownThenUp(t, "mine", testCase.host, testCase.osType, &up)
+			docker.startCmd = func(_ context.Context, name string, args ...string) error {
+				started = append(started, name+" "+strings.Join(args, " "))
+				up = true
+				return nil
+			}
+			docker.holdDistro = func(string) (<-chan struct{}, error) { return make(chan struct{}), nil }
+			if err := docker.ForPlatform(testCase.target).CheckBuildReadiness(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(started) != 1 || started[0] != testCase.wantCmd {
+				t.Fatalf("start commands = %q; want one %q", started, testCase.wantCmd)
+			}
+		})
+	}
+}
+
+func TestStartInstructionsNameTheConfiguredService(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		docker *DockerCLI
+		target string
+		want   string
+	}{
+		"windows": {&DockerCLI{goos: "windows", Service: "my-engine"}, "windows", "sc.exe start my-engine"},
+		"linux":   {&DockerCLI{goos: "linux", Service: "docker-rootless"}, "linux", "systemctl start docker-rootless"},
+		"wsl":     {&DockerCLI{goos: "windows", WSLDistro: "Ubuntu", Service: "moby"}, "linux", "systemctl start moby"},
+	} {
+		if got := testCase.docker.startInstructions(testCase.target); !strings.Contains(got, testCase.want) {
+			t.Errorf("%s: instructions = %q; want %q", name, got, testCase.want)
+		}
+	}
+}

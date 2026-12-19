@@ -175,3 +175,32 @@ func TestSavePersistsDockerEngine(t *testing.T) {
 		t.Fatalf("round trip = %+v, want engine and backend preserved", cfg)
 	}
 }
+
+func TestLoadValidatesDockerServiceName(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		service string
+		wantErr bool
+	}{
+		"windows service":  {service: "my-engine"},
+		"systemd unit":     {service: "docker-rootless.service"},
+		"template unit":    {service: "docker@main"},
+		"leading dash":     {service: "--help", wantErr: true}, // must never be read as an option
+		"space":            {service: "my engine", wantErr: true},
+		"shell characters": {service: "docker;reboot", wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			workspace := t.TempDir()
+			yaml := "docker:\n  service: \"" + testCase.service + "\"\n"
+			if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte(yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(workspace, "", nil)
+			switch {
+			case testCase.wantErr && (err == nil || !strings.Contains(err.Error(), "docker.service")):
+				t.Fatalf("Load error = %v, want a docker.service error", err)
+			case !testCase.wantErr && (err != nil || cfg.Docker.Service != testCase.service):
+				t.Fatalf("Load = %+v, %v; want the service kept", cfg.Docker, err)
+			}
+		})
+	}
+}
