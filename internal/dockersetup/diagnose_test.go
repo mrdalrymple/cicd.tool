@@ -277,3 +277,28 @@ func TestDiagnoseShowsConfiguredSettingsAndServices(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnoseSaysAStoppedEngineStartsItselfDuringABuild(t *testing.T) {
+	stopped := func(name, host, osType string) execution.Resolution {
+		reason := "nothing answers at " + host + " (the engine is not running)"
+		return execution.Resolution{TargetOS: osType, Configured: true, Err: reason,
+			Engine: execution.EngineInfo{Name: name, Host: host, Local: true, Err: reason}}
+	}
+	engines := fakeEngines{resolve: map[string]execution.Resolution{
+		"linux":   stopped(product.DockerContext, "tcp://127.0.0.1:2375", "linux"),
+		"windows": stopped("desktop-windows", "npipe:////./pipe/dockerDesktopWindowsEngine", "windows"),
+	}}
+	report, _ := diagnoseWindows(t, scMissing, wslStopped, engines, `C:\Program Files\Docker\Docker\Docker Desktop.exe`)
+	out := text(report)
+	if report.Ready() {
+		t.Fatal("stopped engines reported ready; the exit status describes the state right now")
+	}
+	for _, want := range []string{"A build starts it itself", "wsl -d Ubuntu-24.04 -u root -- systemctl start docker", "docker desktop start"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report does not mention %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "fix: run `"+product.Name+" setup docker`") {
+		t.Errorf("a stopped but set-up engine was sent back through setup:\n%s", out)
+	}
+}

@@ -473,7 +473,41 @@ func (d *diagnosis) verdict(ctx context.Context, targetOS string, expected bool,
 	} else {
 		verdict.Fix = d.windowsFix(native)
 	}
+	// An engine that is set up but simply stopped is started by the runner when a
+	// build needs it, so say that instead of sending the user back through setup.
+	if resolution.Configured && strings.Contains(resolution.Err, "not running") {
+		if start := d.startNow(targetOS, native, wsl); start != "" {
+			verdict.Fix = "this engine is set up but stopped. A build starts it itself when it needs it; to start it now: " + start
+		}
+	}
 	return verdict
+}
+
+// startNow is the command that starts an engine that is already set up.
+func (d *diagnosis) startNow(targetOS string, native nativeState, wsl wslState) string {
+	switch {
+	case d.GOOS == "linux":
+		name := "docker"
+		if custom := d.Config.Docker.Services["linux"]; custom != "" {
+			name = custom
+		}
+		return "sudo systemctl start " + name
+	case targetOS == "linux" && wsl.Distro != "":
+		name := "docker"
+		if custom := d.Config.Docker.Services["linux"]; custom != "" {
+			name = custom
+		}
+		return "wsl -d " + wsl.Distro + " -u root -- systemctl start " + name
+	case targetOS == "windows" && native.Installed:
+		name := product.DockerService
+		if custom := d.Config.Docker.Services["windows"]; custom != "" {
+			name = custom
+		}
+		return "in an Administrator terminal, sc.exe start " + name
+	case targetOS == "windows" && d.DesktopExecutable() != "":
+		return "docker desktop start, then switch it to Windows containers"
+	}
+	return ""
 }
 
 func (d *diagnosis) linuxFix(wsl wslState) string {
