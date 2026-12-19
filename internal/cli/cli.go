@@ -293,9 +293,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		Workspace: workspace,
 		Store:     store,
 		Git:       git,
-		Docker: &execution.DockerCLI{Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro, Engine: cfg.Docker.Engine, Services: cfg.Docker.Services, OnStart: func() {
-			fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.")
-		}},
+		Docker:    newExecutionBackend(cfg, func() { fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.") }),
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 	}
@@ -804,4 +802,21 @@ Examples:
 
 func isHelpArg(arg string) bool {
 	return arg == "help" || arg == "-h" || arg == "--help"
+}
+
+// newExecutionBackend returns what runs stages for the configured backend. With
+// Kubernetes, stages run in pods and the images are still built by the local
+// Docker engine; onDockerStart is told when that engine has to be started.
+func newExecutionBackend(cfg config.Config, onDockerStart func()) build.Docker {
+	docker := &execution.DockerCLI{
+		Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro,
+		Engine: cfg.Docker.Engine, Services: cfg.Docker.Services, OnStart: onDockerStart,
+	}
+	if cfg.ExecutionBackend == config.ExecutionKubernetes {
+		return &execution.Cluster{
+			Images: docker,
+			Pods:   &execution.Kubernetes{Context: cfg.Kubernetes.Context, Namespace: cfg.Kubernetes.Namespace},
+		}
+	}
+	return docker
 }

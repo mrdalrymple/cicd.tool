@@ -17,6 +17,7 @@ import (
 
 	"app/internal/build"
 	"app/internal/config"
+	"app/internal/execution"
 	"app/internal/controlrepo"
 	"app/internal/localdata"
 	"app/internal/product"
@@ -994,5 +995,18 @@ func TestStatusWithNoCategoryReportsEveryCategoryAndFailsIfAnyIsNotReady(t *test
 	}
 	if strings.Join(ran, " ") != "third:--port,2376" || strings.Contains(output.String(), "===") {
 		t.Fatalf("categories run = %v, output = %q; want only third, with its flags and no headers", ran, output.String())
+	}
+}
+
+func TestExecutionBackendFollowsTheConfiguredBackend(t *testing.T) {
+	if _, ok := newExecutionBackend(config.Config{}, nil).(*execution.DockerCLI); !ok {
+		t.Error("the default backend is not the local Docker engine")
+	}
+	cluster, ok := newExecutionBackend(config.Config{
+		ExecutionBackend: config.ExecutionKubernetes,
+		Kubernetes:       config.KubernetesConfig{Context: "minikube", Namespace: "builds"},
+	}, nil).(*execution.Cluster)
+	if !ok || cluster.Pods.Context != "minikube" || cluster.Pods.Namespace != "builds" || cluster.Images == nil {
+		t.Fatalf("kubernetes backend = %+v, want pods in the configured context and namespace with Docker building images", cluster)
 	}
 }

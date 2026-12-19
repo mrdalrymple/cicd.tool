@@ -21,7 +21,6 @@ import (
 	"app/internal/buildworker"
 	"app/internal/config"
 	"app/internal/controlrepo"
-	"app/internal/execution"
 	"app/internal/github"
 	"app/internal/localdata"
 	"app/internal/packagestore"
@@ -200,7 +199,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return err
 		}
 		runners = append(runners, func(ctx context.Context) error {
-			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg.Docker, cfg.PackageStoreDir(), images, out)
+			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg, images, out)
 		})
 	}
 	return runServeRunners(runners)
@@ -513,8 +512,7 @@ func runWorkerService(
 	workspace string,
 	hostname string,
 	concurrency int,
-	docker config.DockerConfig,
-	packageStore string,
+	cfg config.Config,
 	images controlSettings,
 	out io.Writer,
 ) error {
@@ -522,13 +520,11 @@ func runWorkerService(
 		Workspace: workspace,
 		Store:     store,
 		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
-		Docker: &execution.DockerCLI{Contexts: docker.Contexts, WSLDistro: docker.WSLDistro, Engine: docker.Engine, Services: docker.Services, OnStart: func() {
-			fmt.Fprintln(out, "[worker] Docker daemon is unavailable; attempting to start it.")
-		}},
+		Docker:    newExecutionBackend(cfg, func() { fmt.Fprintln(out, "[worker] Docker daemon is unavailable; attempting to start it.") }),
 		Images:    images,
 		Policies:  images,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
-		Packages:  packagestore.Local{Root: packageStore},
+		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup

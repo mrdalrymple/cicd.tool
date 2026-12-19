@@ -1,0 +1,358 @@
+package execution
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"app/internal/product"
+)
+
+// fakeCluster stands in for kubectl. A temporary directory is the pod's file
+// system, so copying in and out runs the real archive code.
+type fakeCluster struct {
+	t         *testing.T
+	podRoot   string
+	calls     [][]string
+	manifests []map[string]any
+	deleted   []string
+	// podState answers `get pod`; it is called with the number of polls so far.
+	podState func(poll int) string
+	polls    int
+	canI     map[string]string
+	noTar    bool
+	execHook func(script string) (string, error)
+}
+
+const runningPod = `{"status":{"phase":"Running","containerStatuses":[{"ready":true,"state":{"running":{}}}]}}`
+
+func newFakeCluster(t *testing.T) *fakeCluster {
+	root := t.TempDir()
+	return &fakeCluster{t: t, podRoot: root, podState: func(int) string { return runningPod }, canI: map[string]string{}}
+}
+
+func (f *fakeCluster) kubernetes() *Kubernetes {
+	return &Kubernetes{Context: "test-cluster", Namespace: "builds", PollEvery: time.Millisecond, ReadyTimeout: 50 * time.Millisecond, runKubectl: f.run}
+}
+
+func (f *fakeCluster) podPath(inPod string) string {
+	return filepath.Join(f.podRoot, strings.NewReplacer(`C:\`, "", "/", string(filepath.Separator)).Replace(inPod))
+}
+
+func (f *fakeCluster) run(_ context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error {
+	f.calls = append(f.calls, args)
+	rest := args[4:] // after --context X --namespace Y
+	switch rest[0] {
+	case "auth":
+		key := strings.Join(rest[2:], " ")
+		answer, ok := f.canI[key]
+		if !ok {
+			answer = "yes"
+		}
+		io.WriteString(stdout, answer+"\n")
+		if answer != "yes" {
+			return errors.New("exit status 1")
+		}
+	case "create":
+		var manifest map[string]any
+		if err := json.NewDecoder(in).Decode(&manifest); err != nil {
+			f.t.Fatalf("manifest is not JSON: %v", err)
+		}
+		f.manifests = append(f.manifests, manifest)
+	case "get":
+		f.polls++
+		io.WriteString(stdout, f.podState(f.polls))
+	case "delete":
+		f.deleted = append(f.deleted, rest[2])
+	case "exec":
+		return f.exec(in, stdout, stderr, rest)
+	default:
+		f.t.Fatalf("unexpected kubectl call %v", rest)
+	}
+	return nil
+}
+
+func (f *fakeCluster) exec(in io.Reader, stdout, stderr io.Writer, rest []string) error {
+	var command []string
+	for i, arg := range rest {
+		if arg == "--" {
+			command = rest[i+1:]
+			break
+		}
+	}
+	switch command[0] {
+	case "tar":
+		if f.noTar {
+			io.WriteString(stderr, `exec: "tar": executable file not found in $PATH`)
+			return errors.New("exit status 126")
+		}
+		target := f.podPath(command[len(command)-1])
+		if command[1] == "-xf" {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			return extractArchive(in, target)
+		}
+		return archiveDirectory(stdout, f.podPath(command[len(command)-2]), false)
+	case "sh", "powershell.exe":
+		script := command[len(command)-1]
+		if f.execHook != nil {
+			out, err := f.execHook(script)
+			io.WriteString(stdout, out)
+			return err
+		}
+		io.WriteString(stdout, "ran: "+script)
+	default:
+		f.t.Fatalf("unexpected exec %v", command)
+	}
+	return nil
+}
+
+func hostDirectory(t *testing.T, files map[string]string) string {
+	dir := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestKubernetesStageLifecycleCopiesFilesInAndBack(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/amd64")
+	source := hostDirectory(t, map[string]string{"keep.txt": "kept", "gone.txt": "will be deleted", "dir/nested.txt": "nested"})
+	inbox := hostDirectory(t, map[string]string{"dep/lib.txt": "from an earlier stage"})
+
+	pod, err := runner.Start(context.Background(), "registry.example/team/app:tag", source, inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(pod, product.Name+"-stage-") {
+		t.Errorf("pod name = %q", pod)
+	}
+	for inPod, want := range map[string]string{"/workspace/keep.txt": "kept", "/workspace/dir/nested.txt": "nested", "/inbox/dep/lib.txt": "from an earlier stage"} {
+		if got, err := os.ReadFile(cluster.podPath(inPod)); err != nil || string(got) != want {
+			t.Errorf("%s in the pod = %q, %v; want %q", inPod, got, err, want)
+		}
+	}
+
+	cluster.execHook = func(script string) (string, error) {
+		if err := os.WriteFile(cluster.podPath("/workspace/built.txt"), []byte("output"), 0o644); err != nil {
+			return "", err
+		}
+		return "compiled\n", os.Remove(cluster.podPath("/workspace/gone.txt"))
+	}
+	output, err := runner.Exec(context.Background(), pod, "make all")
+	if err != nil || !strings.Contains(output, "compiled") {
+		t.Fatalf("Exec = %q, %v", output, err)
+	}
+	if err := runner.ReleaseWorkspace(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(source, "built.txt")); err != nil || string(got) != "output" {
+		t.Errorf("built.txt on the host = %q, %v; the stage's output must come back", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(source, "gone.txt")); err == nil {
+		t.Error("a file the stage deleted is still on the host")
+	}
+	if got, err := os.ReadFile(filepath.Join(source, "dir", "nested.txt")); err != nil || string(got) != "nested" {
+		t.Errorf("nested.txt = %q, %v", got, err)
+	}
+	if _, err := os.Stat(source + ".release"); err == nil {
+		t.Error("the staging directory for the copy back was left behind")
+	}
+	if err := runner.Remove(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if len(cluster.deleted) != 1 || cluster.deleted[0] != pod {
+		t.Errorf("deleted = %v, want the stage pod", cluster.deleted)
+	}
+	if _, tracked := runner.(kubernetesPlatform).k.sourceOf(pod); tracked {
+		t.Error("a removed pod is still tracked")
+	}
+}
+
+func TestKubernetesEveryCallNamesTheContextAndNamespace(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/amd64")
+	if err := runner.CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	pod, err := runner.Start(context.Background(), "alpine", hostDirectory(t, nil), hostDirectory(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.Exec(context.Background(), pod, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Remove(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range cluster.calls {
+		if len(call) < 4 || call[0] != "--context" || call[1] != "test-cluster" || call[2] != "--namespace" || call[3] != "builds" {
+			t.Errorf("call %v does not pin the context and namespace; it would use whichever is current", call)
+		}
+		for _, arg := range call {
+			if arg == "use-context" || arg == "create" && len(call) > 5 && call[5] == "namespace" {
+				t.Errorf("call %v changes the kubeconfig or creates a namespace", call)
+			}
+		}
+	}
+}
+
+func TestKubernetesPodManifest(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/arm64")
+	if _, err := runner.Start(context.Background(), "alpine:3", hostDirectory(t, nil), hostDirectory(t, nil)); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(cluster.manifests[0])
+	manifest := string(raw)
+	for _, want := range []string{
+		`"app.kubernetes.io/managed-by":"` + product.Name + `"`,
+		`"kubernetes.io/os":"linux"`, `"kubernetes.io/arch":"arm64"`,
+		`"restartPolicy":"Never"`, `"automountServiceAccountToken":false`,
+		`"image":"alpine:3"`, `"mountPath":"/workspace"`, `"mountPath":"/inbox"`, `"workingDir":"/workspace"`,
+	} {
+		if !strings.Contains(manifest, want) {
+			t.Errorf("manifest lacks %s:\n%s", want, manifest)
+		}
+	}
+	for _, forbidden := range []string{"privileged", "hostPath", "hostNetwork", "hostPID"} {
+		if strings.Contains(manifest, forbidden) {
+			t.Errorf("manifest contains %q; a stage pod must not reach the node", forbidden)
+		}
+	}
+}
+
+// Windows pods are checked against a fake only; there is no Windows node to run one on.
+func TestKubernetesWindowsPodManifestSelectsWindowsNodes(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("windows/amd64")
+	if _, err := runner.Start(context.Background(), "mcr.microsoft.com/windows/nanoserver:ltsc2022", hostDirectory(t, nil), hostDirectory(t, nil)); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(cluster.manifests[0])
+	for _, want := range []string{`"kubernetes.io/os":"windows"`, `cmd.exe`, `C:\\workspace`, `C:\\inbox`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("Windows manifest lacks %s:\n%s", want, raw)
+		}
+	}
+}
+
+func TestKubernetesImagePullFailureIsReportedAndCleanedUp(t *testing.T) {
+	cluster := newFakeCluster(t)
+	cluster.podState = func(int) string {
+		return `{"status":{"phase":"Pending","containerStatuses":[{"ready":false,"state":{"waiting":{"reason":"ImagePullBackOff","message":"Back-off pulling image \"team/app:abc\""}}}]}}`
+	}
+	_, err := cluster.kubernetes().ForPlatform("linux/amd64").Start(context.Background(), "team/app:abc", hostDirectory(t, nil), hostDirectory(t, nil))
+	if err == nil || !strings.Contains(err.Error(), "ImagePullBackOff") || !strings.Contains(err.Error(), "registry") {
+		t.Fatalf("err = %v, want a pull failure that says a registry is needed", err)
+	}
+	if len(cluster.deleted) != 1 {
+		t.Errorf("deleted = %v; a pod that cannot start must not be left behind", cluster.deleted)
+	}
+}
+
+func TestKubernetesUnschedulablePodTimesOutWithTheReason(t *testing.T) {
+	cluster := newFakeCluster(t)
+	cluster.podState = func(int) string {
+		return `{"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"0/1 nodes match Pod's node affinity/selector"}]}}`
+	}
+	_, err := cluster.kubernetes().ForPlatform("windows/amd64").Start(context.Background(), "nano", hostDirectory(t, nil), hostDirectory(t, nil))
+	if err == nil || !strings.Contains(err.Error(), "Unschedulable") || !strings.Contains(err.Error(), "node affinity/selector") {
+		t.Fatalf("err = %v, want the scheduler's reason", err)
+	}
+	if len(cluster.deleted) != 1 {
+		t.Errorf("deleted = %v", cluster.deleted)
+	}
+}
+
+func TestKubernetesPodWaitsWhileItStarts(t *testing.T) {
+	cluster := newFakeCluster(t)
+	cluster.podState = func(poll int) string {
+		if poll < 3 {
+			return `{"status":{"phase":"Pending","containerStatuses":[{"ready":false,"state":{"waiting":{"reason":"ContainerCreating"}}}]}}`
+		}
+		return runningPod
+	}
+	if _, err := cluster.kubernetes().ForPlatform("linux/amd64").Start(context.Background(), "alpine", hostDirectory(t, nil), hostDirectory(t, nil)); err != nil {
+		t.Fatalf("err = %v; a pod that is still starting must be waited for", err)
+	}
+	if cluster.polls < 3 {
+		t.Errorf("polls = %d", cluster.polls)
+	}
+}
+
+func TestKubernetesImageWithoutTarIsReportedAndCleanedUp(t *testing.T) {
+	cluster := newFakeCluster(t)
+	cluster.noTar = true
+	_, err := cluster.kubernetes().ForPlatform("linux/amd64").Start(context.Background(), "scratchy", hostDirectory(t, map[string]string{"a": "b"}), hostDirectory(t, nil))
+	if err == nil || !strings.Contains(err.Error(), "needs `tar`") {
+		t.Fatalf("err = %v, want the missing tar named", err)
+	}
+	if len(cluster.deleted) != 1 {
+		t.Errorf("deleted = %v", cluster.deleted)
+	}
+}
+
+func TestKubernetesReadinessNeedsPermissionToCreateAndExec(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/amd64")
+	if err := runner.CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cluster.canI["create pods --subresource=exec"] = "no"
+	err := cluster.kubernetes().ForPlatform("linux/amd64").CheckBuildReadiness(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "pods --subresource=exec") || !strings.Contains(err.Error(), `"builds"`) {
+		t.Fatalf("err = %v, want the missing permission and namespace named", err)
+	}
+	if err := cluster.kubernetes().ForPlatform("plan9/amd64").CheckBuildReadiness(context.Background()); err == nil {
+		t.Fatal("an unsupported platform was accepted")
+	}
+}
+
+func TestKubernetesUnreachableClusterIsAnError(t *testing.T) {
+	k := &Kubernetes{Context: "gone", Namespace: "builds", runKubectl: func(_ context.Context, _ io.Reader, _, stderr io.Writer, _ ...string) error {
+		io.WriteString(stderr, "Unable to connect to the server: dial tcp 127.0.0.1:8443: connectex: refused")
+		return errors.New("exit status 1")
+	}}
+	err := k.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `"gone"`) || !strings.Contains(err.Error(), "Unable to connect") {
+		t.Fatalf("err = %v, want the context and kubectl's own message", err)
+	}
+}
+
+func TestKubernetesReleaseOfAnUnknownPodIsAnError(t *testing.T) {
+	err := newFakeCluster(t).kubernetes().ForPlatform("linux/amd64").ReleaseWorkspace(context.Background(), "nope")
+	if err == nil || !strings.Contains(err.Error(), "no recorded host workspace") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestKubernetesFailedExecReturnsItsOutput(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/amd64")
+	pod, err := runner.Start(context.Background(), "alpine", hostDirectory(t, nil), hostDirectory(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster.execHook = func(string) (string, error) {
+		return "test failed\n", errors.New("command terminated with exit code 2")
+	}
+	output, err := runner.Exec(context.Background(), pod, "make test")
+	if err == nil || !strings.Contains(output, "test failed") {
+		t.Fatalf("output = %q, err = %v; the log of a failing command must still come back", output, err)
+	}
+}

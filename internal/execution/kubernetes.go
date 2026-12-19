@@ -1,0 +1,407 @@
+package execution
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"app/internal/build"
+	"app/internal/product"
+)
+
+// Kubernetes runs each stage in its own pod, using the kubectl command line the
+// way DockerCLI uses docker. It only runs stages: it never builds an image, and
+// it never creates a namespace or changes the kubeconfig, passing --context and
+// --namespace on every call.
+//
+// A pod cannot see this machine's directories, so Start copies the stage's
+// source and inbox into the pod and ReleaseWorkspace copies the workspace back.
+// Both need `tar` in the stage image. The inbox is not enforced as read-only.
+type Kubernetes struct {
+	Context   string
+	Namespace string
+	// Executable is kubectl, found on PATH when empty.
+	Executable string
+	// ReadyTimeout bounds how long a pod may take to start, which includes the
+	// time to pull its image. Zero means five minutes.
+	ReadyTimeout time.Duration
+	PollEvery    time.Duration
+
+	// runKubectl is a seam for tests. The default runs Executable.
+	runKubectl func(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error
+
+	mu      sync.Mutex
+	sources map[string]string // pod name -> host workspace copied back on release
+}
+
+var _ interface {
+	ForPlatform(string) build.StageRunner
+} = (*Kubernetes)(nil)
+
+// Labels on every stage pod, so pods left behind by a crash can be found with
+// `kubectl get pods -l app.kubernetes.io/managed-by=<product>`.
+const (
+	podManagedByLabel = "app.kubernetes.io/managed-by"
+	podComponentLabel = "app.kubernetes.io/component"
+	podComponentStage = "stage"
+	stageContainer    = "stage"
+)
+
+type kubernetesPlatform struct {
+	k        *Kubernetes
+	platform string
+}
+
+func (k *Kubernetes) ForPlatform(platform string) build.StageRunner {
+	return kubernetesPlatform{k: k, platform: platform}
+}
+
+func (k *Kubernetes) executable() string {
+	if k.Executable != "" {
+		return k.Executable
+	}
+	return "kubectl"
+}
+
+// scoped puts the cluster and namespace on a command, so nothing depends on the
+// kubeconfig's current context.
+func (k *Kubernetes) scoped(args ...string) []string {
+	return append([]string{"--context", k.Context, "--namespace", k.Namespace}, args...)
+}
+
+func (k *Kubernetes) run(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error {
+	full := k.scoped(args...)
+	if k.runKubectl != nil {
+		return k.runKubectl(ctx, in, stdout, stderr, full...)
+	}
+	command := exec.CommandContext(ctx, k.executable(), full...)
+	detachConsole(command)
+	command.Stdin, command.Stdout, command.Stderr = in, stdout, stderr
+	return command.Run()
+}
+
+// capture runs kubectl and returns its standard output; the error carries its
+// standard error, which is where kubectl explains itself.
+func (k *Kubernetes) capture(ctx context.Context, in io.Reader, args ...string) ([]byte, error) {
+	var stdout, stderr bytes.Buffer
+	if err := k.run(ctx, in, &stdout, &stderr, args...); err != nil {
+		return stdout.Bytes(), k.commandError(args, err, stderr.String())
+	}
+	return stdout.Bytes(), nil
+}
+
+func (k *Kubernetes) commandError(args []string, err error, stderr string) error {
+	return fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr))
+}
+
+func withStderr(err error, stderr string) error {
+	if stderr = strings.TrimSpace(stderr); stderr != "" {
+		return fmt.Errorf("%w: %s", err, stderr)
+	}
+	return err
+}
+
+func (p kubernetesPlatform) targetOS() (string, error) { return dockerPlatformOS(p.platform) }
+
+// CheckBuildReadiness checks that the configured cluster answers and that this
+// identity may create stage pods and run commands in them. It changes nothing.
+func (p kubernetesPlatform) CheckBuildReadiness(ctx context.Context) error {
+	if _, err := p.targetOS(); err != nil {
+		return err
+	}
+	for _, check := range [][]string{
+		{"auth", "can-i", "create", "pods"},
+		{"auth", "can-i", "create", "pods", "--subresource=exec"},
+	} {
+		output, err := p.k.capture(ctx, nil, check...)
+		answer := strings.TrimSpace(string(output))
+		if err != nil && answer != "no" {
+			return fmt.Errorf("the Kubernetes cluster for context %q is not usable: %w", p.k.Context, err)
+		}
+		if answer != "yes" {
+			return fmt.Errorf("context %q may not %s in namespace %q; stages need permission to create pods and to exec into them",
+				p.k.Context, strings.Join(check[2:], " "), p.k.Namespace)
+		}
+	}
+	return nil
+}
+
+func (p kubernetesPlatform) Start(ctx context.Context, image, source, inbox string) (string, error) {
+	targetOS, err := p.targetOS()
+	if err != nil {
+		return "", err
+	}
+	name, err := newPodName()
+	if err != nil {
+		return "", err
+	}
+	manifest, err := json.Marshal(p.podManifest(name, image, targetOS))
+	if err != nil {
+		return "", err
+	}
+	if _, err := p.k.capture(ctx, bytes.NewReader(manifest), "create", "-f", "-"); err != nil {
+		return "", fmt.Errorf("create stage pod: %w", err)
+	}
+	p.k.remember(name, source)
+	fail := func(err error) (string, error) {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = p.Remove(cleanup, name)
+		return "", err
+	}
+	if err := p.waitUntilRunning(ctx, name, image); err != nil {
+		return fail(err)
+	}
+	workspace, inboxTarget := dockerWorkspacePath(p.platform), build.InboxRoot(p.platform)
+	for _, copyIn := range []struct{ from, to string }{{source, workspace}, {inbox, inboxTarget}} {
+		if err := p.copyIn(ctx, name, copyIn.from, copyIn.to); err != nil {
+			return fail(err)
+		}
+	}
+	return name, nil
+}
+
+func newPodName() (string, error) {
+	random := make([]byte, 5)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("name stage pod: %w", err)
+	}
+	return product.Name + "-stage-" + hex.EncodeToString(random), nil
+}
+
+func (k *Kubernetes) remember(pod, source string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.sources == nil {
+		k.sources = make(map[string]string)
+	}
+	k.sources[pod] = source
+}
+
+func (k *Kubernetes) forget(pod string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.sources, pod)
+}
+
+func (k *Kubernetes) sourceOf(pod string) (string, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	source, ok := k.sources[pod]
+	return source, ok
+}
+
+// podManifest describes a pod that idles until Exec gives it work, like the
+// Docker backend's container. The pod is not privileged and has no service
+// account token, and it is scheduled onto a node of the stage's platform.
+func (p kubernetesPlatform) podManifest(name, image, targetOS string) map[string]any {
+	workspace, inbox := dockerWorkspacePath(p.platform), build.InboxRoot(p.platform)
+	command := []string{"sh", "-c", "while :; do sleep 3600; done"}
+	if targetOS == "windows" {
+		command = []string{"cmd.exe", "/S", "/C", "ping -t 127.0.0.1 >NUL"}
+	}
+	selector := map[string]string{"kubernetes.io/os": targetOS}
+	if parsed, err := ParsePlatform(p.platform); err == nil {
+		selector["kubernetes.io/arch"] = parsed.Arch
+	}
+	return map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": name, "labels": map[string]string{
+			podManagedByLabel: product.Name, podComponentLabel: podComponentStage}},
+		"spec": map[string]any{
+			"restartPolicy":                "Never",
+			"automountServiceAccountToken": false,
+			"nodeSelector":                 selector,
+			"containers": []map[string]any{{
+				"name": stageContainer, "image": image, "command": command, "workingDir": workspace,
+				// Copied files belong to root, which Git otherwise rejects as "dubious ownership".
+				"env": []map[string]string{
+					{"name": "GIT_CONFIG_COUNT", "value": "1"},
+					{"name": "GIT_CONFIG_KEY_0", "value": "safe.directory"},
+					{"name": "GIT_CONFIG_VALUE_0", "value": "*"},
+				},
+				"volumeMounts": []map[string]string{
+					{"name": "workspace", "mountPath": workspace},
+					{"name": "inbox", "mountPath": inbox},
+				},
+			}},
+			"volumes": []map[string]any{
+				{"name": "workspace", "emptyDir": map[string]any{}},
+				{"name": "inbox", "emptyDir": map[string]any{}},
+			},
+		},
+	}
+}
+
+type podStatus struct {
+	Status struct {
+		Phase      string `json:"phase"`
+		Conditions []struct {
+			Type, Status, Reason, Message string
+		} `json:"conditions"`
+		ContainerStatuses []struct {
+			Ready bool `json:"ready"`
+			State struct {
+				Waiting struct {
+					Reason  string `json:"reason"`
+					Message string `json:"message"`
+				} `json:"waiting"`
+				Terminated struct {
+					Reason string `json:"reason"`
+				} `json:"terminated"`
+			} `json:"state"`
+		} `json:"containerStatuses"`
+	} `json:"status"`
+}
+
+// pullFailures are container states that will not fix themselves, so waiting
+// longer only delays the error.
+var pullFailures = map[string]bool{
+	"ErrImagePull": true, "ImagePullBackOff": true, "InvalidImageName": true,
+	"ErrImageNeverPull": true, "CreateContainerConfigError": true,
+	"CreateContainerError": true, "RunContainerError": true,
+}
+
+func (p kubernetesPlatform) waitUntilRunning(ctx context.Context, name, image string) error {
+	timeout, every := p.k.ReadyTimeout, p.k.PollEvery
+	if timeout == 0 {
+		timeout = 5 * time.Minute
+	}
+	if every == 0 {
+		every = 2 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	last := "waiting to be scheduled"
+	for {
+		output, err := p.k.capture(ctx, nil, "get", "pod", name, "--output", "json")
+		if err != nil {
+			return fmt.Errorf("check stage pod %s: %w", name, err)
+		}
+		var pod podStatus
+		if err := json.Unmarshal(output, &pod); err != nil {
+			return fmt.Errorf("read stage pod %s status: %w", name, err)
+		}
+		switch pod.Status.Phase {
+		case "Failed", "Succeeded":
+			return fmt.Errorf("stage pod %s ended before it ran anything (phase %s)", name, pod.Status.Phase)
+		}
+		ready := pod.Status.Phase == "Running" && len(pod.Status.ContainerStatuses) > 0
+		for _, container := range pod.Status.ContainerStatuses {
+			ready = ready && container.State.Waiting.Reason == "" && container.Ready
+			if reason := container.State.Waiting.Reason; reason != "" {
+				last = reason + ": " + container.State.Waiting.Message
+				if pullFailures[reason] {
+					return fmt.Errorf("stage pod %s cannot start image %q (%s). Images are built by the local Docker engine and the cluster "+
+						"pulls them, so the image must be in a registry that the cluster can reach; pushing images is not implemented yet",
+						name, image, strings.TrimSpace(last))
+				}
+			}
+		}
+		for _, condition := range pod.Status.Conditions {
+			if condition.Type == "PodScheduled" && condition.Status == "False" {
+				last = condition.Reason + ": " + condition.Message
+			}
+		}
+		if ready {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("stage pod %s was not running after %s (%s)", name, timeout, strings.TrimSpace(last))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(every):
+		}
+	}
+}
+
+// copyIn streams a host directory into the pod's directory with tar.
+func (p kubernetesPlatform) copyIn(ctx context.Context, pod, from, to string) error {
+	reader, writer := io.Pipe()
+	go func() { writer.CloseWithError(archiveDirectory(writer, from, runtime.GOOS == "windows")) }()
+	var stderr bytes.Buffer
+	err := p.k.run(ctx, reader, io.Discard, &stderr, "exec", "-i", pod, "-c", stageContainer, "--", "tar", "-xf", "-", "-C", to)
+	reader.CloseWithError(io.ErrClosedPipe)
+	if err != nil {
+		return fmt.Errorf("copy %s into stage pod %s (the stage image needs `tar`): %w", from, pod, withStderr(err, stderr.String()))
+	}
+	return nil
+}
+
+func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string) (string, error) {
+	targetOS, err := p.targetOS()
+	if err != nil {
+		return "", err
+	}
+	args := []string{"exec", pod, "-c", stageContainer, "--"}
+	if targetOS == "windows" {
+		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"Set-Location '"+dockerWorkspacePath(p.platform)+"'\n"+command)
+	} else {
+		args = append(args, "sh", "-ec", "cd "+dockerWorkspacePath(p.platform)+"\n"+command)
+	}
+	// One buffer for both streams keeps the stage's output in the order it was written.
+	var output bytes.Buffer
+	if err := p.k.run(ctx, nil, &output, &output, args...); err != nil {
+		return output.String(), fmt.Errorf("execute command in stage pod: %w", err)
+	}
+	return output.String(), nil
+}
+
+// ReleaseWorkspace copies the pod's workspace back over the host source
+// directory, so the files a stage wrote can be collected.
+func (p kubernetesPlatform) ReleaseWorkspace(ctx context.Context, pod string) error {
+	source, ok := p.k.sourceOf(pod)
+	if !ok {
+		return fmt.Errorf("stage pod %s has no recorded host workspace to copy back to", pod)
+	}
+	staging := source + ".release"
+	if err := os.RemoveAll(staging); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+
+	reader, writer := io.Pipe()
+	var stderr bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		err := p.k.run(ctx, nil, writer, &stderr, "exec", pod, "-c", stageContainer, "--", "tar", "-cf", "-", "-C", dockerWorkspacePath(p.platform), ".")
+		writer.CloseWithError(err)
+		done <- err
+	}()
+	extractErr := extractArchive(reader, staging)
+	reader.CloseWithError(io.ErrClosedPipe)
+	if runErr := <-done; runErr != nil && extractErr == nil {
+		return fmt.Errorf("copy the workspace out of stage pod %s: %w", pod, withStderr(runErr, stderr.String()))
+	}
+	if extractErr != nil {
+		return fmt.Errorf("copy the workspace out of stage pod %s: %w", pod, extractErr)
+	}
+	// Replace rather than merge, so a file the stage deleted is gone here too.
+	if err := os.RemoveAll(source); err != nil {
+		return err
+	}
+	return os.Rename(staging, source)
+}
+
+func (p kubernetesPlatform) Remove(ctx context.Context, pod string) error {
+	defer p.k.forget(pod)
+	if _, err := p.k.capture(ctx, nil, "delete", "pod", pod, "--ignore-not-found", "--now", "--wait=false"); err != nil {
+		return fmt.Errorf("remove stage pod %q: %w", pod, err)
+	}
+	return nil
+}
