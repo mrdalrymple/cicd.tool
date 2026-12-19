@@ -41,9 +41,16 @@ Stages run in containers on this machine, so the tool needs a Docker engine. Doc
 
 A Linux host cannot run Windows containers. Running Windows stages from a Linux host will need Kubernetes with Windows nodes, which is planned but not available yet.
 
-**Windows.** Run `cicd setup docker` once. Linux stages run on a Docker Engine inside WSL 2. Windows stages use the Docker Engine for Windows that `scripts\setup-docker.ps1` installs if it is there, otherwise Docker Desktop if it is installed. With neither, setup prints a one-time command to run in an Administrator PowerShell (`scripts\setup-docker.ps1`); run `cicd setup docker` again afterwards. Both can be installed at once. To force one, use `--engine native` or `--engine desktop`; either fails if that engine is not installed. If you build no Windows stages, use `cicd setup docker --linux-only`. The setup without Docker Desktop is new and has not been verified end to end on a clean machine.
+**Windows.** Run `cicd setup docker`. It checks your machine, and if something is missing it stops and prints the exact command to run, so you can simply follow it and run `setup docker` again. In order:
+1. *Linux engine, no Administrator needed:* `scripts\setup-docker-wsl.ps1` installs Docker Engine inside a WSL 2 distro and makes it reachable. WSL itself must already be installed.
+2. *Windows engine, only if you build Windows stages:* use Docker Desktop if you have it, or run `scripts\setup-docker.ps1` in an Administrator PowerShell to install a Docker Engine for Windows. Setup prefers that engine when it is installed, then Docker Desktop.
+3. `cicd setup docker` creates the Docker contexts and saves your settings.
+
+If you build no Windows stages, use `cicd setup docker --linux-only`. The setup without Docker Desktop is new and has not been verified end to end on a clean machine.
 
 **Linux.** Run `scripts/setup-docker.sh`. It installs and starts Docker Engine, asks before each step that needs `sudo`, and does nothing if Docker already works.
+
+**Not sure what is installed or why a build cannot start?** Run `cicd doctor docker`. It only reads: it lists what was detected (Docker, Docker Desktop, the Windows engine, WSL, your Docker contexts, your saved settings), which engine a Linux or Windows build would use, and the command that fixes anything that is not ready.
 
 **Your own engine.** Already installed Docker yourself, in a different place or with different settings than setup uses? You do not need `cicd setup docker`. Point the tool at your engine with a Docker context, one per container OS:
 
@@ -77,7 +84,7 @@ A Linux host cannot run Windows containers. Running Windows stages from a Linux 
 
    A name is only ever used for its own OS. Without one, the tool starts only the services it knows (`docker`, or the one setup installs); otherwise it reports the engine unavailable and tells you what to start. On Windows, starting a service needs an Administrator terminal, so that is where the tool's attempt may fail.
 
-Do not run `cicd setup docker` afterwards: it rewrites these settings. With no contexts configured at all, the tool probes your Docker contexts and uses a reachable engine that reports the OS a stage needs, and stops with an error if more than one matches. See [Docker contexts](docs/operations.md#docker-contexts) for details.
+Run `cicd doctor docker` to confirm the tool sees your engines. Do not run `cicd setup docker` afterwards: it rewrites these settings. With no contexts configured at all, the tool probes your Docker contexts and uses a reachable engine that reports the OS a stage needs, and stops with an error if more than one matches. See [Docker contexts](docs/operations.md#docker-contexts) for details.
 
 If Docker is not ready when the tool runs, the console says which engine is missing and prints the command that fixes it. The worker then waits and claims no builds until Docker is ready.
 
