@@ -44,9 +44,16 @@ func TestLiveKubernetesStageRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := hostDirectory(t, map[string]string{"input.txt": "from the host", "dir/nested.txt": "nested", "stale.txt": "the stage deletes this"})
-	inbox := hostDirectory(t, map[string]string{"dep/lib.txt": "from an earlier stage"})
+	// The build service's order: an empty inbox, Start, then the inbox is filled.
+	inbox := hostDirectory(t, nil)
 	pod, err := runner.Start(ctx, "alpine:3.19", source, inbox)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(inbox, "dep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inbox, "dep", "lib.txt"), []byte("from an earlier stage"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	removed := false
