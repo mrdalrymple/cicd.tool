@@ -9,8 +9,9 @@ Run this from an Administrator PowerShell, once:
 
 A Windows host can build Linux and Windows containers at the same time:
   * Linux containers run on a Docker Engine inside WSL 2. This script makes sure
-    WSL is installed; `cicd setup docker` then installs and configures the engine
-    inside a WSL distro, which needs no Administrator rights.
+    WSL is installed. scripts\setup-docker-wsl.ps1 (no Administrator rights) then
+    installs and configures the engine inside a WSL distro, and `cicd setup docker`
+    creates the Docker context and saves your settings.
   * Windows containers run on a Docker Engine for Windows, installed here as the
     "cicd-docker" service, with its own named pipe and its own data directory under
     ProgramData, so it should not clash with Docker Desktop or another "docker" service.
@@ -21,7 +22,8 @@ be needed), and lets your user reach the engine through a local "docker-users"
 group (sign out and back in afterwards). It changes nothing that is already in
 place, so it is safe to re-run, for example after the reboot.
 
-When it finishes, open a NEW terminal and run `cicd setup docker`.
+When it finishes, open a NEW terminal, run scripts\setup-docker-wsl.ps1 if you have
+not set up the Linux engine yet, then run `cicd setup docker`.
 
 NOT YET RUN: this script has been syntax-checked but never run, on a clean Windows
 machine or otherwise. The engine registration (--register-service with --group)
