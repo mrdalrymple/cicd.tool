@@ -356,6 +356,7 @@ func (s *setup) require(question, declined string) error {
 
 type distroInfo struct {
 	name    string
+	state   string // Running or Stopped
 	version string
 	isDflt  bool
 }
@@ -369,7 +370,7 @@ func parseDistros(output string) []distroInfo {
 		if len(fields) != 3 || fields[0] == "NAME" {
 			continue
 		}
-		distros = append(distros, distroInfo{name: fields[0], version: fields[2], isDflt: isDefault})
+		distros = append(distros, distroInfo{name: fields[0], state: fields[1], version: fields[2], isDflt: isDefault})
 	}
 	return distros
 }
@@ -379,31 +380,42 @@ func (s *setup) selectDistro(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("WSL is unavailable: %w\nInstall it from an administrator prompt with `wsl --install`, then retry", err)
 	}
+	distro, err := pickDistro(parseDistros(string(output)), s.Distro)
+	if err != nil {
+		return "", err
+	}
+	return distro.name, nil
+}
+
+// pickDistro chooses the WSL 2 distro that hosts the Linux engine: the one
+// named, or else the default WSL 2 distro, or else the first. Docker Desktop's
+// own distros and WSL 1 distros are never candidates.
+func pickDistro(distros []distroInfo, wanted string) (distroInfo, error) {
 	var candidates []distroInfo
-	for _, distro := range parseDistros(string(output)) {
+	for _, distro := range distros {
 		if strings.HasPrefix(distro.name, "docker-desktop") || distro.version != "2" {
 			continue
 		}
-		if s.Distro != "" {
-			if strings.EqualFold(distro.name, s.Distro) {
-				return distro.name, nil
+		if wanted != "" {
+			if strings.EqualFold(distro.name, wanted) {
+				return distro, nil
 			}
 			continue
 		}
 		candidates = append(candidates, distro)
 	}
-	if s.Distro != "" {
-		return "", fmt.Errorf("WSL 2 distro %q was not found; run `wsl --list --verbose` to see installed distros", s.Distro)
+	if wanted != "" {
+		return distroInfo{}, fmt.Errorf("WSL 2 distro %q was not found; run `wsl --list --verbose` to see installed distros", wanted)
 	}
 	for _, distro := range candidates {
 		if distro.isDflt {
-			return distro.name, nil
+			return distro, nil
 		}
 	}
 	if len(candidates) > 0 {
-		return candidates[0].name, nil
+		return candidates[0], nil
 	}
-	return "", errors.New("no WSL 2 Linux distro is installed; run `wsl --install -d Ubuntu`, then retry")
+	return distroInfo{}, errors.New("no WSL 2 Linux distro is installed; run `wsl --install -d Ubuntu`, then retry")
 }
 
 // probeScript prints key=value facts about the distro. It changes nothing.
@@ -443,13 +455,24 @@ exit 1
 
 type probe map[string]string
 
-func (s *setup) wsl(ctx context.Context, distro, script string, args ...string) ([]byte, error) {
+// inDistro runs a script as root in a WSL distro, starting the distro if it is stopped.
+func inDistro(ctx context.Context, runner Runner, distro, script string, args ...string) ([]byte, error) {
 	command := append([]string{"-d", distro, "-u", "root", "--", "bash", "-s", "--"}, args...)
-	return s.Runner.Run(ctx, strings.ReplaceAll(script, "\r", ""), "wsl.exe", command...)
+	return runner.Run(ctx, strings.ReplaceAll(script, "\r", ""), "wsl.exe", command...)
+}
+
+func (s *setup) wsl(ctx context.Context, distro, script string, args ...string) ([]byte, error) {
+	return inDistro(ctx, s.Runner, distro, script, args...)
 }
 
 func (s *setup) probe(ctx context.Context, distro string) (probe, error) {
-	output, err := s.wsl(ctx, distro, probeScript, strconv.Itoa(s.Port))
+	return probeDistro(ctx, s.Runner, distro, s.Port)
+}
+
+// probeDistro reads facts about a distro's Docker setup without changing it. It
+// starts the distro if it is stopped, so read-only callers must check first.
+func probeDistro(ctx context.Context, runner Runner, distro string, port int) (probe, error) {
+	output, err := inDistro(ctx, runner, distro, probeScript, strconv.Itoa(port))
 	if err != nil {
 		return nil, fmt.Errorf("inspect WSL distro %q: %w", distro, err)
 	}

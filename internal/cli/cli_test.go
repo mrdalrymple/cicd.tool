@@ -912,7 +912,7 @@ func TestExtractWorkspaceRejectsMissingEmptyAndDuplicate(t *testing.T) {
 
 func TestPositionalWorkspaceIsRejected(t *testing.T) {
 	workspace := t.TempDir()
-	for _, args := range [][]string{{workspace}, {"setup", "docker", workspace}, {"serve", "ui", workspace}} {
+	for _, args := range [][]string{{workspace}, {"setup", "docker", workspace}, {"doctor", "docker", workspace}, {"serve", "ui", workspace}} {
 		if err := Run(args, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
 			t.Errorf("Run(%v) succeeded, want an error for a positional workspace", args)
 		}
@@ -926,5 +926,19 @@ func TestSetupListsTopicsAndRejectsUnknown(t *testing.T) {
 	}
 	if err := Run([]string{"setup", "nope"}, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
 		t.Fatal("expected an error for an unknown setup topic")
+	}
+}
+
+func TestDoctorListsTopicsAndRejectsUnknown(t *testing.T) {
+	var output bytes.Buffer
+	if err := Run([]string{"doctor"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "docker") {
+		t.Fatalf("doctor output = %q, err = %v", output.String(), err)
+	}
+	if err := Run([]string{"doctor", "nope"}, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
+		t.Fatal("expected an error for an unknown doctor topic")
+	}
+	output.Reset()
+	if err := Run([]string{"doctor", "docker", "--help"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "It is read-only") {
+		t.Fatalf("doctor docker --help = %q, err = %v", output.String(), err)
 	}
 }
