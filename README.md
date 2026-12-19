@@ -66,14 +66,16 @@ A Linux host cannot run Windows containers. Running Windows stages from a Linux 
 
 4. If your Linux engine runs inside a WSL distro, also set `docker.wsl_distro: <distro name>`. Without it, Windows paths are not translated for that engine and builds cannot mount their files. It also keeps that distro running while builds use it.
 
-5. Optional: if your engine runs as a service, name it so the tool can start it when it is stopped. Use the Windows service name or the systemd unit (on Linux, or inside the WSL distro):
+5. Optional: if your engine runs as a service, name it so the tool can start it when it is stopped. Name one per container OS: the Windows service, or the systemd unit (on Linux, or inside the WSL distro):
 
    ```yaml
    docker:
-     service: my-docker-engine
+     services:
+       linux: my-docker-unit
+       windows: my-windows-engine
    ```
 
-   Without it, the tool starts only the services it knows (`docker`, or the one setup installs). With no match, it reports the engine unavailable and tells you what to start. On Windows, starting a service needs an Administrator terminal, so that is where the tool's attempt may fail.
+   A name is only ever used for its own OS. Without one, the tool starts only the services it knows (`docker`, or the one setup installs); otherwise it reports the engine unavailable and tells you what to start. On Windows, starting a service needs an Administrator terminal, so that is where the tool's attempt may fail.
 
 Do not run `cicd setup docker` afterwards: it rewrites these settings. With no contexts configured at all, the tool probes your Docker contexts and uses a reachable engine that reports the OS a stage needs, and stops with an error if more than one matches. See [Docker contexts](docs/operations.md#docker-contexts) for details.
 
