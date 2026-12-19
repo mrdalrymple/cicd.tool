@@ -96,7 +96,12 @@ Say "Linux engine distro: $name ($($chosen.State.ToLower()))"
 $linuxScript = Join-Path $PSScriptRoot 'setup-docker.sh'
 if (-not (Test-Path $linuxScript)) { throw "$linuxScript was not found. Run this from the source checkout." }
 $scriptText = (Get-Content -Raw -Path $linuxScript) -replace "`r", ''
-$engineArgs = @('-d', $name, '-u', 'root', '--', 'bash', '-s', '--', '--yes', '--listen-tcp', "$Port")
+# The script is copied into the distro and run from there by path. Feeding it to
+# `bash -s` would hand every program it starts (apt, dpkg, the Docker installer)
+# the rest of the script as their standard input, and would leave $0 as "bash".
+# Arguments are kept free of spaces because wsl.exe re-parses its command line.
+$remoteScript = '/tmp/cicd-setup-docker.sh'
+$engineArgs = @('-d', $name, '-u', 'root', '--', 'bash', $remoteScript, '--yes', '--listen-tcp', "$Port")
 
 if ($DryRun -and $chosen.State -ne 'Running') {
     Would "start $name and check that systemd is on (not done: a dry run does not start a stopped distro)"
@@ -106,7 +111,8 @@ if ($DryRun -and $chosen.State -ne 'Running') {
 }
 
 # systemd must be running before the engine can be a service that listens on a port.
-$init = Invoke-Native 'wsl.exe' @('-d', $name, '-u', 'root', '--', 'sh', '-c', 'ps -p 1 -o comm=')
+$initArgs = @('-d', $name, '-u', 'root', '--', 'ps', '-p', '1', '-o', 'comm=')
+$init = Invoke-Native 'wsl.exe' $initArgs
 if ($init.ExitCode -ne 0) { throw "Could not look inside $name`: $($init.Output.Trim())" }
 if ($init.Output.Trim() -ne 'systemd') {
     if ($DryRun) {
@@ -119,7 +125,7 @@ if ($init.Output.Trim() -ne 'systemd') {
         if ($edit.ExitCode -ne 0) { throw "Could not edit /etc/wsl.conf in $name`: $($edit.Output.Trim())" }
         $stop = Invoke-Native 'wsl.exe' @('--terminate', $name)
         if ($stop.ExitCode -ne 0) { throw "Could not restart $name`: $($stop.Output.Trim())" }
-        $init = Invoke-Native 'wsl.exe' @('-d', $name, '-u', 'root', '--', 'sh', '-c', 'ps -p 1 -o comm=')
+        $init = Invoke-Native 'wsl.exe' $initArgs
         if ($init.Output.Trim() -ne 'systemd') { throw "systemd is still off in $name after a restart. Check /etc/wsl.conf." }
         Say 'systemd is on.'
     }
@@ -127,7 +133,10 @@ if ($init.Output.Trim() -ne 'systemd') {
 
 if ($DryRun) { $engineArgs += '--dry-run' }
 Say "Running scripts/setup-docker.sh inside $name..."
-$result = Invoke-Native 'wsl.exe' $engineArgs $scriptText
+$copy = Invoke-Native 'wsl.exe' @('-d', $name, '-u', 'root', '--', 'tee', $remoteScript) $scriptText
+if ($copy.ExitCode -ne 0) { throw "Could not copy the setup script into $name`: $($copy.Output.Trim())" }
+$result = Invoke-Native 'wsl.exe' $engineArgs
+[void](Invoke-Native 'wsl.exe' @('-d', $name, '-u', 'root', '--', 'rm', '-f', $remoteScript))
 if ($result.Output.Trim()) { Write-Host $result.Output.TrimEnd() }
 if ($result.ExitCode -ne 0) { throw "Setting up Docker in $name failed (exit $($result.ExitCode)). The message above says why." }
 

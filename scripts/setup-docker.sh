@@ -194,3 +194,5 @@ else
   die "Docker did not start. Check: sudo journalctl -u docker -n 50"
 fi
 say "Next: run 'cicd setup docker' to confirm, then 'cicd serve'."
+# Windows PowerShell 5.1 appends a CRLF when it pipes this file into a distro; stop before it.
+exit 0
