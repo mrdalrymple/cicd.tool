@@ -22,7 +22,7 @@ const (
 // ensureImage returns the stage's image, building it only when the engine does
 // not have it. Images are reused within a repository, not across repositories.
 // The detail describes what happened, for the stage record.
-func (s *Service) ensureImage(ctx context.Context, docker Docker, repo Repository, commit string, stage pipeline.Stage, contextDir, dockerfile string, stageRun *StageRun) (string, string, error) {
+func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Repository, commit string, stage pipeline.Stage, contextDir, dockerfile string, stageRun *StageRun) (string, string, error) {
 	if s.Images == nil {
 		return "", "", fmt.Errorf("cannot name the container image: the control repo is not configured")
 	}

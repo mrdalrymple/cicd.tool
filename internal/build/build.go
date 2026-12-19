@@ -219,22 +219,36 @@ type RepositoryGit interface {
 	Checkout(context.Context, string, string, string) error
 }
 
-type Docker interface {
-	CheckBuildReadiness(context.Context) error
+// ImageBuilder makes the images that stages run in (the agent builder).
+type ImageBuilder interface {
 	// ImageExists reports whether the engine's image store has this reference.
 	ImageExists(ctx context.Context, image string) (bool, error)
-	// Build and Exec return the combined command output, also when they fail.
+	// Build returns the combined command output, also when it fails.
 	Build(ctx context.Context, contextDir, dockerfile, image string, labels map[string]string) (string, error)
 	// Tag adds another reference to an image, moving it if it already exists.
 	Tag(ctx context.Context, image, reference string) error
-	// Start runs a stage container from an image with the host source directory
-	// mounted as its workspace and the host inbox directory mounted read-only.
+}
+
+// StageRunner runs a stage in a container or pod (the agent).
+type StageRunner interface {
+	CheckBuildReadiness(context.Context) error
+	// Start runs a stage container from an image. The host source directory is
+	// its workspace, and the host inbox directory is its inbox, read-only where
+	// the backend can enforce it. A backend that cannot mount host directories
+	// copies them in, and copies the workspace back in ReleaseWorkspace.
 	Start(ctx context.Context, image, source, inbox string) (string, error)
+	// Exec returns the combined command output, also when it fails.
 	Exec(context.Context, string, string) (string, error)
 	// ReleaseWorkspace makes files the container wrote to the workspace
 	// accessible to this process. Call it before reading or deleting them.
 	ReleaseWorkspace(context.Context, string) error
 	Remove(context.Context, string) error
+}
+
+// Docker is both halves, which a local Docker engine provides.
+type Docker interface {
+	ImageBuilder
+	StageRunner
 }
 
 type PlatformDocker interface {
