@@ -33,6 +33,7 @@ const (
 type dockerEngineContext struct {
 	name string
 	host string
+	os   string // container OS this engine was chosen for; "" when it was only discovered
 }
 
 type dockerStartAttempt struct {
@@ -341,6 +342,7 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 		if err := requireLocalEngine(engine); err != nil {
 			return dockerEngineContext{}, err
 		}
+		engine.os = targetOS
 		return engine, nil
 	}
 
@@ -423,6 +425,7 @@ func (d *DockerCLI) cacheResolvedContext(targetOS string, engine dockerEngineCon
 	if d.resolved == nil {
 		d.resolved = make(map[string]dockerEngineContext)
 	}
+	engine.os = targetOS
 	d.resolved[targetOS] = engine
 	return engine
 }
@@ -566,6 +569,7 @@ func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineConte
 		if err := requireLocalEngine(engine); err != nil {
 			return nil, err
 		}
+		engine.os = targetOS
 		if !seen[engine.host] {
 			contexts = append(contexts, engine)
 			seen[engine.host] = true
@@ -645,11 +649,11 @@ func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineCon
 	switch d.hostOS() {
 	case "windows":
 		if d.servedByWSL(engine) {
-			return d.startProcess(startContext, "wsl.exe", "-d", d.WSLDistro, "-u", "root", "--", "systemctl", "start", d.serviceOr("docker"))
+			return d.startProcess(startContext, "wsl.exe", "-d", d.WSLDistro, "-u", "root", "--", "systemctl", "start", d.serviceFor("linux", "docker"))
 		}
-		if d.Engine == config.EngineNative || d.Service != "" {
+		if d.Engine == config.EngineNative || (engine.os == "windows" && d.Services["windows"] != "") {
 			// A Windows engine installed as a service is started by name, not launched like an app.
-			name := d.serviceOr(product.DockerService)
+			name := d.serviceFor("windows", product.DockerService)
 			if err := d.startProcess(startContext, "sc.exe", "start", name); err != nil {
 				return fmt.Errorf("start the Docker engine service (this needs an Administrator terminal): %w", err)
 			}
@@ -680,8 +684,11 @@ func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineCon
 				return startContext.Err()
 			}
 		}
-		if d.Service != "" || strings.EqualFold(engine.host, "unix:///var/run/docker.sock") {
-			return d.startProcess(startContext, "systemctl", "start", d.serviceOr("docker"))
+		if rootlessLinuxEngine(engine.host) && d.Services["linux"] != "" {
+			return d.startProcess(startContext, "systemctl", "--user", "start", d.Services["linux"])
+		}
+		if d.Services["linux"] != "" || strings.EqualFold(engine.host, "unix:///var/run/docker.sock") {
+			return d.startProcess(startContext, "systemctl", "start", d.serviceFor("linux", "docker"))
 		}
 		return fmt.Errorf("no safe automatic start command is known for endpoint %q", engine.host)
 	default:

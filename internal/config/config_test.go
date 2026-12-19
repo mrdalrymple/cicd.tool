@@ -176,30 +176,31 @@ func TestSavePersistsDockerEngine(t *testing.T) {
 	}
 }
 
-func TestLoadValidatesDockerServiceName(t *testing.T) {
+func TestLoadValidatesDockerServiceNames(t *testing.T) {
 	for name, testCase := range map[string]struct {
-		service string
-		wantErr bool
+		yaml    string
+		wantErr string
 	}{
-		"windows service":  {service: "my-engine"},
-		"systemd unit":     {service: "docker-rootless.service"},
-		"template unit":    {service: "docker@main"},
-		"leading dash":     {service: "--help", wantErr: true}, // must never be read as an option
-		"space":            {service: "my engine", wantErr: true},
-		"shell characters": {service: "docker;reboot", wantErr: true},
+		"windows service":  {yaml: "docker:\n  services:\n    windows: my-engine\n"},
+		"systemd unit":     {yaml: "docker:\n  services:\n    linux: docker-rootless.service\n"},
+		"template unit":    {yaml: "docker:\n  services:\n    linux: docker@main\n"},
+		"both OSes":        {yaml: "docker:\n  services:\n    linux: moby\n    windows: my-engine\n"},
+		"leading dash":     {yaml: "docker:\n  services:\n    linux: \"--help\"\n", wantErr: "docker.services.linux"}, // must never be read as an option
+		"space":            {yaml: "docker:\n  services:\n    windows: \"my engine\"\n", wantErr: "docker.services.windows"},
+		"shell characters": {yaml: "docker:\n  services:\n    linux: \"docker;reboot\"\n", wantErr: "docker.services.linux"},
+		"unknown OS":       {yaml: "docker:\n  services:\n    macos: docker\n", wantErr: "unsupported"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			workspace := t.TempDir()
-			yaml := "docker:\n  service: \"" + testCase.service + "\"\n"
-			if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte(yaml), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte(testCase.yaml), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cfg, err := Load(workspace, "", nil)
+			_, err := Load(workspace, "", nil)
 			switch {
-			case testCase.wantErr && (err == nil || !strings.Contains(err.Error(), "docker.service")):
-				t.Fatalf("Load error = %v, want a docker.service error", err)
-			case !testCase.wantErr && (err != nil || cfg.Docker.Service != testCase.service):
-				t.Fatalf("Load = %+v, %v; want the service kept", cfg.Docker, err)
+			case testCase.wantErr == "" && err != nil:
+				t.Fatalf("Load error = %v, want none", err)
+			case testCase.wantErr != "" && (err == nil || !strings.Contains(err.Error(), testCase.wantErr)):
+				t.Fatalf("Load error = %v, want it to contain %q", err, testCase.wantErr)
 			}
 		})
 	}

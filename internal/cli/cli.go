@@ -291,7 +291,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		Workspace: workspace,
 		Store:     store,
 		Git:       git,
-		Docker: &execution.DockerCLI{Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro, Engine: cfg.Docker.Engine, Service: cfg.Docker.Service, OnStart: func() {
+		Docker: &execution.DockerCLI{Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro, Engine: cfg.Docker.Engine, Services: cfg.Docker.Services, OnStart: func() {
 			fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.")
 		}},
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},

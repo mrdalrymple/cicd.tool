@@ -67,11 +67,12 @@ type DockerConfig struct {
 	// "native". The runner uses it to choose how to start a stopped engine and
 	// which recovery steps to print.
 	Engine string `yaml:"engine,omitempty"`
-	// Service names the system service that runs your own engine (a Windows
-	// service, or a systemd unit on Linux or inside the WSL distro). When set,
-	// the runner starts it by name if the engine is down. Leave it unset to use
-	// the defaults: "docker", or the service setup installs on Windows.
-	Service string `yaml:"service,omitempty"`
+	// Services names, per container OS, the system service that runs your own
+	// engine: a Windows service for "windows", a systemd unit for "linux" (on a
+	// Linux host or inside the WSL distro). The runner starts it by name when
+	// that engine is down. Unset OSes use the defaults: "docker", or the service
+	// setup installs on Windows.
+	Services map[string]string `yaml:"services,omitempty"`
 }
 
 // validServiceName accepts the characters real service names use and refuses
@@ -141,8 +142,13 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	default:
 		return Config{}, fmt.Errorf("docker.engine %q is unsupported; use %q or %q", cfg.Docker.Engine, EngineDesktop, EngineNative)
 	}
-	if cfg.Docker.Service != "" && !validServiceName.MatchString(cfg.Docker.Service) {
-		return Config{}, fmt.Errorf("docker.service %q is not a valid service name; use letters, digits, '.', '_', '-' or '@', starting with a letter or digit", cfg.Docker.Service)
+	for platform, name := range cfg.Docker.Services {
+		if platform != "linux" && platform != "windows" {
+			return Config{}, fmt.Errorf("docker.services key %q is unsupported; use linux or windows", platform)
+		}
+		if !validServiceName.MatchString(name) {
+			return Config{}, fmt.Errorf("docker.services.%s %q is not a valid service name; use letters, digits, '.', '_', '-' or '@', starting with a letter or digit", platform, name)
+		}
 	}
 	for platform, contextName := range cfg.Docker.Contexts {
 		if platform != "linux" && platform != "windows" {

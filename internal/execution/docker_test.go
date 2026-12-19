@@ -446,17 +446,22 @@ func TestConfiguredServiceIsStartedByName(t *testing.T) {
 		wantCmd string
 	}{
 		"windows engine under a custom service": {
-			docker: &DockerCLI{goos: "windows", Service: "my-engine"},
+			docker: &DockerCLI{goos: "windows", Services: map[string]string{"windows": "my-engine"}},
 			target: "windows/amd64", host: "npipe:////./pipe/mine", osType: "windows",
 			wantCmd: "sc.exe start my-engine",
 		},
 		"linux engine on a custom socket": {
-			docker: &DockerCLI{goos: "linux", Service: "docker-rootless"},
+			docker: &DockerCLI{goos: "linux", Services: map[string]string{"linux": "my-docker"}},
+			target: "linux/amd64", host: "unix:///var/run/mine.sock", osType: "linux",
+			wantCmd: "systemctl start my-docker",
+		},
+		"rootless linux engine is a user unit": {
+			docker: &DockerCLI{goos: "linux", Services: map[string]string{"linux": "docker"}},
 			target: "linux/amd64", host: "unix:///run/user/1000/docker.sock", osType: "linux",
-			wantCmd: "systemctl start docker-rootless",
+			wantCmd: "systemctl --user start docker",
 		},
 		"linux engine in WSL under a custom unit": {
-			docker: &DockerCLI{goos: "windows", WSLDistro: "Ubuntu", Service: "moby"},
+			docker: &DockerCLI{goos: "windows", WSLDistro: "Ubuntu", Services: map[string]string{"linux": "moby"}},
 			target: "linux/amd64", host: "tcp://127.0.0.1:2375", osType: "linux",
 			wantCmd: "wsl.exe -d Ubuntu -u root -- systemctl start moby",
 		},
@@ -483,15 +488,62 @@ func TestConfiguredServiceIsStartedByName(t *testing.T) {
 	}
 }
 
+// A Windows host has two engines. A service name configured for one must never
+// be used to start the other: systemctl in a WSL distro cannot start a Windows
+// service, and sc.exe cannot start a systemd unit.
+func TestServiceNamesAreNotUsedAcrossOperatingSystems(t *testing.T) {
+	wsl := &DockerCLI{goos: "windows", WSLDistro: "Ubuntu", Services: map[string]string{"windows": "my-windows-engine"}}
+	var started []string
+	up := false
+	wsl.Contexts = map[string]string{"linux": "wsl-engine"}
+	wsl.runCommand = engineDownThenUp(t, "wsl-engine", "tcp://127.0.0.1:2375", "linux", &up)
+	wsl.startCmd = func(_ context.Context, name string, args ...string) error {
+		started = append(started, name+" "+strings.Join(args, " "))
+		up = true
+		return nil
+	}
+	wsl.holdDistro = func(string) (<-chan struct{}, error) { return make(chan struct{}), nil }
+	if err := wsl.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(started) != 1 || strings.Contains(started[0], "my-windows-engine") || !strings.HasSuffix(started[0], "systemctl start docker") {
+		t.Fatalf("WSL engine was started with %q; the Windows engine's service name must not reach it", started)
+	}
+
+	// And the reverse: a unit name for the Linux engine must not stop Docker Desktop being used for Windows.
+	desktop := &DockerCLI{goos: "windows", Services: map[string]string{"linux": "moby"}, Contexts: map[string]string{"windows": "desktop-windows"}}
+	up = false
+	started = nil
+	var ranDesktopStart bool
+	desktop.runCommand = func(ctx context.Context, exe string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "desktop start --detach" {
+			ranDesktopStart = true
+			up = true
+			return nil, nil
+		}
+		return engineDownThenUp(t, "desktop-windows", "npipe:////./pipe/dockerDesktopWindowsEngine", "windows", &up)(ctx, exe, args...)
+	}
+	desktop.startCmd = func(_ context.Context, name string, args ...string) error {
+		started = append(started, name)
+		return nil
+	}
+	if err := desktop.ForPlatform("windows/amd64").CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !ranDesktopStart || len(started) != 0 {
+		t.Fatalf("Docker Desktop was not used for the Windows engine (desktop start ran: %v, other starts: %q)", ranDesktopStart, started)
+	}
+}
+
 func TestStartInstructionsNameTheConfiguredService(t *testing.T) {
 	for name, testCase := range map[string]struct {
 		docker *DockerCLI
 		target string
 		want   string
 	}{
-		"windows": {&DockerCLI{goos: "windows", Service: "my-engine"}, "windows", "sc.exe start my-engine"},
-		"linux":   {&DockerCLI{goos: "linux", Service: "docker-rootless"}, "linux", "systemctl start docker-rootless"},
-		"wsl":     {&DockerCLI{goos: "windows", WSLDistro: "Ubuntu", Service: "moby"}, "linux", "systemctl start moby"},
+		"windows": {&DockerCLI{goos: "windows", Services: map[string]string{"windows": "my-engine"}}, "windows", "sc.exe start my-engine"},
+		"linux":   {&DockerCLI{goos: "linux", Services: map[string]string{"linux": "my-docker"}}, "linux", "systemctl start my-docker"},
+		"wsl":     {&DockerCLI{goos: "windows", WSLDistro: "Ubuntu", Services: map[string]string{"linux": "moby"}}, "linux", "systemctl start moby"},
 	} {
 		if got := testCase.docker.startInstructions(testCase.target); !strings.Contains(got, testCase.want) {
 			t.Errorf("%s: instructions = %q; want %q", name, got, testCase.want)

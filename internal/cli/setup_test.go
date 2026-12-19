@@ -21,11 +21,11 @@ func TestApplySetupResultSavesEngineAndContexts(t *testing.T) {
 
 func TestApplySetupResultDropsStaleWindowsContext(t *testing.T) {
 	cfg := config.Config{Docker: config.DockerConfig{
-		Contexts: map[string]string{"linux": "old", "windows": "desktop-windows"}, Engine: config.EngineDesktop, Service: "my-engine",
+		Contexts: map[string]string{"linux": "old", "windows": "desktop-windows"}, Engine: config.EngineDesktop, Services: map[string]string{"windows": "my-engine"},
 	}}
 	applySetupResult(&cfg, dockersetup.Result{Engine: config.EngineNative, LinuxContext: "linux-ctx"})
-	if cfg.Docker.Service != "" {
-		t.Fatalf("Service = %q; setup arranged its own engine, so a service name for another one must go", cfg.Docker.Service)
+	if cfg.Docker.Services != nil {
+		t.Fatalf("Services = %v; setup arranged its own engines, so service names for others must go", cfg.Docker.Services)
 	}
 	if _, found := cfg.Docker.Contexts["windows"]; found {
 		t.Fatalf("contexts = %v; a --linux-only setup must not keep the old Windows engine", cfg.Docker.Contexts)

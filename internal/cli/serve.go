@@ -522,7 +522,7 @@ func runWorkerService(
 		Workspace: workspace,
 		Store:     store,
 		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
-		Docker: &execution.DockerCLI{Contexts: docker.Contexts, WSLDistro: docker.WSLDistro, Engine: docker.Engine, Service: docker.Service, OnStart: func() {
+		Docker: &execution.DockerCLI{Contexts: docker.Contexts, WSLDistro: docker.WSLDistro, Engine: docker.Engine, Services: docker.Services, OnStart: func() {
 			fmt.Fprintln(out, "[worker] Docker daemon is unavailable; attempting to start it.")
 		}},
 		Images:    images,

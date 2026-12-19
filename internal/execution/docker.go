@@ -25,11 +25,12 @@ type DockerCLI struct {
 	// config.EngineNative). Empty means unknown: the runner then assumes Docker
 	// Desktop, as it did before setup recorded a choice.
 	Engine string
-	// Service names the service that runs the user's own engine; when set it is
-	// started by name instead of the defaults.
-	Service string
-	Output  func(string)
-	OnStart func()
+	// Services names, per container OS ("linux", "windows"), the service that
+	// runs the user's own engine; when set it is started by name instead of the
+	// defaults.
+	Services map[string]string
+	Output   func(string)
+	OnStart  func()
 
 	runCommand func(context.Context, string, ...string) ([]byte, error)
 	contextsMu sync.Mutex
@@ -113,12 +114,19 @@ func (d *DockerCLI) hostOS() string {
 	return runtime.GOOS
 }
 
-// serviceOr returns the configured service name, or fallback when none is set.
-func (d *DockerCLI) serviceOr(fallback string) string {
-	if d.Service != "" {
-		return d.Service
+// serviceFor returns the configured service for an engine's container OS, or
+// fallback when none is set. A name set for one OS is never used for the other.
+func (d *DockerCLI) serviceFor(targetOS, fallback string) string {
+	if name := strings.TrimSpace(d.Services[targetOS]); name != "" {
+		return name
 	}
 	return fallback
+}
+
+// rootlessLinuxEngine reports whether a Linux engine's socket is the per-user
+// one that rootless Docker uses, which is run as a systemd user unit.
+func rootlessLinuxEngine(host string) bool {
+	return strings.HasPrefix(host, "unix:///run/user/")
 }
 
 func (d *DockerCLI) startProcess(ctx context.Context, name string, args ...string) error {
@@ -137,10 +145,10 @@ func (d *DockerCLI) startInstructions(targetOS string) string {
 	switch d.hostOS() {
 	case "windows":
 		if targetOS == "linux" && d.WSLDistro != "" {
-			return "Start the Linux engine in WSL (`wsl -d " + d.WSLDistro + " -u root -- systemctl start " + d.serviceOr("docker") + "`), or run " + setup + " to check what is missing"
+			return "Start the Linux engine in WSL (`wsl -d " + d.WSLDistro + " -u root -- systemctl start " + d.serviceFor("linux", "docker") + "`), or run " + setup + " to check what is missing"
 		}
-		if targetOS == "windows" && (d.Engine == config.EngineNative || d.Service != "") {
-			return "Start the Windows engine service from an Administrator terminal (`sc.exe start " + d.serviceOr(product.DockerService) + "`), or run " + setup +
+		if targetOS == "windows" && (d.Engine == config.EngineNative || d.Services["windows"] != "") {
+			return "Start the Windows engine service from an Administrator terminal (`sc.exe start " + d.serviceFor("windows", product.DockerService) + "`), or run " + setup +
 				" to check what is missing. Installing it needs Administrator rights, which setup prints the command for"
 		}
 		return "Run " + setup + ": it uses Docker Desktop if it is installed and otherwise installs the engines itself, " +
@@ -148,7 +156,7 @@ func (d *DockerCLI) startInstructions(targetOS string) string {
 	case "darwin":
 		return "Start Docker Desktop from Applications (or run `open -a Docker`), wait for the engine to finish starting, then retry"
 	default:
-		return "Start the Docker service (for example, `sudo systemctl start " + d.serviceOr("docker") + "`), then retry; use your system's service manager if it does not use systemd. " +
+		return "Start the Docker service (for example, `sudo systemctl start " + d.serviceFor("linux", "docker") + "`, or `systemctl --user start` for rootless Docker), then retry; use your system's service manager if it does not use systemd. " +
 			"If Docker is not installed, run scripts/setup-docker.sh from the source checkout, or run " + setup + " to check this machine"
 	}
 }
