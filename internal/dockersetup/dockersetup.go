@@ -87,6 +87,12 @@ type Options struct {
 	Docker    string // Docker CLI executable; defaults to "docker".
 	GOOS      string // Defaults to runtime GOOS; set by tests.
 
+	// How long, and how often, to re-check a distro whose engine is installed but
+	// not yet listening: probing a stopped distro boots it, and Docker can still be
+	// starting. Zero means linuxReadyTimeout and pollInterval.
+	ReadyWait time.Duration
+	PollEvery time.Duration
+
 	// Seams for tests; the defaults inspect this machine.
 	DesktopInstalled func() bool
 	LookPath         func(string) (string, error)
@@ -478,6 +484,9 @@ func (s *setup) checkWSLEngine(ctx context.Context, distro string) error {
 	if facts["daemon_hosts"] == "yes" {
 		return fmt.Errorf("/etc/docker/daemon.json in %q sets \"hosts\", which conflicts with the listener the engine needs; remove that key, then retry", distro)
 	}
+	if facts["listening"] != "yes" && facts["systemd"] == "yes" && facts["docker"] != "none" {
+		facts = s.waitForListener(ctx, distro, facts)
+	}
 	var missing []string
 	if facts["systemd"] != "yes" {
 		missing = append(missing, "systemd is not running in the distro")
@@ -497,6 +506,36 @@ func (s *setup) checkWSLEngine(ctx context.Context, distro string) error {
 	}
 	s.say("Linux engine in %q is installed and listening on 127.0.0.1:%d.", distro, s.Port)
 	return nil
+}
+
+// waitForListener re-reads a distro whose Docker is installed but not listening
+// yet, which is normal in the first seconds after the distro boots. It returns
+// the first reading that shows the listener, or the last reading when time runs out.
+func (s *setup) waitForListener(ctx context.Context, distro string, facts probe) probe {
+	wait, every := s.ReadyWait, s.PollEvery
+	if wait == 0 {
+		wait = linuxReadyTimeout
+	}
+	if every == 0 {
+		every = pollInterval
+	}
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return facts
+		case <-time.After(every):
+		}
+		next, err := s.probe(ctx, distro)
+		if err != nil {
+			return facts
+		}
+		facts = next
+		if facts["listening"] == "yes" {
+			break
+		}
+	}
+	return facts
 }
 
 func (s *setup) docker(ctx context.Context, args ...string) ([]byte, error) {

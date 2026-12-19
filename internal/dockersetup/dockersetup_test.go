@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"app/internal/config"
 	"app/internal/product"
@@ -60,7 +61,8 @@ func healthy(c call) (string, error) {
 }
 
 func options(runner *fakeRunner) Options {
-	return Options{Runner: runner, GOOS: "windows", Yes: true, DesktopInstalled: func() bool { return true }}
+	return Options{Runner: runner, GOOS: "windows", Yes: true, DesktopInstalled: func() bool { return true },
+		ReadyWait: 20 * time.Millisecond, PollEvery: time.Millisecond}
 }
 
 // nativeOptions describes a Windows host without Docker Desktop but with a
@@ -445,5 +447,45 @@ func TestDockerDesktopCLIIsFoundBesideAPerUserInstall(t *testing.T) {
 	}
 	if got, want := dockerDesktopCLI(), filepath.Join(dir, "DockerCli.exe"); got != want {
 		t.Fatalf("dockerDesktopCLI() = %q, want %q", got, want)
+	}
+}
+
+// Right after a distro boots, Docker can still be starting. Probing it once and
+// reporting "not listening" would send a user back to the install script after
+// every reboot, so the check waits a little for the listener.
+func TestSetupWaitsForTheEngineToStartListeningAfterABoot(t *testing.T) {
+	probes := 0
+	runner := &fakeRunner{responses: func(c call) (string, error) {
+		if c.name == "wsl.exe" && strings.Contains(c.stdin, "systemd=") {
+			probes++
+			listening := "no"
+			if probes >= 3 {
+				listening = "yes"
+			}
+			return "systemd=yes\ndocker=/usr/bin/docker\ndesktop_integration=no\ndaemon_hosts=no\nlistening=" + listening + "\n", nil
+		}
+		return healthy(c)
+	}}
+	if _, err := Setup(context.Background(), options(runner)); err != nil {
+		t.Fatalf("err = %v; a listener that comes up a moment after boot must not fail setup", err)
+	}
+	if probes < 3 {
+		t.Fatalf("probes = %d, want it to re-check until the listener appeared", probes)
+	}
+}
+
+func TestSetupDoesNotWaitWhenDockerIsNotInstalled(t *testing.T) {
+	runner := &fakeRunner{responses: probeFacts(map[string]string{"docker": "none", "listening": "no"})}
+	if _, err := Setup(context.Background(), options(runner)); err == nil {
+		t.Fatal("expected a not-ready error")
+	}
+	probes := 0
+	for _, c := range runner.calls {
+		if c.name == "wsl.exe" && strings.Contains(c.stdin, "systemd=") {
+			probes++
+		}
+	}
+	if probes != 1 {
+		t.Fatalf("probes = %d; there is nothing to wait for when Docker is not installed", probes)
 	}
 }
