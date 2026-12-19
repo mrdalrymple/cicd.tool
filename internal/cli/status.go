@@ -27,7 +27,8 @@ type statusCategory struct {
 // is a variable so tests can substitute fakes for real machine detection.
 var statusCategories = func() []statusCategory {
 	return []statusCategory{
-		{name: "docker", summary: "What Docker setup was detected on this machine and which engine a build would use", run: runStatusDocker},
+		{name: "agent", summary: "Where stages run: today the local Docker engines, what was detected and which one each build would use", run: runStatusAgent},
+		{name: "agent-builder", summary: "How the images that agents run stages in are built", run: runStatusAgentBuilder},
 	}
 }
 
@@ -83,13 +84,34 @@ func runStatus(args []string, workspaceArg string, out io.Writer, lookup config.
 	return fmt.Errorf("unknown status category %q; use one of %s, or no category for all of them", args[0], strings.Join(names, ", "))
 }
 
-func runStatusDocker(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
-	flags := flag.NewFlagSet(product.Name+" status docker", flag.ContinueOnError)
+// runStatusAgentBuilder reports how agent images are built. Today that is the
+// local Docker engine the agent already uses, so there is nothing of its own to
+// check: whether that engine works is reported under `agent`. A builder service
+// that someone implements, with a plugin here, would be reported by this
+// category when it exists.
+func runStatusAgentBuilder(args []string, _ string, out io.Writer, _ config.LookupEnv) error {
+	if len(args) > 0 {
+		if isHelpArg(args[0]) {
+			fmt.Fprintln(out, `Usage: `+product.Name+` [-w <workspace>] status agent-builder
+
+Reports how the images that agents run stages in are built. It takes no flags.
+Images a stage builds for itself are a separate use case and are not covered.`)
+			return nil
+		}
+		return fmt.Errorf("unexpected argument %q; usage: "+product.Name+" status agent-builder", args[0])
+	}
+	fmt.Fprintln(out, "Agent images are built with the local Docker engine, the same one the agent uses.")
+	fmt.Fprintln(out, "No separate builder service is supported yet. Whether the engine is ready is reported under `agent`.")
+	return nil
+}
+
+func runStatusAgent(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
+	flags := flag.NewFlagSet(product.Name+" status agent", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	port := flags.Int("port", dockersetup.DefaultPort, "loopback TCP port setup uses for the WSL Docker Engine")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(out, `Usage: `+product.Name+` [-w <workspace>] status docker [--port N]
+			fmt.Fprintln(out, `Usage: `+product.Name+` [-w <workspace>] status agent [--port N]
 
 Reports the host, the Docker command line, Docker Desktop, the native Windows
 engine, WSL, every Docker context, your saved settings, and which engine a Linux
@@ -107,7 +129,7 @@ Exit status: 0 when every container OS this host is meant to build is ready,
 		return err
 	}
 	if flags.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q; usage: "+product.Name+" status docker [--port N]", flags.Arg(0))
+		return fmt.Errorf("unexpected argument %q; usage: "+product.Name+" status agent [--port N]", flags.Arg(0))
 	}
 
 	options := dockersetup.DiagnoseOptions{Port: *port, Out: out, Runner: dockersetup.ExecRunner{}}

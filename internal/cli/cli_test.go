@@ -914,7 +914,7 @@ func TestExtractWorkspaceRejectsMissingEmptyAndDuplicate(t *testing.T) {
 
 func TestPositionalWorkspaceIsRejected(t *testing.T) {
 	workspace := t.TempDir()
-	for _, args := range [][]string{{workspace}, {"setup", "docker", workspace}, {"status", "docker", workspace}, {"serve", "ui", workspace}} {
+	for _, args := range [][]string{{workspace}, {"setup", "docker", workspace}, {"status", "agent", workspace}, {"serve", "ui", workspace}} {
 		if err := Run(args, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
 			t.Errorf("Run(%v) succeeded, want an error for a positional workspace", args)
 		}
@@ -934,16 +934,24 @@ func TestSetupListsTopicsAndRejectsUnknown(t *testing.T) {
 func TestStatusListsCategoriesAndRejectsUnknown(t *testing.T) {
 	var output bytes.Buffer
 	if err := Run([]string{"status", "--help"}, strings.NewReader(""), &output, nil); err != nil ||
-		!strings.Contains(output.String(), "docker") || !strings.Contains(output.String(), "read") {
+		!strings.Contains(output.String(), "agent-builder") || !strings.Contains(output.String(), "read") {
 		t.Fatalf("status --help = %q, err = %v", output.String(), err)
 	}
 	err := Run([]string{"status", "nope"}, strings.NewReader(""), &bytes.Buffer{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "docker") {
+	if err == nil || !strings.Contains(err.Error(), "agent-builder") {
 		t.Fatalf("err = %v, want an unknown-category error that lists the categories", err)
 	}
 	output.Reset()
-	if err := Run([]string{"status", "docker", "--help"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "It is read-only") {
-		t.Fatalf("status docker --help = %q, err = %v", output.String(), err)
+	if err := Run([]string{"status", "agent", "--help"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "It is read-only") {
+		t.Fatalf("status agent --help = %q, err = %v", output.String(), err)
+	}
+	output.Reset()
+	if err := Run([]string{"status", "agent-builder"}, strings.NewReader(""), &output, nil); err != nil ||
+		!strings.Contains(output.String(), "local Docker engine") {
+		t.Fatalf("status agent-builder = %q, err = %v", output.String(), err)
+	}
+	if err := Run([]string{"status", "docker"}, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
+		t.Fatal("docker is a backend shown under agent, not a status category")
 	}
 	if err := Run([]string{"doctor", "docker"}, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
 		t.Fatal("the old doctor command should be gone, not an alias")
