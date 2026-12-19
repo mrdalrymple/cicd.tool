@@ -301,8 +301,9 @@ func (p kubernetesPlatform) waitUntilRunning(ctx context.Context, name, image st
 			if reason := container.State.Waiting.Reason; reason != "" {
 				last = reason + ": " + container.State.Waiting.Message
 				if pullFailures[reason] {
-					return fmt.Errorf("stage pod %s cannot start image %q (%s). Images are built by the local Docker engine and the cluster "+
-						"pulls them, so the image must be in a registry that the cluster can reach; pushing images is not implemented yet",
+					return fmt.Errorf("stage pod %s cannot start image %q (%s). The cluster pulls images from a registry and cannot see ones "+
+						"the local Docker engine built: if this image was built locally, it has to be in a registry the cluster can reach, "+
+						"and pushing images is not implemented yet",
 						name, image, strings.TrimSpace(last))
 				}
 			}
