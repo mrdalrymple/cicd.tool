@@ -236,14 +236,22 @@ type StageRunner interface {
 	// its workspace, and the host inbox directory is its inbox, read-only where
 	// the backend can enforce it. The inbox is empty at Start and is filled
 	// before the first Exec. A backend that cannot mount host directories copies
-	// the source in at Start and the inbox before the first Exec, and copies the
-	// workspace back in ReleaseWorkspace.
+	// the source in at Start and the inbox before the first Exec. Only the files
+	// a stage declares as outputs come back, through CollectOutbox.
 	Start(ctx context.Context, image, source, inbox string) (string, error)
 	// Exec returns the combined command output, also when it fails.
 	Exec(context.Context, string, string) (string, error)
-	// ReleaseWorkspace makes files the container wrote to the workspace
-	// accessible to this process. Call it before reading or deleting them.
+	// ReleaseWorkspace makes files the container wrote to the host source
+	// directory removable by this process. It copies nothing. Backends that do
+	// not write to the host have nothing to do.
 	ReleaseWorkspace(context.Context, string) error
+	// CollectOutbox makes the files matching the outbox patterns (relative to
+	// the workspace, `*` not crossing a separator) available on the host and
+	// returns the directory to read them from. An empty directory means the
+	// source directory given to Start, which a bind mount already holds. It
+	// does not fail when nothing matches; the caller reports a pattern that
+	// matched nothing.
+	CollectOutbox(ctx context.Context, id string, patterns []string) (root string, err error)
 	Remove(context.Context, string) error
 }
 
@@ -840,7 +848,16 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 			if err := ensureRelative(pattern); err != nil {
 				return "", fmt.Errorf("outbox path %q: %w", pattern, err)
 			}
-			matches, err := filepath.Glob(filepath.Join(source, filepath.FromSlash(pattern)))
+		}
+		collectFrom, err := stageDocker.CollectOutbox(ctx, containerID, stage.Outbox)
+		if err != nil {
+			return "", fmt.Errorf("collect stage outbox: %w", err)
+		}
+		if collectFrom == "" {
+			collectFrom = source
+		}
+		for _, pattern := range stage.Outbox {
+			matches, err := filepath.Glob(filepath.Join(collectFrom, filepath.FromSlash(pattern)))
 			if err != nil {
 				return "", fmt.Errorf("outbox pattern %q: %w", pattern, err)
 			}
@@ -848,10 +865,10 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 				return "", fmt.Errorf("outbox pattern %q matched no files", pattern)
 			}
 			for _, match := range matches {
-				if err := ensureWithin(source, match); err != nil {
+				if err := ensureWithin(collectFrom, match); err != nil {
 					return "", err
 				}
-				rel, err := filepath.Rel(source, match)
+				rel, err := filepath.Rel(collectFrom, match)
 				if err != nil {
 					return "", err
 				}
@@ -860,7 +877,6 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 				}
 			}
 		}
-		var err error
 		outputHash, outputPath, err = s.Artifacts.Store(ctx, filepath.Join(runID, "stages", name), outputRoot)
 		if err != nil {
 			return "", fmt.Errorf("store stage outputs: %w", err)

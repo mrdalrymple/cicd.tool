@@ -69,9 +69,9 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 		t.Fatalf("container image builds = %d, want one build per stage", docker.builds)
 	}
 	wantDockerEvents := []string{
-		"image-check", "image-build", "container-start", "stage-run", "workspace-release",
+		"image-check", "image-build", "container-start", "stage-run", "workspace-release", "outbox-collect",
 		"container-remove",
-		"image-check", "image-build", "container-start", "stage-run", "workspace-release",
+		"image-check", "image-build", "container-start", "stage-run", "workspace-release", "outbox-collect",
 		"container-remove",
 	}
 	if !reflect.DeepEqual(docker.events, wantDockerEvents) {
@@ -109,6 +109,40 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 	// The commit is not the default branch's head, so the version did not move.
 	if _, err := service.Packages.Resolve(context.Background(), "acme/tool", "1.0"); !errors.Is(err, packagestore.ErrNotFound) {
 		t.Fatalf("version label of a non-head build: %v, want not found", err)
+	}
+}
+
+func TestOutputsComeFromTheDirectoryTheRunnerCollectsThem(t *testing.T) {
+	workspace := t.TempDir()
+	store := &memoryStore{repo: Repository{ID: "git:123", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}}
+	docker := &fakeDocker{remote: true}
+	git := &fakeGit{repo: store.repo}
+	service := Service{
+		Images:    fakeImages{},
+		Workspace: workspace,
+		Store:     store,
+		Git:       git,
+		Docker:    docker,
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packagestore.Local{Root: t.TempDir()},
+		Now:       func() time.Time { return time.Unix(1, 0).UTC() },
+	}
+	commit := strings.Repeat("a", 40)
+	run, err := service.Trigger(context.Background(), "https://github.com/acme/tool", commit, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "succeeded" {
+		t.Fatalf("run = %#v; a runner that keeps the workspace off the host must still deliver the outbox", run)
+	}
+	entry, err := service.Packages.Resolve(context.Background(), "acme/tool", "commit:"+commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"app.bin", "installer.bin"} {
+		if _, err := os.Stat(filepath.Join(entry.Dir, file)); err != nil {
+			t.Errorf("published file %q missing: %v", file, err)
+		}
 	}
 }
 
@@ -520,6 +554,9 @@ type fakeDocker struct {
 	labels        map[string]string
 	tags          []string
 	readinessErr  error
+	// remote makes the stages write somewhere other than the host source, as a
+	// pod does, so outputs reach the host only through CollectOutbox.
+	remote bool
 }
 
 type fakeDockerContainer struct {
@@ -566,12 +603,41 @@ func (d *fakeDocker) ReleaseWorkspace(context.Context, string) error {
 	return nil
 }
 
+func (d *fakeDocker) CollectOutbox(_ context.Context, container string, patterns []string) (string, error) {
+	d.events = append(d.events, "outbox-collect")
+	if !d.remote {
+		return "", nil
+	}
+	current := d.containers[container]
+	root := current.source + ".outbox"
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	for _, name := range patterns {
+		content, err := os.ReadFile(filepath.Join(current.source+".pod", name))
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(root, name), content, 0o700); err != nil {
+			return "", err
+		}
+	}
+	return root, nil
+}
+
 func (d *fakeDocker) Exec(_ context.Context, container, command string) (string, error) {
 	return "output of " + command, d.exec(container, command)
 }
 
 func (d *fakeDocker) exec(container, command string) error {
 	current := d.containers[container]
+	written := current.source
+	if d.remote {
+		written = current.source + ".pod"
+		if err := os.MkdirAll(written, 0o700); err != nil {
+			return err
+		}
+	}
 	d.events = append(d.events, "stage-run")
 	d.runs = append(d.runs, command)
 	if command == d.failStage {
@@ -581,7 +647,7 @@ func (d *fakeDocker) exec(container, command string) error {
 		if _, err := os.Stat(filepath.Join(current.source, ".git", "HEAD")); err != nil {
 			return err
 		}
-		return os.WriteFile(filepath.Join(current.source, "app.bin"), []byte("build output"), 0o700)
+		return os.WriteFile(filepath.Join(written, "app.bin"), []byte("build output"), 0o700)
 	}
 	if command != "installer" {
 		return nil
@@ -594,7 +660,7 @@ func (d *fakeDocker) exec(container, command string) error {
 	if string(input) != "build output" {
 		return os.ErrInvalid
 	}
-	return os.WriteFile(filepath.Join(current.source, "installer.bin"), []byte("installer output"), 0o700)
+	return os.WriteFile(filepath.Join(written, "installer.bin"), []byte("installer output"), 0o700)
 }
 
 func (d *fakeDocker) Remove(_ context.Context, container string) error {

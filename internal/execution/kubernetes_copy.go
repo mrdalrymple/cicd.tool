@@ -26,6 +26,26 @@ func symlinkAdvice() string {
 		"otherwise run the controller on Linux, or have the stage avoid leaving links in its workspace"
 }
 
+// matchOutbox returns the names, in listing order, that any pattern matches. A
+// pattern that matches a directory selects what is inside it too, because the
+// archive of a directory includes its contents. `*` does not cross a slash.
+func matchOutbox(names, patterns []string) ([]string, error) {
+	var matched []string
+	for _, name := range names {
+		for _, pattern := range patterns {
+			ok, err := path.Match(pattern, name)
+			if err != nil {
+				return nil, fmt.Errorf("outbox pattern %q: %w", pattern, err)
+			}
+			if ok {
+				matched = append(matched, name)
+				break
+			}
+		}
+	}
+	return matched, nil
+}
+
 // archiveDirectory writes the contents of dir as a tar stream, owned by root so
 // that a stage running as root can use them. A Windows host has no executable
 // bit, so every file is marked executable there, as a bind mount into a Linux

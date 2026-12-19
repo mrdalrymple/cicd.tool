@@ -77,6 +77,10 @@ func (c *Cluster) ReleaseWorkspace(ctx context.Context, pod string) error {
 	return c.ForPlatform("").ReleaseWorkspace(ctx, pod)
 }
 
+func (c *Cluster) CollectOutbox(ctx context.Context, pod string, patterns []string) (string, error) {
+	return c.ForPlatform("").CollectOutbox(ctx, pod, patterns)
+}
+
 func (c *Cluster) Remove(ctx context.Context, pod string) error {
 	return c.ForPlatform("").Remove(ctx, pod)
 }

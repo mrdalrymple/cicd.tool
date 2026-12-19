@@ -25,8 +25,9 @@ import (
 // --namespace on every call.
 //
 // A pod cannot see this machine's directories, so Start copies the stage's
-// source and inbox into the pod and ReleaseWorkspace copies the workspace back.
-// Both need `tar` in the stage image. The inbox is not enforced as read-only.
+// source and inbox into the pod and CollectOutbox copies back only the files
+// the stage declared as outputs. Both need `tar` in the stage image, and
+// CollectOutbox also needs `find`. The inbox is not enforced as read-only.
 type Kubernetes struct {
 	Context   string
 	Namespace string
@@ -390,44 +391,96 @@ func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string) (stri
 	return output.String(), nil
 }
 
-// ReleaseWorkspace copies the pod's workspace back over the host source
-// directory, so the files a stage wrote can be collected.
-func (p kubernetesPlatform) ReleaseWorkspace(ctx context.Context, pod string) error {
+// ReleaseWorkspace has nothing to do: the pod never writes to the host, so
+// there is nothing to make removable.
+func (p kubernetesPlatform) ReleaseWorkspace(context.Context, string) error {
+	return nil
+}
+
+// CollectOutbox copies the files that match the outbox patterns out of the pod
+// into a directory next to the host source, and returns it. Nothing else is
+// copied, and the host source is left as it was. The pod's file names are
+// listed and matched here with the same rules as the host (path.Match), so a
+// pattern means the same thing whichever backend runs the stage.
+func (p kubernetesPlatform) CollectOutbox(ctx context.Context, pod string, patterns []string) (string, error) {
 	files, ok := p.k.filesOf(pod)
 	if !ok {
-		return fmt.Errorf("stage pod %s has no recorded host workspace to copy back to", pod)
+		return "", fmt.Errorf("stage pod %s has no recorded host workspace to collect into", pod)
 	}
-	source := files.source
-	staging := source + ".release"
-	if err := os.RemoveAll(staging); err != nil {
-		return err
+	root := files.source + ".outbox"
+	if err := os.RemoveAll(root); err != nil {
+		return "", err
 	}
-	if err := os.MkdirAll(staging, 0o755); err != nil {
-		return err
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return "", err
 	}
-	defer os.RemoveAll(staging)
-
+	names, err := p.listWorkspace(ctx, pod)
+	if err != nil {
+		return "", err
+	}
+	matched, err := matchOutbox(names, patterns)
+	if err != nil {
+		return "", err
+	}
+	if len(matched) == 0 {
+		return root, nil
+	}
 	reader, writer := io.Pipe()
 	var stderr bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
-		err := p.k.run(ctx, nil, writer, &stderr, "exec", pod, "-c", stageContainer, "--", "tar", "-cf", "-", "-C", dockerWorkspacePath(p.platform), ".")
+		err := p.k.run(ctx, strings.NewReader("./"+strings.Join(matched, "\n./")+"\n"), writer, &stderr,
+			"exec", "-i", pod, "-c", stageContainer, "--", "tar", "-cf", "-", "-C", dockerWorkspacePath(p.platform), "-T", "-")
 		writer.CloseWithError(err)
 		done <- err
 	}()
-	extractErr := extractArchive(reader, staging)
+	extractErr := extractArchive(reader, root)
 	reader.CloseWithError(io.ErrClosedPipe)
 	if runErr := <-done; runErr != nil && extractErr == nil {
-		return fmt.Errorf("copy the workspace out of stage pod %s: %w", pod, withStderr(runErr, stderr.String()))
+		return "", fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, withStderr(runErr, stderr.String()))
 	}
 	if extractErr != nil {
-		return fmt.Errorf("copy the workspace out of stage pod %s: %w", pod, extractErr)
+		return "", fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, extractErr)
 	}
-	// Replace rather than merge, so a file the stage deleted is gone here too.
-	if err := os.RemoveAll(source); err != nil {
-		return err
+	return root, nil
+}
+
+// listWorkspace returns every path under the pod's workspace, relative to it
+// and slash separated. Directories are included so a pattern may name one.
+func (p kubernetesPlatform) listWorkspace(ctx context.Context, pod string) ([]string, error) {
+	targetOS, err := p.targetOS()
+	if err != nil {
+		return nil, err
 	}
-	return os.Rename(staging, source)
+	args := []string{"exec", pod, "-c", stageContainer, "--"}
+	if targetOS == "windows" {
+		// Unverified against a real Windows node.
+		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"Set-Location '"+dockerWorkspacePath(p.platform)+"'; Get-ChildItem -Recurse -Force -Name | ForEach-Object { $_ + [char]0 }")
+	} else {
+		args = append(args, "sh", "-ec", "cd "+dockerWorkspacePath(p.platform)+" && find . -mindepth 1 -print0")
+	}
+	var output, stderr bytes.Buffer
+	if err := p.k.run(ctx, nil, &output, &stderr, args...); err != nil {
+		return nil, fmt.Errorf("list the workspace of stage pod %s (the stage image needs `find`): %w", pod, withStderr(err, stderr.String()))
+	}
+	var names []string
+	for name := range strings.SplitSeq(output.String(), "\x00") {
+		if targetOS == "windows" {
+			name = strings.ReplaceAll(strings.TrimSpace(name), `\`, "/")
+		} else {
+			// A Linux file name may hold a backslash or spaces, so it is taken as is.
+			name = strings.TrimPrefix(name, "./")
+		}
+		if name == "" {
+			continue
+		}
+		if strings.Contains(name, "\n") {
+			return nil, fmt.Errorf("stage pod %s has a file name with a line break (%q), which the outbox copy cannot carry", pod, name)
+		}
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 func (p kubernetesPlatform) Remove(ctx context.Context, pod string) error {

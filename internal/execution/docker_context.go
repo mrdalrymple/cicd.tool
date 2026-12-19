@@ -193,6 +193,12 @@ func (d dockerPlatform) ReleaseWorkspace(ctx context.Context, container string) 
 	return err
 }
 
+// CollectOutbox has nothing to copy: the container wrote to the host source
+// directory through the bind mount, so the caller reads it from there.
+func (d dockerPlatform) CollectOutbox(context.Context, string, []string) (string, error) {
+	return "", nil
+}
+
 func (d dockerPlatform) Exec(ctx context.Context, container, command string) (string, error) {
 	args := []string{"exec", "-i", "--workdir", dockerWorkspacePath(d.platform), container}
 	if strings.HasPrefix(d.platform, "windows/") {

@@ -79,11 +79,15 @@ func TestLiveKubernetesStageRoundTrip(t *testing.T) {
 	if err := runner.ReleaseWorkspace(ctx, pod); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(source, "out.txt")); err != nil || strings.TrimSpace(string(got)) != "built" {
-		t.Errorf("out.txt = %q, %v; the stage's output must come back", got, err)
+	root, err := runner.CollectOutbox(ctx, pod, []string{"out.txt"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(source, "stale.txt")); err == nil {
-		t.Error("a file the stage deleted is still on the host")
+	if got, err := os.ReadFile(filepath.Join(root, "out.txt")); err != nil || strings.TrimSpace(string(got)) != "built" {
+		t.Errorf("out.txt = %q, %v; the declared output must come back", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "input.txt")); err == nil {
+		t.Error("a file no pattern names was copied out")
 	}
 	if err := runner.Remove(ctx, pod); err != nil {
 		t.Fatal(err)

@@ -195,6 +195,10 @@ func (d *DockerCLI) ReleaseWorkspace(ctx context.Context, container string) erro
 	return d.ForPlatform("").ReleaseWorkspace(ctx, container)
 }
 
+func (d *DockerCLI) CollectOutbox(ctx context.Context, container string, patterns []string) (string, error) {
+	return d.ForPlatform("").CollectOutbox(ctx, container, patterns)
+}
+
 func (d *DockerCLI) Remove(ctx context.Context, container string) error {
 	return d.ForPlatform("").Remove(ctx, container)
 }

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,9 +102,48 @@ func (f *fakeCluster) exec(in io.Reader, stdout, stderr io.Writer, rest []string
 			}
 			return extractArchive(in, target)
 		}
+		if slices.Contains(command, "-T") {
+			// Archive only the names listed on stdin, as tar -T - does.
+			listed, err := io.ReadAll(in)
+			if err != nil {
+				return err
+			}
+			staged := f.t.TempDir()
+			for _, name := range strings.Split(strings.TrimSpace(string(listed)), "\n") {
+				from := f.podPath("/workspace/" + name)
+				info, err := os.Stat(from)
+				if err != nil {
+					return err
+				}
+				to := filepath.Join(staged, filepath.FromSlash(name))
+				if info.IsDir() {
+					err = os.CopyFS(to, os.DirFS(from))
+				} else if err = os.MkdirAll(filepath.Dir(to), 0o755); err == nil {
+					var content []byte
+					if content, err = os.ReadFile(from); err == nil {
+						err = os.WriteFile(to, content, 0o644)
+					}
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return archiveDirectory(stdout, staged, false)
+		}
 		return archiveDirectory(stdout, f.podPath(command[len(command)-2]), false)
 	case "sh", "powershell.exe":
 		script := command[len(command)-1]
+		if strings.Contains(script, "find . -mindepth 1 -print0") {
+			root := f.podPath("/workspace")
+			return filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+				if err != nil || path == root {
+					return err
+				}
+				rel, _ := filepath.Rel(root, path)
+				io.WriteString(stdout, "./"+filepath.ToSlash(rel)+"\x00")
+				return nil
+			})
+		}
 		if f.execHook != nil {
 			out, err := f.execHook(script)
 			io.WriteString(stdout, out)
@@ -129,7 +170,7 @@ func hostDirectory(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-func TestKubernetesStageLifecycleCopiesFilesInAndBack(t *testing.T) {
+func TestKubernetesStageLifecycleCopiesBackOnlyTheOutbox(t *testing.T) {
 	cluster := newFakeCluster(t)
 	runner := cluster.kubernetes().ForPlatform("linux/amd64")
 	source := hostDirectory(t, map[string]string{"keep.txt": "kept", "gone.txt": "will be deleted", "dir/nested.txt": "nested"})
@@ -160,8 +201,14 @@ func TestKubernetesStageLifecycleCopiesFilesInAndBack(t *testing.T) {
 		if got, err := os.ReadFile(cluster.podPath("/inbox/dep/lib.txt")); err != nil || string(got) != "from an earlier stage" {
 			t.Errorf("/inbox/dep/lib.txt in the pod when the command ran = %q, %v; files the build service adds after Start must arrive", got, err)
 		}
-		if err := os.WriteFile(cluster.podPath("/workspace/built.txt"), []byte("output"), 0o644); err != nil {
-			return "", err
+		for name, content := range map[string]string{"built.txt": "output", "dist/app.bin": "binary", "dist/readme.md": "not declared", "node_modules/pkg/index.js": "junk"} {
+			path := cluster.podPath("/workspace/" + name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return "", err
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				return "", err
+			}
 		}
 		return "compiled\n", os.Remove(cluster.podPath("/workspace/gone.txt"))
 	}
@@ -172,17 +219,29 @@ func TestKubernetesStageLifecycleCopiesFilesInAndBack(t *testing.T) {
 	if err := runner.ReleaseWorkspace(context.Background(), pod); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(filepath.Join(source, "built.txt")); err != nil || string(got) != "output" {
-		t.Errorf("built.txt on the host = %q, %v; the stage's output must come back", got, err)
+	root, err := runner.CollectOutbox(context.Background(), pod, []string{"built.txt", "dist/*.bin"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(source, "gone.txt")); err == nil {
-		t.Error("a file the stage deleted is still on the host")
+	if root != source+".outbox" {
+		t.Errorf("outbox root = %q, want a directory next to the source", root)
 	}
-	if got, err := os.ReadFile(filepath.Join(source, "dir", "nested.txt")); err != nil || string(got) != "nested" {
-		t.Errorf("nested.txt = %q, %v", got, err)
+	for name, want := range map[string]string{"built.txt": "output", "dist/app.bin": "binary"} {
+		if got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name))); err != nil || string(got) != want {
+			t.Errorf("%s in the outbox = %q, %v; want %q", name, got, err, want)
+		}
 	}
-	if _, err := os.Stat(source + ".release"); err == nil {
-		t.Error("the staging directory for the copy back was left behind")
+	for _, name := range []string{"keep.txt", "dist/readme.md", "node_modules", "dir/nested.txt"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(name))); err == nil {
+			t.Errorf("%s was copied out of the pod but no outbox pattern names it", name)
+		}
+	}
+	// The host source is exactly what Start copied in: nothing comes back into it.
+	if _, err := os.Stat(filepath.Join(source, "built.txt")); err == nil {
+		t.Error("the stage's output was copied over the host source")
+	}
+	if _, err := os.Stat(filepath.Join(source, "gone.txt")); err != nil {
+		t.Errorf("the host source changed: %v", err)
 	}
 	if err := runner.Remove(context.Background(), pod); err != nil {
 		t.Fatal(err)
@@ -192,6 +251,47 @@ func TestKubernetesStageLifecycleCopiesFilesInAndBack(t *testing.T) {
 	}
 	if _, tracked := runner.(kubernetesPlatform).k.filesOf(pod); tracked {
 		t.Error("a removed pod is still tracked")
+	}
+}
+
+func TestKubernetesOutboxPatternNamingADirectoryTakesItsContents(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/amd64")
+	source := hostDirectory(t, map[string]string{"dist/a.txt": "a", "dist/sub/b.txt": "b", "other.txt": "o"})
+	pod, err := runner.Start(context.Background(), "alpine", source, hostDirectory(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := runner.CollectOutbox(context.Background(), pod, []string{"dist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"dist/a.txt": "a", "dist/sub/b.txt": "b"} {
+		if got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name))); err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "other.txt")); err == nil {
+		t.Error("a file outside the directory was copied")
+	}
+}
+
+func TestKubernetesOutboxThatMatchesNothingIsLeftForTheCallerToReport(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/amd64")
+	pod, err := runner.Start(context.Background(), "alpine", hostDirectory(t, map[string]string{"a.txt": "a"}), hostDirectory(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := runner.CollectOutbox(context.Background(), pod, []string{"*.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Errorf("outbox = %v, %v; want an empty directory", entries, err)
+	}
+	if _, err := runner.CollectOutbox(context.Background(), pod, []string{"["}); err == nil || !strings.Contains(err.Error(), "outbox pattern") {
+		t.Errorf("a malformed pattern: err = %v", err)
 	}
 }
 
@@ -346,8 +446,8 @@ func TestKubernetesUnreachableClusterIsAnError(t *testing.T) {
 	}
 }
 
-func TestKubernetesReleaseOfAnUnknownPodIsAnError(t *testing.T) {
-	err := newFakeCluster(t).kubernetes().ForPlatform("linux/amd64").ReleaseWorkspace(context.Background(), "nope")
+func TestKubernetesCollectingFromAnUnknownPodIsAnError(t *testing.T) {
+	_, err := newFakeCluster(t).kubernetes().ForPlatform("linux/amd64").CollectOutbox(context.Background(), "nope", []string{"a"})
 	if err == nil || !strings.Contains(err.Error(), "no recorded host workspace") {
 		t.Fatalf("err = %v", err)
 	}
