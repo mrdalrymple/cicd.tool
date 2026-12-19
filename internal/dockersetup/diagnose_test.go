@@ -41,8 +41,11 @@ func serving(name, host, osType string, configured bool) execution.Resolution {
 		Engine: execution.EngineInfo{Name: name, Host: host, Local: true, Reachable: true, ServerOS: osType}}
 }
 
-const scRunning = "SERVICE_NAME: cicd-docker\n        TYPE               : 10  WIN32_OWN_PROCESS\n        STATE              : 4  RUNNING\n"
-const scStopped = "SERVICE_NAME: cicd-docker\n        STATE              : 1  STOPPED\n"
+var (
+	scRunning = "SERVICE_NAME: " + product.DockerService + "\n        TYPE               : 10  WIN32_OWN_PROCESS\n        STATE              : 4  RUNNING\n"
+	scStopped = "SERVICE_NAME: " + product.DockerService + "\n        STATE              : 1  STOPPED\n"
+)
+
 const scMissing = "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\nThe specified service does not exist as an installed service."
 
 const wslStopped = "  NAME              STATE           VERSION\n* Ubuntu-24.04      Stopped         2\n  docker-desktop    Stopped         2\n"
@@ -150,11 +153,12 @@ func TestDiagnoseWindowsFallsBackToDockerDesktop(t *testing.T) {
 }
 
 func TestDiagnoseWindowsStoppedNativeEngineSaysHowToStartIt(t *testing.T) {
+	notRunning := "nothing answers at " + nativePipe + " (the engine is not running)"
 	engines := fakeEngines{resolve: map[string]execution.Resolution{
 		"linux": serving(product.DockerContext, "tcp://127.0.0.1:2375", "linux", true),
 		"windows": {TargetOS: "windows", Configured: true,
-			Engine: execution.EngineInfo{Name: product.DockerWindowsContext, Host: nativePipe, Local: true, Err: "open //./pipe/cicd_engine: file not found"},
-			Err:    "open //./pipe/cicd_engine: file not found"},
+			Engine: execution.EngineInfo{Name: product.DockerWindowsContext, Host: nativePipe, Local: true, Err: notRunning},
+			Err:    notRunning},
 	}}
 	report, _ := diagnoseWindows(t, scStopped, wslRunning, engines, "")
 	out := text(report)
