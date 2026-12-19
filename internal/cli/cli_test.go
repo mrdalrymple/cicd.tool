@@ -17,8 +17,8 @@ import (
 
 	"app/internal/build"
 	"app/internal/config"
-	"app/internal/execution"
 	"app/internal/controlrepo"
+	"app/internal/execution"
 	"app/internal/localdata"
 	"app/internal/product"
 	"app/internal/web"
