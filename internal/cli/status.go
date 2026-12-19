@@ -43,7 +43,7 @@ category to see only that one, and to pass it flags.
 
 Categories:`)
 	for _, category := range statusCategories() {
-		fmt.Fprintf(out, "  %-8s %s\n", category.name, category.summary)
+		fmt.Fprintf(out, "  %-14s %s\n", category.name, category.summary)
 	}
 	fmt.Fprintln(out, `
 Exit status: 0 when everything reported is ready, 1 when something is not (the
