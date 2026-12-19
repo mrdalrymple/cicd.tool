@@ -41,7 +41,7 @@ Stages run in containers on this machine, so the tool needs a Docker engine. Doc
 
 A Linux host cannot run Windows containers. Running Windows stages from a Linux host will need Kubernetes with Windows nodes, which is planned but not available yet.
 
-**Windows.** Run `cicd setup docker` once. Linux stages run on a Docker Engine inside WSL 2. Windows stages use Docker Desktop if it is installed. Without it, setup prints a one-time command to run in an Administrator PowerShell (`scripts\setup-docker.ps1`), which installs a Docker Engine for Windows; run `cicd setup docker` again afterwards. If you build no Windows stages, use `cicd setup docker --linux-only`. The setup without Docker Desktop is new and has not been verified end to end on a clean machine.
+**Windows.** Run `cicd setup docker` once. Linux stages run on a Docker Engine inside WSL 2. Windows stages use the Docker Engine for Windows that `scripts\setup-docker.ps1` installs if it is there, otherwise Docker Desktop if it is installed. With neither, setup prints a one-time command to run in an Administrator PowerShell (`scripts\setup-docker.ps1`); run `cicd setup docker` again afterwards. Both can be installed at once. To force one, use `--engine native` or `--engine desktop`; either fails if that engine is not installed. If you build no Windows stages, use `cicd setup docker --linux-only`. The setup without Docker Desktop is new and has not been verified end to end on a clean machine.
 
 **Linux.** Run `scripts/setup-docker.sh`. It installs and starts Docker Engine, asks before each step that needs `sudo`, and does nothing if Docker already works.
 
