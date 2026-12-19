@@ -84,25 +84,47 @@ func runStatus(args []string, workspaceArg string, out io.Writer, lookup config.
 	return fmt.Errorf("unknown status category %q; use one of %s, or no category for all of them", args[0], strings.Join(names, ", "))
 }
 
-// runStatusAgentBuilder reports how agent images are built. Today that is the
-// local Docker engine the agent already uses, so there is nothing of its own to
-// check: whether that engine works is reported under `agent`. A builder service
-// that someone implements, with a plugin here, would be reported by this
-// category when it exists.
-func runStatusAgentBuilder(args []string, _ string, out io.Writer, _ config.LookupEnv) error {
+// statusSettings reads the workspace's saved settings for a status report. It
+// only reads: a workspace that does not exist yet is not created.
+func statusSettings(workspaceArg string, lookup config.LookupEnv) (workspace string, cfg config.Config, configError string) {
+	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
+	if err != nil {
+		return "", config.Config{}, ""
+	}
+	cfg, err = config.Load(workspacePath, "", lookup)
+	if err != nil {
+		return workspacePath, config.Config{}, err.Error()
+	}
+	return workspacePath, cfg, ""
+}
+
+// runStatusAgentBuilder reports how agent images are built: always with the
+// local Docker engine today. With the Docker backend that engine is also the
+// agent, so there is nothing more than a pointer to `agent`. With Kubernetes the
+// engine is only the builder, so its full report belongs here.
+func runStatusAgentBuilder(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) > 0 {
 		if isHelpArg(args[0]) {
 			fmt.Fprintln(out, `Usage: `+product.Name+` [-w <workspace>] status agent-builder
 
-Reports how the images that agents run stages in are built. It takes no flags.
+Reports how the images that agents run stages in are built, which is with the
+local Docker engine. When stages run in Kubernetes, this is where that Docker
+engine is reported in full. It takes no flags.
 Images a stage builds for itself are a separate use case and are not covered.`)
 			return nil
 		}
 		return fmt.Errorf("unexpected argument %q; usage: "+product.Name+" status agent-builder", args[0])
 	}
-	fmt.Fprintln(out, "Agent images are built with the local Docker engine, the same one the agent uses.")
-	fmt.Fprintln(out, "No separate builder service is supported yet. Whether the engine is ready is reported under `agent`.")
-	return nil
+	workspace, cfg, configError := statusSettings(workspaceArg, lookup)
+	if cfg.ExecutionBackend != config.ExecutionKubernetes {
+		fmt.Fprintln(out, "Agent images are built with the local Docker engine, the same one the agent uses.")
+		fmt.Fprintln(out, "No separate builder service is supported yet. Whether the engine is ready is reported under `agent`.")
+		return nil
+	}
+	fmt.Fprintln(out, "Agent images are built with the local Docker engine. The cluster does not build them, and it has to pull")
+	fmt.Fprintln(out, "them from a registry: pushing the images there is not implemented yet.")
+	fmt.Fprintln(out)
+	return reportDocker(out, dockersetup.DefaultPort, workspace, cfg, configError)
 }
 
 func runStatusAgent(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
@@ -113,17 +135,24 @@ func runStatusAgent(args []string, workspaceArg string, out io.Writer, lookup co
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(out, `Usage: `+product.Name+` [-w <workspace>] status agent [--port N]
 
-Reports the host, the Docker command line, Docker Desktop, the native Windows
-engine, WSL, every Docker context, your saved settings, and which engine a Linux
-or Windows build would use, then says what to run if one is not ready.
+Reports where stages run, according to the workspace's execution_backend.
 
-It is read-only. It does not start a stopped WSL distro just to look inside it.
-With -w (or `+product.EnvWorkspace+`) it also shows that workspace's saved settings and
-uses its configured contexts, as a build would; without a workspace it shows
-what it detects on its own.
+For the Docker backend (the default) that is the host, the Docker command line,
+Docker Desktop, the native Windows engine, WSL, every Docker context, your saved
+settings, and which engine a Linux or Windows build would use.
 
-Exit status: 0 when every container OS this host is meant to build is ready,
-1 when one is not (the verdict lines say which and how to fix it).`)
+For the Kubernetes backend it is kubectl, the configured context and namespace,
+whether the cluster answers, whether this identity may create pods and run
+commands in them, and the nodes' platforms. The Docker engine that builds the
+images is then reported by `+"`status agent-builder`"+`.
+
+Either way it says what to run if something is not ready. It is read-only: it
+does not start a stopped WSL distro, create a pod, or touch the kubeconfig.
+With -w (or `+product.EnvWorkspace+`) it uses that workspace's saved settings, as a
+build would; without a workspace it shows what it detects on its own.
+
+Exit status: 0 when everything this setup is meant to run is ready, 1 when
+something is not (the lines say which and how to fix it).`)
 			return nil
 		}
 		return err
@@ -131,21 +160,23 @@ Exit status: 0 when every container OS this host is meant to build is ready,
 	if flags.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q; usage: "+product.Name+" status agent [--port N]", flags.Arg(0))
 	}
+	workspace, cfg, configError := statusSettings(workspaceArg, lookup)
+	if cfg.ExecutionBackend == config.ExecutionKubernetes {
+		return reportKubernetes(out, workspace, cfg)
+	}
+	return reportDocker(out, *port, workspace, cfg, configError)
+}
 
-	options := dockersetup.DiagnoseOptions{Port: *port, Out: out, Runner: dockersetup.ExecRunner{}}
+// reportDocker prints the Docker diagnosis and fails when a container OS this
+// host is meant to build is not ready.
+func reportDocker(out io.Writer, port int, workspace string, cfg config.Config, configError string) error {
+	options := dockersetup.DiagnoseOptions{Port: port, Out: out, Runner: dockersetup.ExecRunner{}, Workspace: workspace, ConfigError: configError}
 	cli := &execution.DockerCLI{}
-	if workspacePath, err := resolveWorkspace(workspaceArg, lookup); err == nil {
-		options.Workspace = workspacePath
-		// Only reads <workspace>/config.yaml; a workspace that does not exist yet is not created.
-		cfg, err := config.Load(workspacePath, "", lookup)
-		if err != nil {
-			options.ConfigError = err.Error()
-		} else {
-			options.Config = cfg
-			cli = &execution.DockerCLI{
-				Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro,
-				Engine: cfg.Docker.Engine, Services: cfg.Docker.Services,
-			}
+	if workspace != "" && configError == "" {
+		options.Config = cfg
+		cli = &execution.DockerCLI{
+			Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro,
+			Engine: cfg.Docker.Engine, Services: cfg.Docker.Services,
 		}
 	}
 	options.Engines = cli
@@ -162,4 +193,76 @@ Exit status: 0 when every container OS this host is meant to build is ready,
 		return fmt.Errorf("docker is not ready for %s containers; the fix is above", strings.Join(notReady, " and "))
 	}
 	return nil
+}
+
+// reportKubernetes prints what a read-only look at the configured cluster found.
+func reportKubernetes(out io.Writer, workspace string, cfg config.Config) error {
+	status := (&execution.Kubernetes{Context: cfg.Kubernetes.Context, Namespace: cfg.Kubernetes.Namespace}).Inspect(context.Background())
+	fmt.Fprintln(out, "Settings")
+	fmt.Fprintf(out, "  workspace: %s\n  execution_backend: %s\n  kubernetes.context: %s\n  kubernetes.namespace: %s\n\n",
+		workspace, cfg.ExecutionBackend, status.Context, status.Namespace)
+
+	fmt.Fprintln(out, "kubectl")
+	switch {
+	case !status.KubectlFound:
+		fmt.Fprintln(out, "  not found on PATH")
+	default:
+		fmt.Fprintf(out, "  client %s\n", orUnknown(status.ClientVersion))
+		fmt.Fprintf(out, "  cluster %s\n", orUnknown(status.ServerVersion))
+		if status.VersionSkew != "" {
+			fmt.Fprintf(out, "  warning: %s\n", status.VersionSkew)
+		}
+	}
+	fmt.Fprintln(out)
+
+	if status.KubectlFound {
+		fmt.Fprintln(out, "Cluster")
+		fmt.Fprintf(out, "  context %q: %s\n", status.Context, yesNo(status.ContextKnown, "in the kubeconfig", "not in the kubeconfig (known: "+strings.Join(status.KnownContexts, ", ")+")"))
+		if status.ContextKnown {
+			fmt.Fprintf(out, "  answers: %s\n", yesNo(status.Reachable, "yes", "no ("+status.ReachError+")"))
+		}
+		if status.Reachable {
+			fmt.Fprintf(out, "  namespace %q: %s\n", status.Namespace, map[string]string{
+				"exists": "exists", "missing": "does not exist", "unknown": "not checked (this identity may not read namespaces)"}[status.NamespaceState])
+			fmt.Fprintf(out, "  may create pods: %s\n  may exec into pods: %s\n", status.CanCreatePods, status.CanExec)
+			fmt.Fprintln(out)
+			fmt.Fprintln(out, "Nodes")
+			if status.NodesNote != "" {
+				fmt.Fprintf(out, "  %s\n", status.NodesNote)
+			}
+			windows := false
+			for _, node := range status.Nodes {
+				windows = windows || node.OS == "windows"
+				fmt.Fprintf(out, "  %s: %s/%s, %s\n", node.Name, node.OS, node.Arch, yesNo(node.Ready, "ready", "not ready"))
+			}
+			if status.NodesNote == "" && !windows {
+				fmt.Fprintln(out, "  no Windows nodes: a Windows stage cannot be scheduled here")
+			}
+		}
+		fmt.Fprintln(out)
+	}
+
+	fmt.Fprintln(out, "Verdict")
+	if status.Ready {
+		fmt.Fprintln(out, "  kubernetes  READY: stages can be created as pods in this namespace")
+		fmt.Fprintln(out, "              note: images are built by the local Docker engine and pulled by the cluster, which needs a registry;")
+		fmt.Fprintln(out, "              pushing is not implemented yet, so see `"+product.Name+" status agent-builder`")
+		return nil
+	}
+	fmt.Fprintf(out, "  kubernetes  NOT READY: %s\n              fix: %s\n", status.Problem, status.Fix)
+	return fmt.Errorf("kubernetes is not ready: %s; the fix is above", status.Problem)
+}
+
+func orUnknown(value string) string {
+	if value == "" {
+		return "unknown"
+	}
+	return value
+}
+
+func yesNo(condition bool, yes, no string) string {
+	if condition {
+		return yes
+	}
+	return no
 }

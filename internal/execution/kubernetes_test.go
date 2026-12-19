@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -354,5 +355,121 @@ func TestKubernetesFailedExecReturnsItsOutput(t *testing.T) {
 	output, err := runner.Exec(context.Background(), pod, "make test")
 	if err == nil || !strings.Contains(output, "test failed") {
 		t.Fatalf("output = %q, err = %v; the log of a failing command must still come back", output, err)
+	}
+}
+
+// inspectCluster answers the read-only commands Inspect runs.
+func inspectCluster(overrides map[string]func(stdout, stderr io.Writer) error) *Kubernetes {
+	answers := map[string]func(stdout, stderr io.Writer) error{
+		"version": func(stdout, _ io.Writer) error {
+			io.WriteString(stdout, `{"clientVersion":{"gitVersion":"v1.28.1"},"serverVersion":{"gitVersion":"v1.28.3"}}`)
+			return nil
+		},
+		"config":        func(stdout, _ io.Writer) error { io.WriteString(stdout, "other\ntest-cluster\n"); return nil },
+		"get namespace": func(stdout, _ io.Writer) error { io.WriteString(stdout, "namespace/builds\n"); return nil },
+		"auth":          func(stdout, _ io.Writer) error { io.WriteString(stdout, "yes\n"); return nil },
+		"get nodes": func(stdout, _ io.Writer) error {
+			io.WriteString(stdout, `{"items":[{"metadata":{"name":"node-b","labels":{"kubernetes.io/os":"linux","kubernetes.io/arch":"arm64"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+{"metadata":{"name":"node-a","labels":{"kubernetes.io/os":"linux","kubernetes.io/arch":"amd64"}},"status":{"conditions":[{"type":"Ready","status":"False"}]}}]}`)
+			return nil
+		},
+	}
+	for key, answer := range overrides {
+		answers[key] = answer
+	}
+	return &Kubernetes{Context: "test-cluster", Namespace: "builds", runKubectl: func(_ context.Context, _ io.Reader, stdout, stderr io.Writer, args ...string) error {
+		rest := args[4:]
+		key := rest[0]
+		if key == "get" {
+			key += " " + rest[1]
+		}
+		answer, ok := answers[key]
+		if !ok {
+			return errors.New("unexpected " + strings.Join(rest, " "))
+		}
+		return answer(stdout, stderr)
+	}}
+}
+
+func TestKubernetesInspectReportsAReadyCluster(t *testing.T) {
+	status := inspectCluster(nil).Inspect(context.Background())
+	if !status.Ready || status.Problem != "" {
+		t.Fatalf("status = %+v, want ready", status)
+	}
+	if status.ServerVersion != "v1.28.3" || status.NamespaceState != "exists" || status.CanCreatePods != "yes" || status.CanExec != "yes" {
+		t.Errorf("status = %+v", status)
+	}
+	if len(status.Nodes) != 2 || status.Nodes[0].Name != "node-a" || status.Nodes[0].Ready || status.Nodes[1].Arch != "arm64" {
+		t.Errorf("nodes = %+v, want them sorted with their platform and readiness", status.Nodes)
+	}
+}
+
+func TestKubernetesInspectOnlyReads(t *testing.T) {
+	var seen []string
+	k := inspectCluster(nil)
+	inner := k.runKubectl
+	k.runKubectl = func(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error {
+		seen = append(seen, strings.Join(args[4:], " "))
+		return inner(ctx, in, stdout, stderr, args...)
+	}
+	k.Inspect(context.Background())
+	for _, call := range seen {
+		readOnly := strings.HasPrefix(call, "version ") || strings.HasPrefix(call, "config get-contexts") ||
+			strings.HasPrefix(call, "get ") || strings.HasPrefix(call, "auth can-i ")
+		if !readOnly {
+			t.Errorf("status ran %q, which is not a read", call)
+		}
+	}
+}
+
+func TestKubernetesInspectProblems(t *testing.T) {
+	fail := func(message string) func(io.Writer, io.Writer) error {
+		return func(_, stderr io.Writer) error { io.WriteString(stderr, message); return errors.New("exit status 1") }
+	}
+	for name, testCase := range map[string]struct {
+		overrides map[string]func(io.Writer, io.Writer) error
+		want      string
+	}{
+		"kubectl missing": {map[string]func(io.Writer, io.Writer) error{"version": func(_, _ io.Writer) error { return exec.ErrNotFound }}, "kubectl was not found"},
+		"unknown context": {map[string]func(io.Writer, io.Writer) error{"config": func(stdout, _ io.Writer) error { io.WriteString(stdout, "other\n"); return nil }}, `no context "test-cluster"`},
+		"cluster down": {map[string]func(io.Writer, io.Writer) error{"version": func(stdout, stderr io.Writer) error {
+			io.WriteString(stdout, `{"clientVersion":{"gitVersion":"v1.28.1"}}`)
+			io.WriteString(stderr, "Unable to connect to the server: dial tcp: refused")
+			return errors.New("exit status 1")
+		}}, "does not answer"},
+		"namespace missing": {map[string]func(io.Writer, io.Writer) error{"get namespace": fail(`Error from server (NotFound): namespaces "builds" not found`)}, "never created for you"},
+		"cannot exec":       {map[string]func(io.Writer, io.Writer) error{"auth": fail("no")}, "may not create pods"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			status := inspectCluster(testCase.overrides).Inspect(context.Background())
+			if status.Ready || !strings.Contains(status.Problem, testCase.want) || status.Fix == "" {
+				t.Fatalf("status = %+v, want a problem containing %q with a fix", status, testCase.want)
+			}
+		})
+	}
+}
+
+func TestKubernetesInspectToleratesAnIdentityThatCannotReadNamespacesOrNodes(t *testing.T) {
+	forbidden := func(_, stderr io.Writer) error {
+		io.WriteString(stderr, "Error from server (Forbidden): cannot list resource")
+		return errors.New("exit status 1")
+	}
+	status := inspectCluster(map[string]func(io.Writer, io.Writer) error{"get namespace": forbidden, "get nodes": forbidden}).Inspect(context.Background())
+	if !status.Ready || status.NamespaceState != "unknown" || status.NodesNote == "" {
+		t.Fatalf("status = %+v; an identity that can create pods is ready even when it cannot read namespaces or nodes", status)
+	}
+}
+
+func TestKubernetesVersionSkew(t *testing.T) {
+	for _, testCase := range []struct {
+		client, server string
+		warn           bool
+	}{
+		{"v1.28.1", "v1.28.3", false}, {"v1.29.0", "v1.28.3", false}, {"v1.27.0", "v1.28.3", false},
+		{"v1.36.1", "v1.28.3", true}, {"v1.26.0", "v1.28.3", true}, {"", "v1.28.3", false}, {"v1.28.1", "v1.28+", false},
+	} {
+		if got := versionSkew(testCase.client, testCase.server); (got != "") != testCase.warn {
+			t.Errorf("versionSkew(%q, %q) = %q, want a warning: %v", testCase.client, testCase.server, got, testCase.warn)
+		}
 	}
 }
