@@ -51,8 +51,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runRuns(args[1:], workspace, in, out, lookup)
 	case "setup":
 		return runSetup(args[1:], workspace, in, out, lookup)
-	case "doctor":
-		return runDoctor(args[1:], workspace, out, lookup)
+	case "status":
+		return runStatus(args[1:], workspace, out, lookup)
 	case "serve":
 		return runServe(args[1:], workspace, in, out, lookup)
 	case "webhook", "ui", "info", "poll", "worker":
@@ -725,7 +725,7 @@ func printUsage(out io.Writer) {
   `+product.Name+` -w <workspace> [--control-repo PATH]
   `+product.Name+` validate <pipeline.yaml>
   `+product.Name+` -w <workspace> setup docker [flags]
-  `+product.Name+` [-w <workspace>] doctor docker
+  `+product.Name+` [-w <workspace>] status [category]
   `+product.Name+` -w <workspace> repo <add|refresh|list> [github-url]
   `+product.Name+` -w <workspace> run <repository-url> <ref>
   `+product.Name+` -w <workspace> runs [run-id]
@@ -739,7 +739,7 @@ Commands:
   (none)       Run first-time setup for the workspace when needed
   validate     Validate pipeline stage dependencies and print one possible order
   setup        One-time machine setup; '`+product.Name+` setup' lists the topics
-  doctor       Read-only diagnostics, such as what Docker was detected; '`+product.Name+` doctor' lists the topics
+  status       Read-only report of what was detected and whether it is ready; '`+product.Name+` status --help' lists the categories
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Build a branch, tag, HEAD, or commit of a repository in local Docker
   runs         List, delete, or clear completed run history and stored artifacts

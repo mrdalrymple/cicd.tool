@@ -524,7 +524,7 @@ func (d *diagnosis) startNow(targetOS string, native nativeState, wsl wslState) 
 
 func (d *diagnosis) linuxFix(wsl wslState) string {
 	if d.GOOS != "windows" {
-		return "run scripts/setup-docker.sh (installs, starts and gives your user access), then `" + product.Name + " docker status` again"
+		return "run scripts/setup-docker.sh (installs, starts and gives your user access), then `" + product.Name + " status docker` again"
 	}
 	switch {
 	case !wsl.Available:

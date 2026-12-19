@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -912,7 +914,7 @@ func TestExtractWorkspaceRejectsMissingEmptyAndDuplicate(t *testing.T) {
 
 func TestPositionalWorkspaceIsRejected(t *testing.T) {
 	workspace := t.TempDir()
-	for _, args := range [][]string{{workspace}, {"setup", "docker", workspace}, {"doctor", "docker", workspace}, {"serve", "ui", workspace}} {
+	for _, args := range [][]string{{workspace}, {"setup", "docker", workspace}, {"status", "docker", workspace}, {"serve", "ui", workspace}} {
 		if err := Run(args, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
 			t.Errorf("Run(%v) succeeded, want an error for a positional workspace", args)
 		}
@@ -929,16 +931,60 @@ func TestSetupListsTopicsAndRejectsUnknown(t *testing.T) {
 	}
 }
 
-func TestDoctorListsTopicsAndRejectsUnknown(t *testing.T) {
+func TestStatusListsCategoriesAndRejectsUnknown(t *testing.T) {
 	var output bytes.Buffer
-	if err := Run([]string{"doctor"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "docker") {
-		t.Fatalf("doctor output = %q, err = %v", output.String(), err)
+	if err := Run([]string{"status", "--help"}, strings.NewReader(""), &output, nil); err != nil ||
+		!strings.Contains(output.String(), "docker") || !strings.Contains(output.String(), "read") {
+		t.Fatalf("status --help = %q, err = %v", output.String(), err)
 	}
-	if err := Run([]string{"doctor", "nope"}, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
-		t.Fatal("expected an error for an unknown doctor topic")
+	err := Run([]string{"status", "nope"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "docker") {
+		t.Fatalf("err = %v, want an unknown-category error that lists the categories", err)
 	}
 	output.Reset()
-	if err := Run([]string{"doctor", "docker", "--help"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "It is read-only") {
-		t.Fatalf("doctor docker --help = %q, err = %v", output.String(), err)
+	if err := Run([]string{"status", "docker", "--help"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "It is read-only") {
+		t.Fatalf("status docker --help = %q, err = %v", output.String(), err)
+	}
+	if err := Run([]string{"doctor", "docker"}, strings.NewReader(""), &bytes.Buffer{}, nil); err == nil {
+		t.Fatal("the old doctor command should be gone, not an alias")
+	}
+}
+
+func TestStatusWithNoCategoryReportsEveryCategoryAndFailsIfAnyIsNotReady(t *testing.T) {
+	var ran []string
+	original := statusCategories
+	t.Cleanup(func() { statusCategories = original })
+	statusCategories = func() []statusCategory {
+		report := func(name string, err error) statusCategory {
+			return statusCategory{name: name, summary: name, run: func(args []string, _ string, out io.Writer, _ config.LookupEnv) error {
+				ran = append(ran, name+":"+strings.Join(args, ","))
+				fmt.Fprintln(out, name+" report")
+				return err
+			}}
+		}
+		return []statusCategory{report("first", nil), report("second", errors.New("second is not ready")), report("third", nil)}
+	}
+
+	var output bytes.Buffer
+	err := Run([]string{"status"}, strings.NewReader(""), &output, nil)
+	if err == nil || !strings.Contains(err.Error(), "second is not ready") {
+		t.Fatalf("err = %v, want the failing category's error", err)
+	}
+	if strings.Join(ran, " ") != "first: second: third:" {
+		t.Fatalf("categories run = %v; one failure must not stop the others from reporting", ran)
+	}
+	for _, want := range []string{"=== first ===", "first report", "=== second ===", "=== third ===", "third report"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("output does not contain %q:\n%s", want, output.String())
+		}
+	}
+
+	// Naming a category runs only that one, and hands it the flags.
+	ran, output = nil, bytes.Buffer{}
+	if err := Run([]string{"status", "third", "--port", "2376"}, strings.NewReader(""), &output, nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(ran, " ") != "third:--port,2376" || strings.Contains(output.String(), "===") {
+		t.Fatalf("categories run = %v, output = %q; want only third, with its flags and no headers", ran, output.String())
 	}
 }
