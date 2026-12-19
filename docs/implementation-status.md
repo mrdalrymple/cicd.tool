@@ -29,6 +29,10 @@ SQLite remains the local database; PostgreSQL and remote artifact/object stores 
 Hosted TLS, tenant policy, external database migrations, remote secret-store implementations, remote artifact backends, and provider adapters beyond GitHub remain integrations behind explicit configuration and interfaces.
 
 
+## Kubernetes execution
+
+`execution_backend: kubernetes` runs each stage in a pod through `kubectl` (`internal/execution/kubernetes.go`), paired with the local Docker engine for images (`execution.Cluster`). Config needs `kubernetes.context` and `kubernetes.namespace`. Source and inbox are copied into the pod and the workspace is copied back; the pod-clones-the-commit design in the architecture notes is not built. `status agent` reports the cluster read-only. Verified for real only on a single-node Linux minikube cluster; image delivery to a cluster (pushing to a registry), Windows nodes, and a full pipeline run through the build service are not verified. Details and the unverified list are in [operations.md](operations.md#execution-backend).
+
 ## Web UI: builds and packages
 
 Build pages at `/runs/{id}` and the commit view show each build's consumed and published packages and link commits to their hosting service (`source_links` configures other hosts). Pages update by polling shared, ETagged responses. A read-only Packages tab browses the package store and downloads files. Package versions can be stored loose, as `zip`, or as `tar.zst`, and downloaded whole, as set by the control repo's `package_storage`. Live log streaming and per-stage artifact collection are deferred. New branches appear only after a reload. Known scale limits: a package's page reads every version's manifest, consuming builds come only from this workspace's records, and the commit list reads the status of every run in the repository.

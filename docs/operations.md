@@ -199,7 +199,7 @@ Local Docker stages support Linux and Windows containers when a compatible engin
 | Host | Linux stages | Windows stages |
 | --- | --- | --- |
 | Windows | A Docker Engine inside WSL 2 | Docker Desktop's Windows engine, or a Docker Engine for Windows installed by `scripts\setup-docker.ps1` |
-| Linux | The host's Docker Engine | Not possible. Needs Kubernetes with Windows nodes, which is planned (see [Execution backend](#execution-backend)) |
+| Linux | The host's Docker Engine | Not possible. Needs Kubernetes with Windows nodes, which has a first, unverified implementation (see [Execution backend](#execution-backend)) |
 
 A Windows host builds both OS types at once because each has its own engine; Docker Desktop alone serves one at a time. A Linux host can only run Linux containers, and a Windows stage routed to one fails with a message saying so.
 
@@ -264,7 +264,31 @@ For a Linux engine inside a WSL distro, also set `docker.wsl_distro` so mount pa
 
 ### Execution backend
 
-`execution_backend` in the workspace `config.yaml` (or `CICD_EXECUTION_BACKEND`) selects where stages run. The only working value is `docker` (also the default), meaning an engine on this machine as described above. `kubernetes` is reserved for the planned Kubernetes backend, which is how a Linux-hosted service will also run Windows stages; for now it is rejected at startup with a "not implemented yet" error, and never falls back to Docker.
+`execution_backend` in the workspace `config.yaml` (or `CICD_EXECUTION_BACKEND`) selects where stages run: `docker` (the default), an engine on this machine as described above, or `kubernetes`.
+
+**Kubernetes (experimental).** Each stage runs in its own pod. The images are still built by the local Docker engine (the agent builder, see `status agent-builder`), because a cluster cannot build them and Windows containers cannot be built in one at all.
+
+```yaml
+execution_backend: kubernetes
+kubernetes:
+  context: my-cluster   # a context from `kubectl config get-contexts`
+  namespace: builds     # must already exist
+```
+
+Both settings are required. The program never uses whichever context is current, never changes the kubeconfig, and never creates the namespace. It needs `kubectl` on PATH, and an identity that may create pods and run commands in them (`pods/exec`) in that namespace. Run `cicd status agent` to check all of this without changing anything: it reports kubectl and the cluster's versions (and warns when they are more than one minor version apart), whether the context answers, whether the namespace exists, the permissions, and each node's platform.
+
+How a stage runs:
+
+- A pod labelled `app.kubernetes.io/managed-by=cicd` is created on a node matching the stage's platform (`kubernetes.io/os` and `kubernetes.io/arch`). It is not privileged, uses no host paths or network, and has no service account token. Pods are deleted when the stage ends, including after a failure; a crash can leave one behind, found with `kubectl get pods -l app.kubernetes.io/managed-by=cicd`.
+- A pod cannot see this machine's directories, so the stage's source and inbox are copied in with `tar` before the steps run, and the workspace is copied back after them so outputs can be collected. **The stage image must contain `tar`.** The inbox is not enforced as read-only. Files copied from a Windows host are marked executable, as a bind mount into a Linux container does.
+- What comes back from the pod is treated as untrusted: names and links that leave the workspace are refused.
+- This copying is a first implementation that works with how the build service prepares a stage on the controller. The longer-term design in [architecture.md](architecture.md), where the pod clones the exact commit itself and inbox and outbox files move through the artifact store, is still recommended and not built.
+
+**Not implemented: getting images to the cluster.** The cluster pulls images from a registry and cannot see the ones the local Docker engine built, so a stage whose image only exists locally fails with a pull error that says so. Pushing is not implemented, and which registry to use is not decided (open question 18 in `requirements.md`). Until then, the backend can only run stages whose image the cluster can already pull.
+
+Verification status: the pod lifecycle, copying and `status agent` are unit-tested against a fake `kubectl`, and were run for real against a single-node minikube v1.28.3 cluster (Docker driver, linux/amd64) with kubectl v1.36.1: the status report, creating a pod, copying files in and out including a deleted file, running a failing command and getting its output, removing the pod, and an image that cannot be pulled. The test image was loaded into the node by hand. **Not verified:** a full pipeline run through the build service with this backend, anything involving a registry, Windows nodes and Windows stages, more than one node, and an identity with restricted permissions. Treat Windows pods as untested. They are only checked against a fake.
+
+The live tests (`go test ./internal/execution -run TestLiveKubernetes`) run against a real cluster when `CICD_TEST_KUBERNETES_CONTEXT` names a disposable one; they use the `default` namespace unless `CICD_TEST_KUBERNETES_NAMESPACE` says otherwise, and the cluster must be able to pull `alpine:3.19`.
 
 Kubernetes, Windows physical-worker dispatch, hosted database and storage integrations, and remote secret stores remain optional deployment integrations.
 
