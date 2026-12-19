@@ -45,7 +45,28 @@ A Linux host cannot run Windows containers. Running Windows stages from a Linux 
 
 **Linux.** Run `scripts/setup-docker.sh`. It installs and starts Docker Engine, asks before each step that needs `sudo`, and does nothing if Docker already works.
 
-**Your own engine.** If Docker is already set up another way, point the tool at it with Docker contexts. See [Docker contexts](docs/operations.md#docker-contexts).
+**Your own engine.** Already installed Docker yourself, in a different place or with different settings than setup uses? You do not need `cicd setup docker`. Point the tool at your engine with a Docker context, one per container OS:
+
+1. The engine must be on this machine (a Unix socket, a Windows named pipe, or `tcp://127.0.0.1`/`localhost`), because stage files are mounted from this machine. Remote engines are rejected.
+2. Create a context for it and check that it reports the OS you expect:
+
+   ```text
+   docker context create my-linux --docker "host=tcp://127.0.0.1:2375"
+   docker --context my-linux info --format "{{.OSType}}"
+   ```
+
+3. Name the contexts in `<workspace>/config.yaml`, or set `CICD_DOCKER_LINUX_CONTEXT` and `CICD_DOCKER_WINDOWS_CONTEXT`. Omit an OS you do not build:
+
+   ```yaml
+   docker:
+     contexts:
+       linux: my-linux
+       windows: my-windows
+   ```
+
+4. If your Linux engine runs inside a WSL distro, also set `docker.wsl_distro: <distro name>`. Without it, Windows paths are not translated for that engine and builds cannot mount their files. It also keeps that distro running while builds use it.
+
+Do not run `cicd setup docker` afterwards: it rewrites these settings. With no contexts configured at all, the tool probes your Docker contexts and uses a reachable engine that reports the OS a stage needs, and stops with an error if more than one matches. If your engine is not stopped and started the way setup expects, start it yourself; the tool then reports it unavailable instead of starting it. See [Docker contexts](docs/operations.md#docker-contexts) for details.
 
 If Docker is not ready when the tool runs, the console says which engine is missing and prints the command that fixes it. The worker then waits and claims no builds until Docker is ready.
 
