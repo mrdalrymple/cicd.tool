@@ -234,8 +234,10 @@ type StageRunner interface {
 	CheckBuildReadiness(context.Context) error
 	// Start runs a stage container from an image. The host source directory is
 	// its workspace, and the host inbox directory is its inbox, read-only where
-	// the backend can enforce it. A backend that cannot mount host directories
-	// copies them in, and copies the workspace back in ReleaseWorkspace.
+	// the backend can enforce it. The inbox is empty at Start and is filled
+	// before the first Exec. A backend that cannot mount host directories copies
+	// the source in at Start and the inbox before the first Exec, and copies the
+	// workspace back in ReleaseWorkspace.
 	Start(ctx context.Context, image, source, inbox string) (string, error)
 	// Exec returns the combined command output, also when it fails.
 	Exec(context.Context, string, string) (string, error)

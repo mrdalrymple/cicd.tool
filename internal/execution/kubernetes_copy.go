@@ -9,8 +9,22 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+// symlink is os.Symlink, replaceable in tests.
+var symlink = os.Symlink
+
+// symlinkAdvice says how to get past a refused link. On Windows creating one
+// needs Developer Mode or elevation, which is what usually stops it.
+func symlinkAdvice() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	return ". On Windows, creating symbolic links needs Developer Mode (Settings > System > For developers) or an elevated process; " +
+		"otherwise run the controller on Linux, or have the stage avoid leaving links in its workspace"
+}
 
 // archiveDirectory writes the contents of dir as a tar stream, owned by root so
 // that a stage running as root can use them. A Windows host has no executable
@@ -116,8 +130,9 @@ func extractArchive(in io.Reader, dest string) error {
 			if err := removeIfPresent(target); err != nil {
 				return fmt.Errorf("archive entry %q: %w", header.Name, err)
 			}
-			if err := os.Symlink(filepath.FromSlash(header.Linkname), target); err != nil {
-				return fmt.Errorf("archive entry %q: %w", header.Name, err)
+			if err := symlink(filepath.FromSlash(header.Linkname), target); err != nil {
+				return fmt.Errorf("the stage created a symbolic link %q to %q that cannot be copied back to this machine: %w%s",
+					header.Name, header.Linkname, err, symlinkAdvice())
 			}
 		}
 	}

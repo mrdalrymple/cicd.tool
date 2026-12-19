@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"fmt"
 
 	"app/internal/build"
 )
@@ -12,8 +13,13 @@ import (
 // cannot be built inside one. The cluster must be able to pull what Docker
 // builds, which needs a registry; pushing is not implemented yet.
 type Cluster struct {
-	Images *DockerCLI
+	Images dockerPlatforms
 	Pods   *Kubernetes
+}
+
+// dockerPlatforms is the local Docker engine, per target platform.
+type dockerPlatforms interface {
+	ForPlatform(platform string) build.Docker
 }
 
 var (
@@ -24,10 +30,23 @@ var (
 type clusterPlatform struct {
 	build.ImageBuilder
 	build.StageRunner
+	docker build.Docker
 }
 
 func (c *Cluster) ForPlatform(platform string) build.Docker {
-	return clusterPlatform{ImageBuilder: c.Images.ForPlatform(platform), StageRunner: c.Pods.ForPlatform(platform)}
+	docker := c.Images.ForPlatform(platform)
+	return clusterPlatform{ImageBuilder: docker, StageRunner: c.Pods.ForPlatform(platform), docker: docker}
+}
+
+// CheckBuildReadiness checks the Docker engine that builds the images before the
+// cluster. The build service calls it before looking for an image, and for Docker
+// it is what starts a stopped engine and keeps a WSL distro running, so skipping
+// it would leave the image check talking to an engine nobody started.
+func (p clusterPlatform) CheckBuildReadiness(ctx context.Context) error {
+	if err := p.docker.CheckBuildReadiness(ctx); err != nil {
+		return fmt.Errorf("the local Docker engine that builds stage images is not ready: %w", err)
+	}
+	return p.StageRunner.CheckBuildReadiness(ctx)
 }
 
 func (c *Cluster) CheckBuildReadiness(ctx context.Context) error {

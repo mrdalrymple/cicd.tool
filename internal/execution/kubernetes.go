@@ -40,8 +40,17 @@ type Kubernetes struct {
 	// runKubectl is a seam for tests. The default runs Executable.
 	runKubectl func(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error
 
-	mu      sync.Mutex
-	sources map[string]string // pod name -> host workspace copied back on release
+	mu   sync.Mutex
+	pods map[string]*podFiles
+}
+
+// podFiles is what a stage pod shares with the host: the workspace that is
+// copied back on release, and the inbox, which the build service fills after
+// Start, so it is copied in when the first command runs.
+type podFiles struct {
+	source, inbox string
+	inboxMu       sync.Mutex
+	inboxCopied   bool
 }
 
 var _ interface {
@@ -152,7 +161,7 @@ func (p kubernetesPlatform) Start(ctx context.Context, image, source, inbox stri
 	if _, err := p.k.capture(ctx, bytes.NewReader(manifest), "create", "-f", "-"); err != nil {
 		return "", fmt.Errorf("create stage pod: %w", err)
 	}
-	p.k.remember(name, source)
+	p.k.remember(name, source, inbox)
 	fail := func(err error) (string, error) {
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -162,13 +171,31 @@ func (p kubernetesPlatform) Start(ctx context.Context, image, source, inbox stri
 	if err := p.waitUntilRunning(ctx, name, image); err != nil {
 		return fail(err)
 	}
-	workspace, inboxTarget := dockerWorkspacePath(p.platform), build.InboxRoot(p.platform)
-	for _, copyIn := range []struct{ from, to string }{{source, workspace}, {inbox, inboxTarget}} {
-		if err := p.copyIn(ctx, name, copyIn.from, copyIn.to); err != nil {
-			return fail(err)
-		}
+	// The inbox is deliberately not copied yet: the build service creates it empty
+	// before Start and fills it afterwards (a bind mount shows later writes, a
+	// copy does not), so it goes in with the first Exec.
+	if err := p.copyIn(ctx, name, source, dockerWorkspacePath(p.platform)); err != nil {
+		return fail(err)
 	}
 	return name, nil
+}
+
+// copyInbox copies the host inbox into the pod once, just before the first command.
+func (p kubernetesPlatform) copyInbox(ctx context.Context, pod string) error {
+	files, ok := p.k.filesOf(pod)
+	if !ok {
+		return fmt.Errorf("stage pod %s is not one this program started", pod)
+	}
+	files.inboxMu.Lock()
+	defer files.inboxMu.Unlock()
+	if files.inboxCopied {
+		return nil
+	}
+	if err := p.copyIn(ctx, pod, files.inbox, build.InboxRoot(p.platform)); err != nil {
+		return err
+	}
+	files.inboxCopied = true
+	return nil
 }
 
 func newPodName() (string, error) {
@@ -179,26 +206,26 @@ func newPodName() (string, error) {
 	return product.Name + "-stage-" + hex.EncodeToString(random), nil
 }
 
-func (k *Kubernetes) remember(pod, source string) {
+func (k *Kubernetes) remember(pod, source, inbox string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.sources == nil {
-		k.sources = make(map[string]string)
+	if k.pods == nil {
+		k.pods = make(map[string]*podFiles)
 	}
-	k.sources[pod] = source
+	k.pods[pod] = &podFiles{source: source, inbox: inbox}
 }
 
 func (k *Kubernetes) forget(pod string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	delete(k.sources, pod)
+	delete(k.pods, pod)
 }
 
-func (k *Kubernetes) sourceOf(pod string) (string, bool) {
+func (k *Kubernetes) filesOf(pod string) (*podFiles, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	source, ok := k.sources[pod]
-	return source, ok
+	files, ok := k.pods[pod]
+	return files, ok
 }
 
 // podManifest describes a pod that idles until Exec gives it work, like the
@@ -345,6 +372,9 @@ func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string) (stri
 	if err != nil {
 		return "", err
 	}
+	if err := p.copyInbox(ctx, pod); err != nil {
+		return "", err
+	}
 	args := []string{"exec", pod, "-c", stageContainer, "--"}
 	if targetOS == "windows" {
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
@@ -363,10 +393,11 @@ func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string) (stri
 // ReleaseWorkspace copies the pod's workspace back over the host source
 // directory, so the files a stage wrote can be collected.
 func (p kubernetesPlatform) ReleaseWorkspace(ctx context.Context, pod string) error {
-	source, ok := p.k.sourceOf(pod)
+	files, ok := p.k.filesOf(pod)
 	if !ok {
 		return fmt.Errorf("stage pod %s has no recorded host workspace to copy back to", pod)
 	}
+	source := files.source
 	staging := source + ".release"
 	if err := os.RemoveAll(staging); err != nil {
 		return err

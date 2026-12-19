@@ -133,22 +133,33 @@ func TestKubernetesStageLifecycleCopiesFilesInAndBack(t *testing.T) {
 	cluster := newFakeCluster(t)
 	runner := cluster.kubernetes().ForPlatform("linux/amd64")
 	source := hostDirectory(t, map[string]string{"keep.txt": "kept", "gone.txt": "will be deleted", "dir/nested.txt": "nested"})
-	inbox := hostDirectory(t, map[string]string{"dep/lib.txt": "from an earlier stage"})
+	// The build service creates the inbox empty, calls Start, and fills the inbox afterwards.
+	inbox := hostDirectory(t, nil)
 
 	pod, err := runner.Start(context.Background(), "registry.example/team/app:tag", source, inbox)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(inbox, "dep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inbox, "dep", "lib.txt"), []byte("from an earlier stage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.HasPrefix(pod, product.Name+"-stage-") {
 		t.Errorf("pod name = %q", pod)
 	}
-	for inPod, want := range map[string]string{"/workspace/keep.txt": "kept", "/workspace/dir/nested.txt": "nested", "/inbox/dep/lib.txt": "from an earlier stage"} {
+	for inPod, want := range map[string]string{"/workspace/keep.txt": "kept", "/workspace/dir/nested.txt": "nested"} {
 		if got, err := os.ReadFile(cluster.podPath(inPod)); err != nil || string(got) != want {
 			t.Errorf("%s in the pod = %q, %v; want %q", inPod, got, err, want)
 		}
 	}
 
 	cluster.execHook = func(script string) (string, error) {
+		// The inbox files written after Start must be in the pod by the time a command runs.
+		if got, err := os.ReadFile(cluster.podPath("/inbox/dep/lib.txt")); err != nil || string(got) != "from an earlier stage" {
+			t.Errorf("/inbox/dep/lib.txt in the pod when the command ran = %q, %v; files the build service adds after Start must arrive", got, err)
+		}
 		if err := os.WriteFile(cluster.podPath("/workspace/built.txt"), []byte("output"), 0o644); err != nil {
 			return "", err
 		}
@@ -179,7 +190,7 @@ func TestKubernetesStageLifecycleCopiesFilesInAndBack(t *testing.T) {
 	if len(cluster.deleted) != 1 || cluster.deleted[0] != pod {
 		t.Errorf("deleted = %v, want the stage pod", cluster.deleted)
 	}
-	if _, tracked := runner.(kubernetesPlatform).k.sourceOf(pod); tracked {
+	if _, tracked := runner.(kubernetesPlatform).k.filesOf(pod); tracked {
 		t.Error("a removed pod is still tracked")
 	}
 }
@@ -471,5 +482,46 @@ func TestKubernetesVersionSkew(t *testing.T) {
 		if got := versionSkew(testCase.client, testCase.server); (got != "") != testCase.warn {
 			t.Errorf("versionSkew(%q, %q) = %q, want a warning: %v", testCase.client, testCase.server, got, testCase.warn)
 		}
+	}
+}
+
+func TestKubernetesInboxIsCopiedOnceBeforeTheFirstCommand(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/amd64")
+	inbox := hostDirectory(t, nil)
+	pod, err := runner.Start(context.Background(), "alpine", hostDirectory(t, nil), inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tarCalls := func() (count int) {
+		for _, call := range cluster.calls {
+			if strings.Contains(strings.Join(call, " "), "tar -xf - -C /inbox") {
+				count++
+			}
+		}
+		return count
+	}
+	if tarCalls() != 0 {
+		t.Fatal("the inbox was copied at Start, while the build service still has it empty")
+	}
+	if err := os.WriteFile(filepath.Join(inbox, "late.txt"), []byte("late"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := runner.Exec(context.Background(), pod, "true"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := os.ReadFile(cluster.podPath("/inbox/late.txt")); err != nil || string(got) != "late" {
+		t.Errorf("late.txt in the pod = %q, %v", got, err)
+	}
+	if tarCalls() != 1 {
+		t.Errorf("the inbox was copied %d times, want once", tarCalls())
+	}
+}
+
+func TestKubernetesExecOfAnUnknownPodIsAnError(t *testing.T) {
+	if _, err := newFakeCluster(t).kubernetes().ForPlatform("linux/amd64").Exec(context.Background(), "nope", "true"); err == nil {
+		t.Fatal("running a command in a pod this program did not start was accepted")
 	}
 }

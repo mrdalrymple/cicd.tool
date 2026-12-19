@@ -3,6 +3,7 @@ package execution
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -140,5 +141,42 @@ func TestExtractDoesNotWriteThroughALinkItJustCreated(t *testing.T) {
 	)
 	if err := extractArchive(stream, dest); err == nil || !strings.Contains(err.Error(), "links are not followed") {
 		t.Fatalf("err = %v, want a refusal to write through a link", err)
+	}
+}
+
+// Creating a symbolic link needs a privilege on Windows. A refused link must
+// fail with the link and the cause named, not be skipped without a word.
+func TestExtractNamesALinkThatCannotBeCreated(t *testing.T) {
+	original := symlink
+	t.Cleanup(func() { symlink = original })
+	symlink = func(string, string) error { return errors.New("A required privilege is not held by the client.") }
+	dest := t.TempDir()
+	stream := archiveOf(t,
+		tar.Header{Name: "real/", Typeflag: tar.TypeDir, Mode: 0o755},
+		tar.Header{Name: "node_modules/.bin/tool", Typeflag: tar.TypeSymlink, Linkname: "../tool/cli.js"},
+	)
+	err := extractArchive(stream, dest)
+	if err == nil || !strings.Contains(err.Error(), "node_modules/.bin/tool") || !strings.Contains(err.Error(), "privilege") {
+		t.Fatalf("err = %v, want the link and the cause named", err)
+	}
+	if runtime.GOOS == "windows" && !strings.Contains(err.Error(), "Developer Mode") {
+		t.Errorf("err = %v, want the Windows remedy", err)
+	}
+}
+
+func TestExtractCreatesAnInTreeLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks needs a privilege on Windows; see TestExtractNamesALinkThatCannotBeCreated")
+	}
+	dest := t.TempDir()
+	stream := archiveOf(t,
+		tar.Header{Name: "real/", Typeflag: tar.TypeDir, Mode: 0o755},
+		tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "real"},
+	)
+	if err := extractArchive(stream, dest); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(filepath.Join(dest, "link")); err != nil || target != "real" {
+		t.Errorf("link -> %q, %v", target, err)
 	}
 }
