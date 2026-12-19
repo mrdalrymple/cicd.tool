@@ -43,4 +43,10 @@ const (
 	EnvDockerLinuxContext   = EnvPrefix + "DOCKER_LINUX_CONTEXT"
 	EnvDockerWindowsContext = EnvPrefix + "DOCKER_WINDOWS_CONTEXT"
 	EnvExecutionBackend     = EnvPrefix + "EXECUTION_BACKEND"
+	// EnvTestKubernetesContext, when set, lets the live Kubernetes tests run
+	// against that kubeconfig context, in the namespace named by
+	// EnvTestKubernetesNamespace (default "default", which must already exist).
+	// They create and delete pods there, so point them at a disposable cluster.
+	EnvTestKubernetesContext   = EnvPrefix + "TEST_KUBERNETES_CONTEXT"
+	EnvTestKubernetesNamespace = EnvPrefix + "TEST_KUBERNETES_NAMESPACE"
 )
