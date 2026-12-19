@@ -44,7 +44,7 @@ func healthy(c call) (string, error) {
 	case c.name == "wsl.exe" && strings.HasPrefix(c.args, "--list"):
 		return distroList, nil
 	case c.name == "wsl.exe" && strings.Contains(c.stdin, "systemd="):
-		return "systemd=yes\ndocker=/usr/bin/docker\ndesktop_integration=no\ndaemon_hosts=no\nlistening=no\n", nil
+		return "systemd=yes\ndocker=/usr/bin/docker\ndesktop_integration=no\ndaemon_hosts=no\nlistening=yes\n", nil
 	case c.name == "wsl.exe":
 		return "", nil
 	case strings.Contains(c.args, "context inspect"):
@@ -334,40 +334,73 @@ func TestSetupRefusesDockerDesktopIntegratedDistro(t *testing.T) {
 	}
 }
 
-func TestSetupDeclinedInstallChangesNothing(t *testing.T) {
-	runner := &fakeRunner{responses: func(c call) (string, error) {
+// probeFacts answers the distro probe with the given facts, filling in a ready distro for the rest.
+func probeFacts(overrides map[string]string) func(call) (string, error) {
+	return func(c call) (string, error) {
 		if c.name == "wsl.exe" && strings.Contains(c.stdin, "systemd=") {
-			return "systemd=yes\ndocker=none\ndesktop_integration=no\ndaemon_hosts=no\n", nil
+			facts := map[string]string{"systemd": "yes", "docker": "/usr/bin/docker", "desktop_integration": "no", "daemon_hosts": "no", "listening": "yes"}
+			for key, value := range overrides {
+				facts[key] = value
+			}
+			var out strings.Builder
+			for key, value := range facts {
+				out.WriteString(key + "=" + value + "\n")
+			}
+			return out.String(), nil
 		}
 		return healthy(c)
-	}}
-	opts := options(runner)
-	opts.Yes = false
-	opts.In = strings.NewReader("n\n")
-	if _, err := Setup(context.Background(), opts); err == nil {
-		t.Fatal("expected an error when the install is declined")
-	}
-	if runner.ran("get.docker.com") {
-		t.Error("installer ran without confirmation")
 	}
 }
 
-func TestSetupInstallsDockerWhenMissingAndConfirmed(t *testing.T) {
-	runner := &fakeRunner{responses: func(c call) (string, error) {
-		if c.name == "wsl.exe" && strings.Contains(c.stdin, "systemd=") {
-			return "systemd=yes\ndocker=none\ndesktop_integration=no\ndaemon_hosts=no\n", nil
-		}
-		return healthy(c)
-	}}
+// Setup no longer installs or configures anything in WSL. A distro that is not
+// ready is reported with the script that makes it ready, and nothing changes.
+func TestSetupReportsWhatIsMissingInWSLAndChangesNothing(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		facts map[string]string
+		want  string
+	}{
+		"docker not installed": {map[string]string{"docker": "none", "listening": "no"}, "Docker Engine is not installed"},
+		"systemd off":          {map[string]string{"systemd": "no", "listening": "no"}, "systemd is not running"},
+		"not listening":        {map[string]string{"listening": "no"}, "not listening on 127.0.0.1:2375"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runner := &fakeRunner{responses: probeFacts(testCase.facts)}
+			_, err := Setup(context.Background(), options(runner))
+			if err == nil || !strings.Contains(err.Error(), testCase.want) ||
+				!strings.Contains(err.Error(), `scripts\setup-docker-wsl.ps1 -Distro "Ubuntu-24.04" -Port 2375`) {
+				t.Fatalf("err = %v, want %q and the exact script command", err, testCase.want)
+			}
+			for _, c := range runner.calls {
+				changed := strings.Contains(c.stdin, "get.docker.com") || strings.Contains(c.stdin, "systemctl") ||
+					strings.Contains(c.stdin, "wsl.conf") || strings.Contains(c.args, "context create") ||
+					strings.Contains(c.args, "--terminate")
+				if changed {
+					t.Errorf("setup changed something instead of only checking: %s %s", c.name, c.args)
+				}
+			}
+		})
+	}
+}
+
+func TestSetupNeverInstallsOrConfiguresAnything(t *testing.T) {
+	runner := &fakeRunner{responses: healthy}
 	if _, err := Setup(context.Background(), options(runner)); err != nil {
 		t.Fatal(err)
 	}
-	installed := false
 	for _, c := range runner.calls {
-		installed = installed || strings.Contains(c.stdin, "get.docker.com")
+		for _, forbidden := range []string{"get.docker.com", "systemctl restart", "systemctl daemon-reload", "wsl.conf", "docker.service.d"} {
+			if strings.Contains(c.stdin, forbidden) {
+				t.Errorf("setup ran an install or configure step (%q): %s %s", forbidden, c.name, c.args)
+			}
+		}
 	}
-	if !installed {
-		t.Error("Docker Engine was not installed")
+}
+
+func TestSetupIgnoresADockerCommandThatIsOnlyTheWindowsOne(t *testing.T) {
+	// The probe script itself must not count a docker under /mnt (the Windows
+	// docker that WSL puts on PATH) as an installed engine.
+	if !strings.Contains(probeScript, `/mnt/*) docker_path=""`) {
+		t.Fatal("probe script does not ignore a docker command under /mnt")
 	}
 }
 

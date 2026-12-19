@@ -39,7 +39,7 @@ func runSetupDocker(args []string, workspaceArg string, in io.Reader, out io.Wri
 	flags.StringVar(&options.ContextName, "context", dockersetup.DefaultContextName, "Docker context name for the Linux engine")
 	flags.StringVar(&options.Engine, "engine", "auto", "Windows engine: auto (the native engine if installed, else Docker Desktop), desktop, or native (fails if not installed)")
 	flags.BoolVar(&options.LinuxOnly, "linux-only", false, "set up only the Linux engine (skip Windows containers)")
-	flags.BoolVar(&options.Yes, "yes", false, "do not prompt before installing or changing anything")
+	flags.BoolVar(&options.Yes, "yes", false, "do not prompt before switching Docker Desktop to Windows containers")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(out, `Usage: `+product.Name+` -w <workspace> setup docker [--engine auto|desktop|native] [--linux-only] [--distro NAME] [--port N] [--context NAME] [--yes]

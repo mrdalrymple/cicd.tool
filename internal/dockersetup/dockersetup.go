@@ -1,15 +1,19 @@
-// Package dockersetup prepares a host to run container stages.
+// Package dockersetup checks that a host can run container stages, creates the
+// Docker contexts that reach its engines, and diagnoses what is installed.
 //
 // A Windows host can run Linux and Windows containers at the same time, but
 // Docker Desktop serves only one container OS at a time. So Linux containers
 // always run on a Docker Engine inside WSL 2 that listens on a loopback TCP
 // port, and Windows containers run on a second engine: Docker Desktop's when it
-// is installed, otherwise a Docker Engine for Windows that the setup script
-// installs as a service. A Linux host runs Linux containers only, on its own
-// Docker Engine. Setup is idempotent: every step detects its current state and
-// only acts when something is missing. Steps that need Administrator or root
-// rights are left to the scripts in the scripts directory, which setup points
-// to, so this program never elevates itself.
+// is installed, otherwise a Docker Engine for Windows installed as a service. A
+// Linux host runs Linux containers only, on its own Docker Engine.
+//
+// Installing and configuring engines is not done here. The scripts in the
+// scripts directory do that, and setup prints the exact command when something
+// is missing, so this program never installs software or elevates itself. What
+// setup itself changes is limited to Docker contexts, the saved settings, and
+// switching Docker Desktop to Windows containers (behind a prompt). Setup is
+// idempotent: every step detects its current state and only acts when needed.
 package dockersetup
 
 import (
@@ -33,16 +37,16 @@ import (
 )
 
 const (
-	DefaultContextName    = product.DockerContext
-	DefaultPort           = 2375
-	WindowsContextName    = "desktop-windows" // Docker Desktop's Windows engine context.
-	nativePipe            = "npipe:////./pipe/" + product.Name + "_engine"
-	windowsScript         = `scripts\setup-docker.ps1`
-	linuxScript           = "scripts/setup-docker.sh"
-	pollInterval          = 2 * time.Second
-	linuxReadyTimeout     = 30 * time.Second
-	windowsEngineTimeout  = 3 * time.Minute
-	dockerInstallerSource = "https://get.docker.com"
+	DefaultContextName   = product.DockerContext
+	DefaultPort          = 2375
+	WindowsContextName   = "desktop-windows" // Docker Desktop's Windows engine context.
+	nativePipe           = "npipe:////./pipe/" + product.Name + "_engine"
+	windowsScript        = `scripts\setup-docker.ps1`
+	linuxScript          = "scripts/setup-docker.sh"
+	wslScript            = `scripts\setup-docker-wsl.ps1`
+	pollInterval         = 2 * time.Second
+	linuxReadyTimeout    = 30 * time.Second
+	windowsEngineTimeout = 3 * time.Minute
 )
 
 // Runner runs a command and returns its combined output. stdin may be empty.
@@ -214,7 +218,7 @@ func (s *setup) setupWindows(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 	s.say("Linux engine: WSL distro %q", distro)
-	if err := s.prepareWSLEngine(ctx, distro); err != nil {
+	if err := s.checkWSLEngine(ctx, distro); err != nil {
 		return Result{}, err
 	}
 	if err := s.configureLinuxContext(ctx); err != nil {
@@ -248,7 +252,7 @@ func (s *setup) setupNativeWindows(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 	s.say("Linux engine: WSL distro %q", distro)
-	if err := s.prepareWSLEngine(ctx, distro); err != nil {
+	if err := s.checkWSLEngine(ctx, distro); err != nil {
 		return Result{}, err
 	}
 	if err := s.configureLinuxContext(ctx); err != nil {
@@ -422,35 +426,12 @@ func pickDistro(distros []distroInfo, wanted string) (distroInfo, error) {
 const probeScript = `
 printf 'systemd=%s\n' "$([ "$(ps -p 1 -o comm= 2>/dev/null)" = systemd ] && echo yes || echo no)"
 docker_path=$(command -v docker 2>/dev/null || true)
+case "$docker_path" in /mnt/*) docker_path="" ;; esac
 printf 'docker=%s\n' "${docker_path:-none}"
 resolved=$([ -n "$docker_path" ] && readlink -f "$docker_path" || true)
 case "$resolved" in *docker-desktop*) echo desktop_integration=yes ;; *) echo desktop_integration=no ;; esac
 printf 'daemon_hosts=%s\n' "$(grep -qs '"hosts"' /etc/docker/daemon.json && echo yes || echo no)"
 printf 'listening=%s\n' "$(ss -ltn 2>/dev/null | grep -q "127.0.0.1:$1 " && echo yes || echo no)"
-`
-
-// configureScript writes the systemd drop-in so dockerd listens on loopback TCP
-// in addition to its socket. The stock unit passes -H fd://, and a second "hosts"
-// source in daemon.json would stop dockerd from starting, so the drop-in replaces
-// ExecStart instead. It restarts dockerd only when something changed.
-const configureScript = `
-set -eu
-dropin=/etc/systemd/system/docker.service.d/wsl-tcp.conf
-mkdir -p "$(dirname "$dropin")"
-cat > "$dropin.new" <<EOF
-# Managed by ` + product.Name + ` setup docker.
-[Service]
-ExecStart=
-ExecStart=/usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://127.0.0.1:$1 --containerd=/run/containerd/containerd.sock
-EOF
-changed=no
-if ! cmp -s "$dropin.new" "$dropin" 2>/dev/null; then mv "$dropin.new" "$dropin"; changed=yes; else rm -f "$dropin.new"; fi
-systemctl daemon-reload
-systemctl enable docker >/dev/null 2>&1 || true
-if [ "$changed" = yes ] || ! systemctl is-active --quiet docker; then systemctl restart docker; fi
-for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && exit 0; sleep 1; done
-echo "Docker Engine did not become ready in WSL; see: wsl -d $DISTRO -u root -- journalctl -u docker -n 50" >&2
-exit 1
 `
 
 type probe map[string]string
@@ -459,10 +440,6 @@ type probe map[string]string
 func inDistro(ctx context.Context, runner Runner, distro, script string, args ...string) ([]byte, error) {
 	command := append([]string{"-d", distro, "-u", "root", "--", "bash", "-s", "--"}, args...)
 	return runner.Run(ctx, strings.ReplaceAll(script, "\r", ""), "wsl.exe", command...)
-}
-
-func (s *setup) wsl(ctx context.Context, distro, script string, args ...string) ([]byte, error) {
-	return inDistro(ctx, s.Runner, distro, script, args...)
 }
 
 func (s *setup) probe(ctx context.Context, distro string) (probe, error) {
@@ -485,52 +462,40 @@ func probeDistro(ctx context.Context, runner Runner, distro string, port int) (p
 	return facts, nil
 }
 
-func (s *setup) prepareWSLEngine(ctx context.Context, distro string) error {
+// checkWSLEngine reads the distro's Docker state and does nothing else. Making
+// it ready (installing Docker, turning on systemd, opening the loopback port) is
+// done by scripts\setup-docker-wsl.ps1, which this prints the command for.
+func (s *setup) checkWSLEngine(ctx context.Context, distro string) error {
 	facts, err := s.probe(ctx, distro)
 	if err != nil {
 		return err
 	}
-	if facts["systemd"] != "yes" {
-		if err := s.require(fmt.Sprintf("Enable systemd in %q (edits /etc/wsl.conf and restarts that distro)?", distro),
-			"systemd is required in the WSL distro; enable it with `[boot] systemd=true` in /etc/wsl.conf"); err != nil {
-			return err
-		}
-		enable := `grep -qs '^systemd *= *true' /etc/wsl.conf || printf '\n[boot]\nsystemd=true\n' >> /etc/wsl.conf`
-		if _, err := s.wsl(ctx, distro, enable); err != nil {
-			return fmt.Errorf("enable systemd: %w", err)
-		}
-		if _, err := s.Runner.Run(ctx, "", "wsl.exe", "--terminate", distro); err != nil {
-			return fmt.Errorf("restart WSL distro: %w", err)
-		}
-		if facts, err = s.probe(ctx, distro); err != nil {
-			return err
-		}
-		if facts["systemd"] != "yes" {
-			return fmt.Errorf("systemd is still not running in %q after restart; check /etc/wsl.conf", distro)
-		}
-	}
+	// These are conflicts to resolve by choice, not steps the script can finish.
 	if facts["desktop_integration"] == "yes" {
 		return fmt.Errorf("Docker Desktop WSL integration is enabled for %q and provides its own docker command there; "+
 			"turn it off under Docker Desktop > Settings > Resources > WSL integration, or choose another distro with --distro", distro)
 	}
 	if facts["daemon_hosts"] == "yes" {
-		return fmt.Errorf("/etc/docker/daemon.json in %q sets \"hosts\", which conflicts with the listener setup adds; remove that key, then retry", distro)
+		return fmt.Errorf("/etc/docker/daemon.json in %q sets \"hosts\", which conflicts with the listener the engine needs; remove that key, then retry", distro)
+	}
+	var missing []string
+	if facts["systemd"] != "yes" {
+		missing = append(missing, "systemd is not running in the distro")
 	}
 	if facts["docker"] == "none" {
-		if err := s.require(fmt.Sprintf("Docker Engine is not installed in %q. Download and run %s as root there?", distro, dockerInstallerSource),
-			"Docker Engine is required in the WSL distro"); err != nil {
-			return err
-		}
-		s.say("Installing Docker Engine in %q (this can take a few minutes)...", distro)
-		install := fmt.Sprintf("set -eu\ncurl -fsSL %s | sh >&2\n", dockerInstallerSource)
-		if _, err := s.wsl(ctx, distro, install); err != nil {
-			return fmt.Errorf("install Docker Engine: %w", err)
-		}
+		missing = append(missing, "Docker Engine is not installed in the distro")
 	}
-	s.say("Configuring Docker Engine to listen on 127.0.0.1:%d...", s.Port)
-	if _, err := s.wsl(ctx, distro, "export DISTRO="+distro+"\n"+configureScript, strconv.Itoa(s.Port)); err != nil {
-		return fmt.Errorf("configure Docker Engine in WSL: %w", err)
+	if facts["listening"] != "yes" {
+		missing = append(missing, fmt.Sprintf("Docker Engine is not listening on 127.0.0.1:%d", s.Port))
 	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the Linux engine in WSL distro %q is not ready:\n  - %s\n\n"+
+			"Set it up from the source checkout (no Administrator rights needed):\n\n"+
+			"    powershell -ExecutionPolicy Bypass -File %s -Distro %q -Port %d\n\n"+
+			"then run `%s setup docker` again",
+			distro, strings.Join(missing, "\n  - "), wslScript, distro, s.Port, product.Name)
+	}
+	s.say("Linux engine in %q is installed and listening on 127.0.0.1:%d.", distro, s.Port)
 	return nil
 }
 
