@@ -1,11 +1,17 @@
-// Package credentials resolves named credentials from pluggable secret
-// providers. The control repo declares each credential (name, type, provider,
-// references, who may use it); values never appear in configuration, logs or
-// build metadata. Only the controller resolves; consumers receive values.
+// Package credentials resolves credentials from named stores. The control repo
+// declares the stores (a type, who may read them, and the credentials each
+// holds); values never appear in configuration, logs or build metadata. Only
+// the controller resolves; consumers receive values.
+//
+// A credential is addressed as "<store>/<id>". A store is either internal
+// (read only by the controller's own flows) or for pipelines (read by stages of
+// the repositories that name it), never both, so a pipeline can never reach a
+// controller secret.
 package credentials
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -47,58 +53,167 @@ func (t Type) Fields() ([]string, error) {
 	return nil, fmt.Errorf("unknown credential type %q (want token, basic or file)", t)
 }
 
-// Definition is one credential as declared in the control repo. It holds
-// references, never values.
-type Definition struct {
-	Name     string `yaml:"-"`
-	Type     Type   `yaml:"type"`
-	Provider string `yaml:"provider"`
-	// Refs maps a field to the provider reference for it. The built-in
-	// provider derives "<name>/<field>" when a field has no reference.
+// Store types.
+const (
+	StoreBuiltin = "builtin" // the encrypted store in the workspace
+	StoreEnv     = "env"     // environment variables of the controller
+)
+
+// Use says who may read a store.
+type Use string
+
+const (
+	// UseInternal stores are read only by the controller's own flows.
+	UseInternal Use = "internal"
+	// UsePipelines stores are read by the stages of repositories that name them.
+	UsePipelines Use = "pipelines"
+)
+
+var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// ValidID reports whether a store name or credential id is usable. A slash is
+// never part of one, because "<store>/<id>" is how they are addressed.
+func ValidID(id string) bool { return identifier.MatchString(id) }
+
+// Ref names one credential in one store.
+type Ref struct {
+	Store      string `yaml:"store" json:"store"`
+	Credential string `yaml:"credential" json:"credential"`
+}
+
+func (r Ref) String() string { return r.Store + "/" + r.Credential }
+
+// ParseRef reads "<store>/<id>".
+func ParseRef(text string) (Ref, error) {
+	store, id, ok := strings.Cut(text, "/")
+	if !ok || !ValidID(store) || !ValidID(id) {
+		return Ref{}, fmt.Errorf("credential %q must be <store>/<id>, each made of letters, numbers, dots, underscores and hyphens", text)
+	}
+	return Ref{Store: store, Credential: id}, nil
+}
+
+// KeyConfig gives one built-in store its own encryption key, separate from the
+// workspace's shared master key. Nothing falls back to the shared key.
+type KeyConfig struct {
+	// Env is the variable holding the base64 key.
+	Env string `yaml:"env,omitempty"`
+	// File is a file holding it; it is created on the first `secret set` when
+	// absent and Env is not set.
+	File string `yaml:"file,omitempty"`
+}
+
+// Credential is one credential a store holds. It declares what the value is,
+// never the value.
+type Credential struct {
+	ID   string `yaml:"-"`
+	Type Type   `yaml:"type"`
+	// Refs maps a field to its key inside the store. The env store needs one
+	// per field (the variable name); the built-in store derives "<id>/<field>".
 	Refs map[string]string `yaml:"refs,omitempty"`
-	// Allowed lists the repositories or pipelines that may request this
-	// credential from a stage. Empty means nobody (default deny).
-	Allowed []string `yaml:"allowed,omitempty"`
-	// Env overrides the environment variable injected for a field.
+	// Env overrides the environment variable a stage receives for a field.
 	Env map[string]string `yaml:"env,omitempty"`
 }
 
-// Validate reports a malformed definition.
-func (d Definition) Validate() error {
-	if d.Name == "" {
-		return fmt.Errorf("credential has no name")
+// StoreDefinition is a credential store as declared in the control repo.
+type StoreDefinition struct {
+	Name        string                `yaml:"-"`
+	Type        string                `yaml:"type"`
+	Use         Use                   `yaml:"use"`
+	Key         *KeyConfig            `yaml:"key,omitempty"`
+	Credentials map[string]Credential `yaml:"credentials,omitempty"`
+}
+
+// Validate reports a malformed store.
+func (s StoreDefinition) Validate() error {
+	if !ValidID(s.Name) {
+		return fmt.Errorf("credential store name %q must be made of letters, numbers, dots, underscores and hyphens", s.Name)
 	}
-	fields, err := d.Type.Fields()
-	if err != nil {
-		return fmt.Errorf("credential %q: %w", d.Name, err)
+	switch s.Type {
+	case StoreBuiltin, StoreEnv:
+	case "":
+		return fmt.Errorf("credential store %q has no type (want %s or %s)", s.Name, StoreBuiltin, StoreEnv)
+	default:
+		return fmt.Errorf("credential store %q has unknown type %q (want %s or %s)", s.Name, s.Type, StoreBuiltin, StoreEnv)
 	}
-	if d.Provider == "" {
-		return fmt.Errorf("credential %q has no provider", d.Name)
+	if s.Use != UseInternal && s.Use != UsePipelines {
+		return fmt.Errorf("credential store %q: use must be %s or %s, not %q", s.Name, UseInternal, UsePipelines, s.Use)
 	}
-	known := map[string]bool{}
-	for _, f := range fields {
-		known[f] = true
-	}
-	for field := range d.Refs {
-		if !known[field] {
-			return fmt.Errorf("credential %q: type %s has no field %q", d.Name, d.Type, field)
+	if s.Key != nil {
+		if s.Type != StoreBuiltin {
+			return fmt.Errorf("credential store %q: key only applies to a %s store", s.Name, StoreBuiltin)
+		}
+		if s.Key.Env == "" && s.Key.File == "" {
+			return fmt.Errorf("credential store %q: key needs env or file", s.Name)
 		}
 	}
-	for field := range d.Env {
-		if !known[field] {
-			return fmt.Errorf("credential %q: type %s has no field %q to name an environment variable for", d.Name, d.Type, field)
+	for id, c := range s.Credentials {
+		c.ID = id
+		if err := s.validateCredential(c); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
+func (s StoreDefinition) validateCredential(c Credential) error {
+	if !ValidID(c.ID) {
+		return fmt.Errorf("credential store %q: credential id %q must be made of letters, numbers, dots, underscores and hyphens", s.Name, c.ID)
+	}
+	fields, err := c.Type.Fields()
+	if err != nil {
+		return fmt.Errorf("credential %s/%s: %w", s.Name, c.ID, err)
+	}
+	known := map[string]bool{}
+	for _, f := range fields {
+		known[f] = true
+	}
+	for field := range c.Refs {
+		if !known[field] {
+			return fmt.Errorf("credential %s/%s: type %s has no field %q", s.Name, c.ID, c.Type, field)
+		}
+	}
+	for field := range c.Env {
+		if !known[field] {
+			return fmt.Errorf("credential %s/%s: type %s has no field %q to name an environment variable for", s.Name, c.ID, c.Type, field)
+		}
+	}
+	switch s.Type {
+	case StoreEnv:
+		for _, f := range fields {
+			if c.Refs[f] == "" {
+				return fmt.Errorf("credential %s/%s: an env store needs refs.%s, the variable that holds it", s.Name, c.ID, f)
+			}
+		}
+	case StoreBuiltin:
+		if len(c.Refs) > 0 {
+			return fmt.Errorf("credential %s/%s: a builtin store keeps values under <id>/<field>, so refs does not apply", s.Name, c.ID)
+		}
+	}
+	return nil
+}
+
+// Declared returns the credential with this id, if the store holds it.
+func (s StoreDefinition) Declared(id string) (Credential, bool) {
+	c, ok := s.Credentials[id]
+	c.ID = id
+	return c, ok
+}
+
+// RefFor is the key inside the store for one field of a credential.
+func (s StoreDefinition) RefFor(c Credential, field string) string {
+	if ref := c.Refs[field]; ref != "" {
+		return ref
+	}
+	return c.ID + "/" + field
+}
+
 // EnvName is the environment variable a field is injected as: the override, or
-// <NAME>_<FIELD> with the name upper-cased and non-alphanumerics as underscores.
-func (d Definition) EnvName(field string) string {
-	if name := d.Env[field]; name != "" {
+// <ID>_<FIELD> with the id upper-cased and non-alphanumerics as underscores.
+func (c Credential) EnvName(field string) string {
+	if name := c.Env[field]; name != "" {
 		return name
 	}
-	return envSafe(d.Name) + "_" + strings.ToUpper(field)
+	return envSafe(c.ID) + "_" + strings.ToUpper(field)
 }
 
 func envSafe(s string) string {
@@ -109,6 +224,24 @@ func envSafe(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// Config is the control repo's credential stores and which stores each
+// repository may read from its pipelines.
+type Config struct {
+	Stores []StoreDefinition
+	// RepoStores returns the stores a repository (by URL) names; nil means none.
+	RepoStores func(repoURL string) []string
+}
+
+// Store finds a store by name.
+func (c Config) Store(name string) (StoreDefinition, bool) {
+	for _, s := range c.Stores {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return StoreDefinition{}, false
 }
 
 // Consumer says who asks for a credential. A stage consumer has Repo set; an
@@ -136,7 +269,8 @@ const (
 	OutcomeFailed   = "failed"
 )
 
-// Event is one audit record. It never contains a value.
+// Event is one audit record. It never contains a value. Credential is the
+// "<store>/<id>" address.
 type Event struct {
 	Time       time.Time
 	Credential string
@@ -150,114 +284,141 @@ type Recorder interface {
 	Record(Event)
 }
 
-// Resolver resolves definitions through providers.
+// ProviderFor builds the provider that reads one store.
+type ProviderFor func(StoreDefinition) (SecretProvider, error)
+
+// Resolver resolves credentials through the providers of their stores.
 type Resolver struct {
-	providers map[string]SecretProvider
-	defs      map[string]Definition
+	cfg       Config
+	providers ProviderFor
 	recorder  Recorder
 	now       func() time.Time
 }
 
-// NewResolver validates the definitions and builds a resolver. Every
-// definition must name a registered provider.
-func NewResolver(providers map[string]SecretProvider, defs []Definition, recorder Recorder) (*Resolver, error) {
-	r := &Resolver{providers: providers, defs: map[string]Definition{}, recorder: recorder, now: time.Now}
-	for _, d := range defs {
-		if err := d.Validate(); err != nil {
+// NewResolver validates the configuration and builds a resolver.
+func NewResolver(cfg Config, providers ProviderFor, recorder Recorder) (*Resolver, error) {
+	seen := map[string]bool{}
+	for _, s := range cfg.Stores {
+		if err := s.Validate(); err != nil {
 			return nil, err
 		}
-		if _, dup := r.defs[d.Name]; dup {
-			return nil, fmt.Errorf("credential %q is defined twice", d.Name)
+		if seen[s.Name] {
+			return nil, fmt.Errorf("credential store %q is defined twice", s.Name)
 		}
-		if providers[d.Provider] == nil {
-			return nil, fmt.Errorf("credential %q uses provider %q, which is not configured", d.Name, d.Provider)
-		}
-		r.defs[d.Name] = d
+		seen[s.Name] = true
 	}
-	return r, nil
+	return &Resolver{cfg: cfg, providers: providers, recorder: recorder, now: time.Now}, nil
 }
 
-func (r *Resolver) record(name string, c Consumer, outcome, detail string) {
+func (r *Resolver) record(ref string, c Consumer, outcome, detail string) {
 	if r.recorder != nil {
-		r.recorder.Record(Event{Time: r.now(), Credential: name, Consumer: c, Outcome: outcome, Detail: detail})
+		r.recorder.Record(Event{Time: r.now(), Credential: ref, Consumer: c, Outcome: outcome, Detail: detail})
 	}
 }
 
-// resolveFields reads every field of a definition from its provider.
-func (r *Resolver) resolveFields(d Definition) (map[string]string, error) {
-	fields, _ := d.Type.Fields()
-	provider := r.providers[d.Provider]
+// find returns the store and credential a reference names.
+func (r *Resolver) find(ref Ref) (StoreDefinition, Credential, error) {
+	store, ok := r.cfg.Store(ref.Store)
+	if !ok {
+		return store, Credential{}, fmt.Errorf("credential store %q is not defined in the control repo", ref.Store)
+	}
+	c, ok := store.Declared(ref.Credential)
+	if !ok {
+		return store, c, fmt.Errorf("credential store %q declares no credential %q", ref.Store, ref.Credential)
+	}
+	return store, c, nil
+}
+
+// resolveFields reads every field of a credential from its store.
+func (r *Resolver) resolveFields(s StoreDefinition, c Credential) (map[string]string, error) {
+	provider, err := r.providers(s)
+	if err != nil {
+		return nil, fmt.Errorf("credential store %q: %w", s.Name, err)
+	}
+	fields, _ := c.Type.Fields()
 	values := make(map[string]string, len(fields))
 	for _, field := range fields {
-		ref := d.Refs[field]
-		if ref == "" {
-			if d.Provider == ProviderEnv {
-				return nil, fmt.Errorf("credential %q: provider env needs a reference for field %q", d.Name, field)
-			}
-			ref = d.Name + "/" + field
-		}
-		value, err := provider.Resolve(ref)
+		value, err := provider.Resolve(s.RefFor(c, field))
 		if err != nil {
-			return nil, fmt.Errorf("credential %q field %q (provider %s): %w", d.Name, field, d.Provider, err)
+			return nil, fmt.Errorf("credential %s/%s field %q (store type %s): %w", s.Name, c.ID, field, s.Type, err)
 		}
 		values[field] = value
 	}
 	return values, nil
 }
 
-// Internal resolves a credential for a controller flow, which is trusted and
-// not subject to the Allowed list. The caller names the role and the expected
-// type; a mismatch is an error.
-func (r *Resolver) Internal(role, name string, want Type) (map[string]string, error) {
+// Internal resolves a credential for a controller flow. Only an internal store
+// may be read this way, so a pipeline store cannot hold a controller secret by
+// accident. The caller names the role and the expected type; a mismatch is an
+// error.
+func (r *Resolver) Internal(role string, ref Ref, want Type) (map[string]string, error) {
 	c := Consumer{Role: role}
-	d, ok := r.defs[name]
-	if !ok {
-		r.record(name, c, OutcomeFailed, "not defined")
-		return nil, fmt.Errorf("credential %q is not defined in the control repo", name)
-	}
-	if d.Type != want {
-		r.record(name, c, OutcomeFailed, "wrong type")
-		return nil, fmt.Errorf("credential %q is type %s, but %s needs type %s", name, d.Type, role, want)
-	}
-	values, err := r.resolveFields(d)
+	address := ref.String()
+	store, cred, err := r.find(ref)
 	if err != nil {
-		r.record(name, c, OutcomeFailed, "unresolved")
+		r.record(address, c, OutcomeFailed, "not defined")
 		return nil, err
 	}
-	r.record(name, c, OutcomeResolved, "")
+	if store.Use != UseInternal {
+		r.record(address, c, OutcomeDenied, "store is not internal")
+		return nil, fmt.Errorf("credential store %q is for pipelines; %s may only read an internal store", ref.Store, role)
+	}
+	if cred.Type != want {
+		r.record(address, c, OutcomeFailed, "wrong type")
+		return nil, fmt.Errorf("credential %s is type %s, but %s needs type %s", address, cred.Type, role, want)
+	}
+	values, err := r.resolveFields(store, cred)
+	if err != nil {
+		r.record(address, c, OutcomeFailed, "unresolved")
+		return nil, err
+	}
+	r.record(address, c, OutcomeResolved, "")
 	return values, nil
 }
 
-// StageEnv resolves the named credentials for one stage and returns the
-// environment variables to inject into that stage only. All credentials are
-// resolved before any is returned: one failure fails the whole stage. A
-// credential the consumer's repository or pipeline may not use is denied.
+// StageEnv resolves the requested "<store>/<id>" credentials for one stage and
+// returns the environment variables to inject into that stage only. All are
+// resolved before any is returned: one failure fails the whole stage. A store
+// is readable only if it is for pipelines and the stage's repository names it.
 func (r *Resolver) StageEnv(c Consumer, names []string) (map[string]string, error) {
+	var granted []string
+	if r.cfg.RepoStores != nil {
+		granted = r.cfg.RepoStores(c.Repo)
+	}
 	env := map[string]string{}
 	for _, name := range names {
-		d, ok := r.defs[name]
-		if !ok {
+		ref, err := ParseRef(name)
+		if err != nil {
+			r.record(name, c, OutcomeFailed, "malformed")
+			return nil, fmt.Errorf("stage requests %w", err)
+		}
+		store, cred, err := r.find(ref)
+		if err != nil {
 			r.record(name, c, OutcomeFailed, "not defined")
-			return nil, fmt.Errorf("stage requests credential %q, which is not defined in the control repo", name)
+			return nil, fmt.Errorf("stage requests credential %s: %w", name, err)
 		}
-		if !d.allows(c) {
-			r.record(name, c, OutcomeDenied, "not in allowed list")
-			return nil, fmt.Errorf("credential %q may not be used by repo %q pipeline %q", name, c.Repo, c.Pipeline)
+		if store.Use != UsePipelines {
+			r.record(name, c, OutcomeDenied, "store is internal")
+			return nil, fmt.Errorf("credential store %q is internal and cannot be read by a pipeline", ref.Store)
 		}
-		if d.Type == TypeFile {
+		if !contains(granted, ref.Store) {
+			r.record(name, c, OutcomeDenied, "repository does not name the store")
+			return nil, fmt.Errorf("repository %q does not use credential store %q; add it to that repository's credential_stores in the control repo", c.Repo, ref.Store)
+		}
+		if cred.Type == TypeFile {
 			r.record(name, c, OutcomeFailed, "file injection not built")
-			return nil, fmt.Errorf("credential %q is type file, which cannot be injected into a stage yet", name)
+			return nil, fmt.Errorf("credential %s is type file, which cannot be injected into a stage yet", name)
 		}
-		values, err := r.resolveFields(d)
+		values, err := r.resolveFields(store, cred)
 		if err != nil {
 			r.record(name, c, OutcomeFailed, "unresolved")
 			return nil, err
 		}
 		for field, value := range values {
-			key := d.EnvName(field)
+			key := cred.EnvName(field)
 			if _, taken := env[key]; taken {
 				r.record(name, c, OutcomeFailed, "environment variable clash")
-				return nil, fmt.Errorf("credential %q injects %s, which another requested credential already injects", name, key)
+				return nil, fmt.Errorf("credential %s injects %s, which another requested credential already injects; name one of them with env", name, key)
 			}
 			env[key] = value
 		}
@@ -266,43 +427,45 @@ func (r *Resolver) StageEnv(c Consumer, names []string) (map[string]string, erro
 	return env, nil
 }
 
-func (d Definition) allows(c Consumer) bool {
-	for _, a := range d.Allowed {
-		if a != "" && (a == c.Repo || a == c.RepoName || a == c.Pipeline) {
+func contains(list []string, want string) bool {
+	for _, item := range list {
+		if item == want {
 			return true
 		}
 	}
 	return false
 }
 
-// Names lists the defined credential names, sorted.
+// Names lists the "<store>/<id>" addresses that are declared, sorted.
 func (r *Resolver) Names() []string {
-	names := make([]string, 0, len(r.defs))
-	for n := range r.defs {
-		names = append(names, n)
+	var names []string
+	for _, s := range r.cfg.Stores {
+		for id := range s.Credentials {
+			names = append(names, s.Name+"/"+id)
+		}
 	}
 	sort.Strings(names)
 	return names
 }
 
-// Live resolves against the definitions as they are now. Definitions come from
-// the control repo, which changes while the program runs, so each call reads
-// them again instead of holding a resolver built at startup.
+// Live resolves against the configuration as it is now. It comes from the
+// control repo, which changes while the program runs, so each call reads it
+// again instead of holding a resolver built at startup.
 type Live struct {
-	Providers   map[string]SecretProvider
-	Definitions func() ([]Definition, error)
-	Recorder    Recorder
+	Config   func() (Config, error)
+	Provider ProviderFor
+	Recorder Recorder
 }
 
 func (l Live) resolver() (*Resolver, error) {
-	defs, err := l.Definitions()
+	cfg, err := l.Config()
 	if err != nil {
-		return nil, fmt.Errorf("read credential definitions: %w", err)
+		return nil, fmt.Errorf("read credential stores: %w", err)
 	}
-	return NewResolver(l.Providers, defs, l.Recorder)
+	return NewResolver(cfg, l.Provider, l.Recorder)
 }
 
-// StageEnv is Resolver.StageEnv over the current definitions.
+// StageEnv is Resolver.StageEnv over the current configuration.
 func (l Live) StageEnv(c Consumer, names []string) (map[string]string, error) {
 	r, err := l.resolver()
 	if err != nil {
@@ -311,11 +474,11 @@ func (l Live) StageEnv(c Consumer, names []string) (map[string]string, error) {
 	return r.StageEnv(c, names)
 }
 
-// Internal is Resolver.Internal over the current definitions.
-func (l Live) Internal(role, name string, want Type) (map[string]string, error) {
+// Internal is Resolver.Internal over the current configuration.
+func (l Live) Internal(role string, ref Ref, want Type) (map[string]string, error) {
 	r, err := l.resolver()
 	if err != nil {
 		return nil, err
 	}
-	return r.Internal(role, name, want)
+	return r.Internal(role, ref, want)
 }

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -47,16 +46,21 @@ type Registry struct {
 	SourceLinks []sourcelink.Pattern `yaml:"source_links,omitempty"`
 	// PackageStorage says how packages are stored and downloaded.
 	PackageStorage packagestore.Settings `yaml:"package_storage,omitempty"`
-	// Credentials declares each credential by name: its type, where its value
-	// lives and who may use it. It holds references, never values.
-	Credentials  map[string]credentials.Definition `yaml:"credentials,omitempty"`
-	Repositories []Registration                    `yaml:"repositories"`
+	// CredentialStores declares where credentials live: each store's type, who
+	// may read it, and the credentials it holds. It holds references, never values.
+	CredentialStores map[string]credentials.StoreDefinition `yaml:"credential_stores,omitempty"`
+	// InternalCredentials names the credentials the controller's own flows use.
+	InternalCredentials InternalCredentials `yaml:"internal_credentials,omitempty"`
+	Repositories        []Registration      `yaml:"repositories"`
 }
 
 type Registration struct {
 	URL string `yaml:"url"`
 	// ImagePath replaces the URL-derived part of the repository's image names.
 	ImagePath string `yaml:"image_path,omitempty"`
+	// CredentialStores names the stores this repository's pipelines may read.
+	// A repository that names none can use no credentials.
+	CredentialStores []string `yaml:"credential_stores,omitempty"`
 }
 
 type DuplicateRegistration struct {
@@ -210,21 +214,6 @@ func (r *Repository) PackagePolicy(name string) (packagestore.Policy, error) {
 		return packagestore.Policy{}, err
 	}
 	return registry.PackageStorage.For(name), nil
-}
-
-// CredentialDefinitions returns the credentials the control repo declares,
-// sorted by name.
-func (r *Repository) CredentialDefinitions() ([]credentials.Definition, error) {
-	registry, _, err := r.cachedRegistry()
-	if err != nil {
-		return nil, err
-	}
-	definitions := make([]credentials.Definition, 0, len(registry.Credentials))
-	for _, definition := range registry.Credentials {
-		definitions = append(definitions, definition)
-	}
-	sort.Slice(definitions, func(i, j int) bool { return definitions[i].Name < definitions[j].Name })
-	return definitions, nil
 }
 
 // ConversionLimit returns how many downloads to convert at once, or 0 when the
@@ -395,12 +384,8 @@ func readRegistry(path string) (Registry, error) {
 	if err := validateImageConfig(registry); err != nil {
 		return Registry{}, fmt.Errorf("control repo registry %q: %w", path, err)
 	}
-	for name, definition := range registry.Credentials {
-		definition.Name = name
-		if err := definition.Validate(); err != nil {
-			return Registry{}, fmt.Errorf("control repo registry %q: %w", path, err)
-		}
-		registry.Credentials[name] = definition
+	if err := validateCredentialConfig(&registry); err != nil {
+		return Registry{}, fmt.Errorf("control repo registry %q: %w", path, err)
 	}
 	return registry, nil
 }

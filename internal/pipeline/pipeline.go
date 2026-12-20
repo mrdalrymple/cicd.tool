@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"app/internal/credentials"
 	"app/internal/imagename"
 	"app/internal/pkgref"
 )
@@ -141,8 +142,8 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 		}
 		seenCredential := map[string]bool{}
 		for _, credential := range raw.Credentials {
-			if !validIdentifier(credential) {
-				return nil, nil, fmt.Errorf("stage %q credential %q must contain only letters, numbers, underscores, and hyphens", name, credential)
+			if _, err := credentials.ParseRef(credential); err != nil {
+				return nil, nil, fmt.Errorf("stage %q: %w", name, err)
 			}
 			if seenCredential[credential] {
 				return nil, nil, fmt.Errorf("stage %q lists credential %q more than once", name, credential)

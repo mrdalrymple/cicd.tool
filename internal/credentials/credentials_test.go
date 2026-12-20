@@ -19,30 +19,49 @@ type recorder struct{ events []Event }
 
 func (r *recorder) Record(e Event) { r.events = append(r.events, e) }
 
+// testConfig has an internal store, a pipeline store, and one repo that names
+// the pipeline store.
+func testConfig() Config {
+	return Config{
+		Stores: []StoreDefinition{
+			{Name: "internal", Type: StoreBuiltin, Use: UseInternal, Credentials: map[string]Credential{
+				"webhook": {Type: TypeToken},
+			}},
+			{Name: "team", Type: StoreBuiltin, Use: UsePipelines, Credentials: map[string]Credential{
+				"artifactory-publish": {Type: TypeBasic},
+				"kube":                {Type: TypeFile},
+			}},
+		},
+		RepoStores: func(repo string) []string {
+			if repo == "repo-a" {
+				return []string{"team"}
+			}
+			return nil
+		},
+	}
+}
+
+func fakeStores() ProviderFor {
+	values := fakeProvider{
+		"artifactory-publish/username": "alice",
+		"artifactory-publish/password": "s3cret-pw",
+		"webhook/token":                "hook-secret",
+	}
+	return func(StoreDefinition) (SecretProvider, error) { return values, nil }
+}
+
 func newTestResolver(t *testing.T, rec Recorder) *Resolver {
 	t.Helper()
-	r, err := NewResolver(
-		map[string]SecretProvider{"fake": fakeProvider{
-			"artifactory-publish/username": "alice",
-			"artifactory-publish/password": "s3cret-pw",
-			"webhook/token":                "hook-secret",
-		}},
-		[]Definition{
-			{Name: "artifactory-publish", Type: TypeBasic, Provider: "fake", Allowed: []string{"repo-a"}},
-			{Name: "webhook", Type: TypeToken, Provider: "fake"},
-			{Name: "kube", Type: TypeFile, Provider: "fake", Allowed: []string{"repo-a"}},
-		},
-		rec,
-	)
+	r, err := NewResolver(testConfig(), fakeStores(), rec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-func TestStageEnvInjectsDeclaredCredentialForAllowedRepo(t *testing.T) {
+func TestStageEnvInjectsCredentialFromAStoreTheRepoNames(t *testing.T) {
 	r := newTestResolver(t, nil)
-	env, err := r.StageEnv(Consumer{Repo: "repo-a", Stage: "publish"}, []string{"artifactory-publish"})
+	env, err := r.StageEnv(Consumer{Repo: "repo-a", Stage: "publish"}, []string{"team/artifactory-publish"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,16 +70,30 @@ func TestStageEnvInjectsDeclaredCredentialForAllowedRepo(t *testing.T) {
 	}
 }
 
-func TestStageEnvDeniesByDefaultAndRecordsDenial(t *testing.T) {
+func TestAPipelineCanNeverReachAnInternalStoreEvenIfItsRepoNamesIt(t *testing.T) {
+	rec := &recorder{}
+	cfg := testConfig()
+	cfg.RepoStores = func(string) []string { return []string{"internal", "team"} }
+	r, err := NewResolver(cfg, fakeStores(), rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.StageEnv(Consumer{Repo: "repo-a"}, []string{"internal/webhook"}); err == nil || !strings.Contains(err.Error(), "internal") {
+		t.Fatalf("error = %v, want the internal store refused", err)
+	}
+	if len(rec.events) != 1 || rec.events[0].Outcome != OutcomeDenied || rec.events[0].Credential != "internal/webhook" {
+		t.Fatalf("events = %+v", rec.events)
+	}
+}
+
+func TestStageEnvDeniesAStoreTheRepoDoesNotName(t *testing.T) {
 	rec := &recorder{}
 	r := newTestResolver(t, rec)
-	for _, name := range []string{"artifactory-publish", "webhook"} {
-		consumer := Consumer{Repo: "repo-b", Pipeline: "p"}
-		if _, err := r.StageEnv(consumer, []string{name}); err == nil {
-			t.Fatalf("repo-b got %s", name)
-		}
+	_, err := r.StageEnv(Consumer{Repo: "repo-b"}, []string{"team/artifactory-publish"})
+	if err == nil || !strings.Contains(err.Error(), "credential_stores") {
+		t.Fatalf("error = %v, want a pointer to the repo's credential_stores", err)
 	}
-	if len(rec.events) != 2 || rec.events[0].Outcome != OutcomeDenied || rec.events[1].Outcome != OutcomeDenied {
+	if len(rec.events) != 1 || rec.events[0].Outcome != OutcomeDenied {
 		t.Fatalf("events = %+v", rec.events)
 	}
 }
@@ -68,7 +101,7 @@ func TestStageEnvDeniesByDefaultAndRecordsDenial(t *testing.T) {
 func TestStageEnvFailsAsAWholeAndNeverLeaksValuesInErrorsOrEvents(t *testing.T) {
 	rec := &recorder{}
 	r := newTestResolver(t, rec)
-	_, err := r.StageEnv(Consumer{Repo: "repo-a"}, []string{"artifactory-publish", "missing"})
+	_, err := r.StageEnv(Consumer{Repo: "repo-a"}, []string{"team/artifactory-publish", "team/missing"})
 	if err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("error = %v", err)
 	}
@@ -78,88 +111,119 @@ func TestStageEnvFailsAsAWholeAndNeverLeaksValuesInErrorsOrEvents(t *testing.T) 
 			t.Fatalf("event leaks a value: %s", text)
 		}
 	}
-	if _, err := r.StageEnv(Consumer{Repo: "repo-a"}, []string{"kube"}); err == nil {
+	if _, err := r.StageEnv(Consumer{Repo: "repo-a"}, []string{"team/kube"}); err == nil {
 		t.Fatal("file credential injected into a stage")
 	}
-}
-
-func TestStageEnvRejectsClashingVariables(t *testing.T) {
-	r, err := NewResolver(
-		map[string]SecretProvider{"fake": fakeProvider{"a/token": "1", "b/token": "2"}},
-		[]Definition{
-			{Name: "a", Type: TypeToken, Provider: "fake", Allowed: []string{"r"}, Env: map[string]string{FieldToken: "TOKEN"}},
-			{Name: "b", Type: TypeToken, Provider: "fake", Allowed: []string{"r"}, Env: map[string]string{FieldToken: "TOKEN"}},
-		}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.StageEnv(Consumer{Repo: "r"}, []string{"a", "b"}); err == nil {
-		t.Fatal("two credentials injected the same variable")
-	}
-}
-
-func TestInternalChecksTypeAndIgnoresAllowedList(t *testing.T) {
-	r := newTestResolver(t, nil)
-	values, err := r.Internal("webhook", "webhook", TypeToken)
-	if err != nil || values[FieldToken] != "hook-secret" {
-		t.Fatalf("Internal = %v, %v", values, err)
-	}
-	if _, err := r.Internal("webhook", "webhook", TypeBasic); err == nil {
-		t.Fatal("wrong type accepted")
-	}
-	if _, err := r.Internal("webhook", "absent", TypeToken); err == nil {
-		t.Fatal("undefined credential accepted")
-	}
-}
-
-func TestNewResolverRejectsBadDefinitions(t *testing.T) {
-	providers := map[string]SecretProvider{"fake": fakeProvider{}}
-	cases := map[string][]Definition{
-		"unknown type":     {{Name: "x", Type: "pem", Provider: "fake"}},
-		"unknown provider": {{Name: "x", Type: TypeToken, Provider: "nope"}},
-		"no provider":      {{Name: "x", Type: TypeToken}},
-		"bad field":        {{Name: "x", Type: TypeToken, Provider: "fake", Refs: map[string]string{"password": "p"}}},
-		"duplicate":        {{Name: "x", Type: TypeToken, Provider: "fake"}, {Name: "x", Type: TypeToken, Provider: "fake"}},
-	}
-	for name, defs := range cases {
-		if _, err := NewResolver(providers, defs, nil); err == nil {
-			t.Errorf("%s: accepted", name)
+	for _, bad := range []string{"artifactory-publish", "nope/x", "team/", "a/b/c"} {
+		if _, err := r.StageEnv(Consumer{Repo: "repo-a"}, []string{bad}); err == nil {
+			t.Errorf("%q was accepted", bad)
 		}
 	}
 }
 
-func TestEnvProviderRequiresExplicitRefs(t *testing.T) {
-	t.Setenv("MY_TOKEN", "tok")
-	good, err := NewResolver(map[string]SecretProvider{ProviderEnv: Environment{}},
-		[]Definition{{Name: "t", Type: TypeToken, Provider: ProviderEnv, Refs: map[string]string{FieldToken: "MY_TOKEN"}}}, nil)
+func TestStageEnvRejectsClashingVariables(t *testing.T) {
+	cfg := Config{
+		Stores: []StoreDefinition{
+			{Name: "one", Type: StoreBuiltin, Use: UsePipelines, Credentials: map[string]Credential{"a": {Type: TypeToken, Env: map[string]string{FieldToken: "TOKEN"}}}},
+			{Name: "two", Type: StoreBuiltin, Use: UsePipelines, Credentials: map[string]Credential{"a": {Type: TypeToken, Env: map[string]string{FieldToken: "TOKEN"}}}},
+		},
+		RepoStores: func(string) []string { return []string{"one", "two"} },
+	}
+	r, err := NewResolver(cfg, func(StoreDefinition) (SecretProvider, error) { return fakeProvider{"a/token": "1"}, nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, err := good.Internal("x", "t", TypeToken); err != nil || v[FieldToken] != "tok" {
-		t.Fatalf("Internal = %v, %v", v, err)
+	if _, err := r.StageEnv(Consumer{Repo: "r"}, []string{"one/a", "two/a"}); err == nil {
+		t.Fatal("two credentials injected the same variable")
 	}
-	bad, _ := NewResolver(map[string]SecretProvider{ProviderEnv: Environment{}},
-		[]Definition{{Name: "t", Type: TypeToken, Provider: ProviderEnv}}, nil)
-	if _, err := bad.Internal("x", "t", TypeToken); err == nil {
-		t.Fatal("env credential without a reference resolved")
+	// The same id in two stores is fine when they inject different names.
+	cfg.Stores[1].Credentials["a"] = Credential{Type: TypeToken, Env: map[string]string{FieldToken: "OTHER"}}
+	r, _ = NewResolver(cfg, func(StoreDefinition) (SecretProvider, error) { return fakeProvider{"a/token": "1"}, nil }, nil)
+	if env, err := r.StageEnv(Consumer{Repo: "r"}, []string{"one/a", "two/a"}); err != nil || len(env) != 2 {
+		t.Fatalf("env = %v, %v", env, err)
 	}
 }
 
-func TestLiveRereadsDefinitionsOnEveryCall(t *testing.T) {
-	defs := []Definition{}
-	live := Live{
-		Providers:   map[string]SecretProvider{"fake": fakeProvider{"webhook/token": "v1"}},
-		Definitions: func() ([]Definition, error) { return defs, nil },
+func TestInternalNeedsAnInternalStoreAndTheRightType(t *testing.T) {
+	r := newTestResolver(t, nil)
+	values, err := r.Internal("webhook", Ref{"internal", "webhook"}, TypeToken)
+	if err != nil || values[FieldToken] != "hook-secret" {
+		t.Fatalf("Internal = %v, %v", values, err)
 	}
-	if _, err := live.Internal("webhook", "webhook", TypeToken); err == nil {
+	if _, err := r.Internal("webhook", Ref{"internal", "webhook"}, TypeBasic); err == nil {
+		t.Fatal("wrong type accepted")
+	}
+	if _, err := r.Internal("webhook", Ref{"internal", "absent"}, TypeToken); err == nil {
+		t.Fatal("undeclared credential accepted")
+	}
+	if _, err := r.Internal("webhook", Ref{"nope", "webhook"}, TypeToken); err == nil {
+		t.Fatal("undefined store accepted")
+	}
+	if _, err := r.Internal("git-read", Ref{"team", "artifactory-publish"}, TypeBasic); err == nil || !strings.Contains(err.Error(), "internal store") {
+		t.Fatalf("a controller flow read a pipeline store: %v", err)
+	}
+}
+
+func TestStoreValidation(t *testing.T) {
+	cred := map[string]Credential{"x": {Type: TypeToken, Refs: map[string]string{FieldToken: "VAR"}}}
+	cases := map[string]StoreDefinition{
+		"no type":           {Name: "s", Use: UseInternal},
+		"unknown type":      {Name: "s", Type: "cyberark", Use: UseInternal},
+		"no use":            {Name: "s", Type: StoreEnv},
+		"bad use":           {Name: "s", Type: StoreEnv, Use: "everyone", Credentials: cred},
+		"bad name":          {Name: "a/b", Type: StoreEnv, Use: UseInternal},
+		"key on env":        {Name: "s", Type: StoreEnv, Use: UseInternal, Key: &KeyConfig{Env: "K"}},
+		"empty key":         {Name: "s", Type: StoreBuiltin, Use: UseInternal, Key: &KeyConfig{}},
+		"unknown cred type": {Name: "s", Type: StoreBuiltin, Use: UseInternal, Credentials: map[string]Credential{"x": {Type: "pem"}}},
+		"bad field":         {Name: "s", Type: StoreBuiltin, Use: UseInternal, Credentials: map[string]Credential{"x": {Type: TypeToken, Env: map[string]string{"password": "P"}}}},
+		"env store no ref":  {Name: "s", Type: StoreEnv, Use: UseInternal, Credentials: map[string]Credential{"x": {Type: TypeToken}}},
+		"builtin refs":      {Name: "s", Type: StoreBuiltin, Use: UseInternal, Credentials: map[string]Credential{"x": {Type: TypeToken, Refs: map[string]string{FieldToken: "k"}}}},
+		"bad id":            {Name: "s", Type: StoreBuiltin, Use: UseInternal, Credentials: map[string]Credential{"a/b": {Type: TypeToken}}},
+	}
+	for name, def := range cases {
+		if _, err := NewResolver(Config{Stores: []StoreDefinition{def}}, nil, nil); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	dup := StoreDefinition{Name: "s", Type: StoreBuiltin, Use: UseInternal}
+	if _, err := NewResolver(Config{Stores: []StoreDefinition{dup, dup}}, nil, nil); err == nil {
+		t.Error("a store defined twice was accepted")
+	}
+	good := StoreDefinition{Name: "s", Type: StoreEnv, Use: UseInternal, Credentials: cred}
+	if _, err := NewResolver(Config{Stores: []StoreDefinition{good}}, nil, nil); err != nil {
+		t.Errorf("a valid store was rejected: %v", err)
+	}
+}
+
+func TestEnvStoreReadsTheVariableTheCredentialNames(t *testing.T) {
+	t.Setenv("MY_TOKEN", "tok")
+	cfg := Config{Stores: []StoreDefinition{{Name: "e", Type: StoreEnv, Use: UseInternal,
+		Credentials: map[string]Credential{"t": {Type: TypeToken, Refs: map[string]string{FieldToken: "MY_TOKEN"}}}}}}
+	r, err := NewResolver(cfg, func(StoreDefinition) (SecretProvider, error) { return Environment{}, nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := r.Internal("x", Ref{"e", "t"}, TypeToken); err != nil || v[FieldToken] != "tok" {
+		t.Fatalf("Internal = %v, %v", v, err)
+	}
+}
+
+func TestLiveRereadsTheConfigurationOnEveryCall(t *testing.T) {
+	cfg := Config{}
+	live := Live{
+		Config:   func() (Config, error) { return cfg, nil },
+		Provider: func(StoreDefinition) (SecretProvider, error) { return fakeProvider{"webhook/token": "v1"}, nil },
+	}
+	ref := Ref{"internal", "webhook"}
+	if _, err := live.Internal("webhook", ref, TypeToken); err == nil {
 		t.Fatal("resolved a credential that is not defined yet")
 	}
-	defs = []Definition{{Name: "webhook", Type: TypeToken, Provider: "fake"}}
-	if v, err := live.Internal("webhook", "webhook", TypeToken); err != nil || v[FieldToken] != "v1" {
+	cfg = testConfig()
+	if v, err := live.Internal("webhook", ref, TypeToken); err != nil || v[FieldToken] != "v1" {
 		t.Fatalf("after the control repo changed: %v, %v", v, err)
 	}
-	live.Definitions = func() ([]Definition, error) { return nil, fmt.Errorf("unreadable") }
-	if _, err := live.StageEnv(Consumer{Repo: "r"}, []string{"webhook"}); err == nil || !strings.Contains(err.Error(), "unreadable") {
-		t.Fatalf("definition read failure = %v", err)
+	live.Config = func() (Config, error) { return Config{}, fmt.Errorf("unreadable") }
+	if _, err := live.StageEnv(Consumer{Repo: "r"}, []string{"team/webhook"}); err == nil || !strings.Contains(err.Error(), "unreadable") {
+		t.Fatalf("configuration read failure = %v", err)
 	}
 }

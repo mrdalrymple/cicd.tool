@@ -7,12 +7,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"golang.org/x/term"
 
 	"app/internal/config"
+	"app/internal/controlrepo"
 	"app/internal/credentials"
 	"app/internal/localdata"
 	"app/internal/product"
@@ -20,39 +23,76 @@ import (
 
 func printSecretUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  `+product.Name+` -w <workspace> secret set <name>[/<field>]
-  `+product.Name+` -w <workspace> secret delete <name>[/<field>]
+  `+product.Name+` -w <workspace> secret set <store>/<id>[/<field>]
+  `+product.Name+` -w <workspace> secret delete <store>/<id>[/<field>]
   `+product.Name+` -w <workspace> secret list
 
-Values live in the encrypted store in the workspace. 'set' reads the value from
-a hidden prompt, or from standard input when it is piped; it is never echoed,
-logged or taken from the command line. A token credential's field is "token"
-(the default); a basic credential has "username" and "password". 'list' shows
-which references have a value, never the values.
+Values live in the encrypted files of the control repo's builtin credential
+stores. <store> and <id> must be declared in the control repo (credential_stores);
+a credential with several fields needs <field> (a basic credential has "username"
+and "password"; a token's only field is "token"). 'set' reads the value from a
+hidden prompt, or from standard input when it is piped; it is never echoed,
+logged or taken from the command line. 'list' shows which fields have a value,
+never the values. The control repo is read from its local checkout as it is.
 
-The key comes from `+product.EnvMasterKey+` (base64, 32 bytes), or the file named by
-`+product.EnvMasterKeyFile+`, or master.key in the workspace, which the first 'set'
-creates. Back that key up: without it the stored values cannot be recovered.`)
+Each builtin store is its own file, credentials-<store>.json. They share one key
+unless the store sets its own (key.env or key.file): `+product.EnvMasterKey+` (base64, 32
+bytes), or the file named by `+product.EnvMasterKeyFile+`, or master.key in the
+workspace, which the first 'set' creates. Back that key up: without it the stored
+values cannot be recovered.`)
 }
 
-func builtinStore(workspace string, lookup config.LookupEnv) *credentials.Store {
-	return credentials.OpenStore(workspace, credentials.KeySource{
-		EnvKey:     product.EnvMasterKey,
-		EnvKeyFile: product.EnvMasterKeyFile,
-		Lookup:     lookup,
-	})
+// secretTarget resolves "<store>/<id>[/<field>]" against the control repo: the
+// store must be builtin and declare the credential, and the field must exist.
+func secretTarget(cfg credentials.Config, arg string) (credentials.StoreDefinition, credentials.Credential, string, error) {
+	var none credentials.StoreDefinition
+	parts := strings.Split(arg, "/")
+	if len(parts) < 2 || len(parts) > 3 {
+		return none, credentials.Credential{}, "", fmt.Errorf("invalid credential %q; use <store>/<id> or <store>/<id>/<field>", arg)
+	}
+	store, ok := cfg.Store(parts[0])
+	if !ok {
+		return none, credentials.Credential{}, "", fmt.Errorf("credential store %q is not defined in the control repo", parts[0])
+	}
+	if store.Type != credentials.StoreBuiltin {
+		return none, credentials.Credential{}, "", fmt.Errorf("credential store %q is a %s store, so its values are not set here", store.Name, store.Type)
+	}
+	cred, ok := store.Declared(parts[1])
+	if !ok {
+		return none, cred, "", fmt.Errorf("credential store %q declares no credential %q", store.Name, parts[1])
+	}
+	fields, _ := cred.Type.Fields()
+	field := ""
+	switch {
+	case len(parts) == 3:
+		field = parts[2]
+	case len(fields) == 1:
+		field = fields[0]
+	default:
+		return none, cred, "", fmt.Errorf("credential %s/%s is a %s credential; name a field: %s", store.Name, cred.ID, cred.Type, strings.Join(fields, ", "))
+	}
+	for _, f := range fields {
+		if f == field {
+			return store, cred, field, nil
+		}
+	}
+	return none, cred, "", fmt.Errorf("credential %s/%s (%s) has no field %q; its fields are %s", store.Name, cred.ID, cred.Type, field, strings.Join(fields, ", "))
 }
 
-// secretRef turns "name" or "name/field" into the store reference.
-func secretRef(arg string) (string, error) {
-	name, field, hasField := strings.Cut(arg, "/")
-	if name == "" || strings.ContainsAny(name, " \t\\") || (hasField && field == "") {
-		return "", fmt.Errorf("invalid credential reference %q; use <name> or <name>/<field>", arg)
+// openCredentialSettings opens the control repo from its local checkout.
+func openCredentialSettings(workspacePath string, lookup config.LookupEnv) (credentialDefiner, error) {
+	cfg, err := config.Load(workspacePath, "", lookup)
+	if err != nil {
+		return nil, err
 	}
-	if !hasField {
-		field = credentials.FieldToken
+	if cfg.ControlRepo == "" {
+		return nil, fmt.Errorf("control repo is not configured, and credentials are declared there; run '"+product.Name+" -w %s' or set "+product.EnvControlRepo, workspacePath)
 	}
-	return name + "/" + field, nil
+	repository, err := controlrepo.Open(cfg.ControlRepo)
+	if err != nil {
+		return nil, err
+	}
+	return repository, nil
 }
 
 func runSecret(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -67,60 +107,87 @@ func runSecret(args []string, workspaceArg string, in io.Reader, out io.Writer, 
 	if workspace, err = filepath.Abs(workspace); err != nil {
 		return fmt.Errorf("resolve workspace path: %w", err)
 	}
-	store := builtinStore(workspace, lookup)
+	settings, err := openCredentialSettings(workspace, lookup)
+	if err != nil {
+		return err
+	}
+	return secretCommand(args, workspace, settings, in, out, lookup)
+}
+
+func secretCommand(args []string, workspace string, settings credentialDefiner, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	cfg, err := settings.CredentialConfig()
+	if err != nil {
+		return err
+	}
 	switch args[0] {
-	case "set":
+	case "set", "delete":
 		if len(args) != 2 {
-			return errors.New("usage: secret set <name>[/<field>]")
+			return fmt.Errorf("usage: secret %s <store>/<id>[/<field>]", args[0])
 		}
-		ref, err := secretRef(args[1])
+		def, cred, field, err := secretTarget(cfg, args[1])
 		if err != nil {
 			return err
 		}
-		value, err := readSecretValue(in, out, ref)
+		store := builtinStore(workspace, def, lookup)
+		ref := def.RefFor(cred, field)
+		address := def.Name + "/" + cred.ID
+		if args[0] == "delete" {
+			if err := store.Delete(ref); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Deleted %s/%s.\n", address, field)
+			return recordSecretChange(workspace, address, field, localdata.OutcomeDeleted)
+		}
+		value, err := readSecretValue(in, out, address+"/"+field)
 		if err != nil {
 			return err
 		}
 		if err := store.Set(ref, value); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Stored %s.\n", ref)
-		return recordSecretChange(workspace, ref, localdata.OutcomeSet)
-	case "delete":
-		if len(args) != 2 {
-			return errors.New("usage: secret delete <name>[/<field>]")
-		}
-		ref, err := secretRef(args[1])
-		if err != nil {
-			return err
-		}
-		if err := store.Delete(ref); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "Deleted %s.\n", ref)
-		return recordSecretChange(workspace, ref, localdata.OutcomeDeleted)
+		fmt.Fprintf(out, "Stored %s/%s.\n", address, field)
+		return recordSecretChange(workspace, address, field, localdata.OutcomeSet)
 	case "list":
 		if len(args) != 1 {
 			return errors.New("usage: secret list")
-		}
-		refs, err := store.Refs()
-		if err != nil {
-			return err
-		}
-		if len(refs) == 0 {
-			fmt.Fprintln(out, "No credential values are set.")
 		}
 		used, err := credentialLastUsed(workspace)
 		if err != nil {
 			return err
 		}
-		for _, ref := range refs {
-			name, _, _ := strings.Cut(ref, "/")
-			if at, ok := used[name]; ok {
-				fmt.Fprintf(out, "%s  set, last used %s\n", ref, at.Format("2006-01-02 15:04 UTC"))
-			} else {
-				fmt.Fprintf(out, "%s  set, never used\n", ref)
+		listed := false
+		for _, def := range cfg.Stores {
+			if def.Type != credentials.StoreBuiltin {
+				continue
 			}
+			set, err := builtinStore(workspace, def, lookup).Refs()
+			if err != nil {
+				return err
+			}
+			ids := make([]string, 0, len(def.Credentials))
+			for id := range def.Credentials {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			for _, id := range ids {
+				cred, _ := def.Declared(id)
+				fields, _ := cred.Type.Fields()
+				for _, field := range fields {
+					listed = true
+					state := "not set"
+					if slices.Contains(set, def.RefFor(cred, field)) {
+						state = "set"
+					}
+					usage := "never used"
+					if at, ok := used[def.Name+"/"+id]; ok {
+						usage = "last used " + at.Format("2006-01-02 15:04 UTC")
+					}
+					fmt.Fprintf(out, "%s/%s/%s  %s, %s\n", def.Name, id, field, state, usage)
+				}
+			}
+		}
+		if !listed {
+			fmt.Fprintln(out, "The control repo declares no credentials in a builtin store.")
 		}
 		return nil
 	}
@@ -154,14 +221,13 @@ func readSecretValue(in io.Reader, out io.Writer, ref string) (string, error) {
 
 // recordSecretChange writes the audit event for a set or delete. The value is
 // already stored, so a failure here says so rather than hiding it.
-func recordSecretChange(workspace, ref, outcome string) error {
+func recordSecretChange(workspace, address, field, outcome string) error {
 	db, _, err := openStore(workspace)
 	if err != nil {
 		return fmt.Errorf("the change was made but its audit event was not recorded: %w", err)
 	}
 	defer db.Close()
-	name, field, _ := strings.Cut(ref, "/")
-	event := credentials.Event{Credential: name, Outcome: outcome, Detail: "field " + field, Consumer: credentials.Consumer{Role: "cli"}}
+	event := credentials.Event{Credential: address, Outcome: outcome, Detail: "field " + field, Consumer: credentials.Consumer{Role: "cli"}}
 	if err := db.RecordCredentialEvent(context.Background(), event); err != nil {
 		return fmt.Errorf("the change was made but its audit event was not recorded: %w", err)
 	}

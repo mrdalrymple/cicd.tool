@@ -278,9 +278,9 @@ func normalize(value string) string {
 type Push struct {
 	// Registry is the host named at the start of the image prefix.
 	Registry string
-	// Credential names the basic credential that logs in to it; empty means
-	// the registry needs none beyond what the host's Docker already has.
-	Credential string
+	// Store and Credential name the basic credential that logs in to it; empty
+	// means the registry needs none beyond what the host's Docker already has.
+	Store, Credential string
 }
 
 // RegistryHost returns the registry host a prefix names. It must be written

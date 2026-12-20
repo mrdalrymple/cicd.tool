@@ -130,7 +130,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 	liveCreds := liveCredentials(absWorkspace, credentialSettings, lookup, auditRecorder(store, out))
 	webhookSkipped, webhookReason, err := configureServeWebhook(options, func() (string, error) {
-		return webhookSecret(liveCreds)
+		return webhookSecret(liveCreds, credentialSettings)
 	})
 	if err != nil {
 		return err
@@ -155,7 +155,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 
 	if webhookSkipped {
-		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); polling will continue. Set %s, or define the %s credential in the control repo, to enable webhooks.\n", webhookReason, product.EnvWebhookSecret, webhookSecretCredential)
+		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); polling will continue. Set %s (when the control repo defines no credential_stores), or name the webhook secret under internal_credentials.webhook_secret in the control repo, to enable webhooks.\n", webhookReason, product.EnvWebhookSecret)
 	}
 	mux := serveMux(options, cfg, store, queue, repositoryGit, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
 

@@ -111,30 +111,59 @@ The initial local runner consumes this provisional schema from `.cicd/pipeline.y
 
 ### Credentials (provisional)
 
-A stage requests credentials by logical name. The control repo, not the target pipeline, says what each name means, where its value lives and which repositories may use it. The names and keys below are implemented but provisional until confirmed.
+A stage requests credentials as `<store>/<id>`. The control repo, not the target pipeline, defines the stores, says which stores each repository may read, and holds no values. The names and keys below are implemented but provisional until confirmed.
 
 ```yaml
 # Target repo: .cicd/pipeline.yaml
 stages:
   publish:
     container: { dockerfile: Dockerfile }
-    credentials: [artifactory-publish]   # injected into this stage only
+    credentials: [team/artifactory-publish]   # injected into this stage only
     steps:
-      - ./publish.sh                      # reads $ARTIFACTORY_PUBLISH_USERNAME and $ARTIFACTORY_PUBLISH_PASSWORD
+      - ./publish.sh                           # reads $ARTIFACTORY_PUBLISH_USERNAME and $ARTIFACTORY_PUBLISH_PASSWORD
 ```
 
 ```yaml
 # Control repo, repositories.yaml (references only; values are set with
-# `secret set artifactory-publish/username` and `.../password`)
-credentials:
-  artifactory-publish:
-    type: basic
-    provider: builtin                    # or env, with refs: {username: VAR1, password: VAR2}
-    allowed: [acme/repo-a, https://github.com/acme/repo-b.git]   # default deny; full name or URL
-    env: {username: ARTIFACTORY_USER}    # optional; the default is <NAME>_<FIELD>
+# `secret set team/artifactory-publish/username` and `.../password`)
+credential_stores:
+  internal:                      # the controller's own needs; pipelines can never read it
+    type: builtin
+    use: internal
+    credentials:
+      webhook-secret: {type: token}
+      git-read: {type: basic}
+      registry-push: {type: basic}
+  team:                          # what pipelines may ask for
+    type: builtin
+    use: pipelines
+    credentials:
+      artifactory-publish:
+        type: basic
+        env: {username: ARTIFACTORY_USER}   # optional; the default is <ID>_<FIELD>
+  vars:
+    type: env                    # read from the controller's environment
+    use: pipelines
+    credentials:
+      deploy-token: {type: token, refs: {token: DEPLOY_TOKEN}}
+
+internal_credentials:
+  webhook_secret: {store: internal, credential: webhook-secret}
+  git_read: {store: internal, credential: git-read}
+
+images:
+  prefix: registry.example.com/acme/ci
+  push: {store: internal, credential: registry-push}
+
+repositories:
+  - url: https://github.com/acme/repo-a
+    credential_stores: [team, vars]      # this repository's pipelines may read these stores
+  - url: https://github.com/acme/repo-b
+    credential_stores: [team]
+  - url: https://github.com/acme/repo-c  # names none: its pipelines can use no credentials
 ```
 
-A stage that lists a credential its repository may not use fails during container setup, before an image is built or any step runs. On the Kubernetes backend a Linux stage pod receives them too; a Windows pod fails the stage. Credential values are masked in stage output on a best-effort basis and never enter the build identity.
+A stage that lists a credential from a store its repository does not name (or an internal store) fails during container setup, before an image is built or any step runs. On the Kubernetes backend a Linux stage pod receives them too; a Windows pod fails the stage. Credential values are masked in stage output on a best-effort basis and never enter the build identity.
 
 This is not a finalized pipeline contract. Expressions such as `${{ build.version }}` are not yet evaluated, and package labels containing them are rejected. Kubernetes and hosted execution are not part of this local Docker runner.
 

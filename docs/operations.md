@@ -102,12 +102,17 @@ Images stay in the local Docker engine unless the control repo asks for them to 
 images:
   prefix: registry.example.com/acme/ci
   push:
-    credential: registry-push   # optional: a basic credential; omit for a registry that needs no login
-credentials:
-  registry-push: {type: basic, provider: builtin}   # then: secret set registry-push/username, registry-push/password
+    store: internal             # optional with credential: a basic credential in an internal store;
+    credential: registry-push   # omit both for a registry that needs no login
+credential_stores:
+  internal:
+    type: builtin
+    use: internal
+    credentials:
+      registry-push: {type: basic}   # then: secret set internal/registry-push/username and .../password
 ```
 
-Each build pushes the stage image, and the `latest-<os>-<arch>` tag when a default-branch build moves it. A push failure fails the stage. The login is written to a private temporary Docker config directory for the one push and deleted, so it never reaches `~/.docker/config.json`, a command line or the build log. With no `credential`, the push uses whatever `docker login` the host already has. For a local test registry, `docker run -d -p 5000:5000 registry:2` with `prefix: localhost:5000/ci` and `push: {}` works for the Docker backend. A Kubernetes cluster must also be able to reach the registry, which is a cluster setting this tool does not change.
+Each build pushes the stage image, and the `latest-<os>-<arch>` tag when a default-branch build moves it. A push failure fails the stage. The login is written to a private temporary Docker config directory for the one push and deleted, so it never reaches `~/.docker/config.json`, a command line or the build log. With no `store` and `credential`, the push uses whatever `docker login` the host already has. For a local test registry, `docker run -d -p 5000:5000 registry:2` with `prefix: localhost:5000/ci` and `push: {}` works for the Docker backend. A Kubernetes cluster must also be able to reach the registry, which is a cluster setting this tool does not change.
 
 ```yaml
 # .cicd/pipeline.yaml in the target repo
@@ -359,34 +364,50 @@ The first repository to publish a name owns it, so `transfer` is needed after a 
 
 ## Credentials
 
-The control repo declares credentials by name; values live elsewhere. Stages ask for them by name; the controller resolves them and injects them into that stage only. The design is in [requirements.md](../requirements.md) and what is built in [implementation-status.md](implementation-status.md#credentials).
+The control repo declares credential stores and the credentials each holds; values live in the stores. Stages ask for `<store>/<id>`; the controller resolves them and injects them into that stage only. The design is in [requirements.md](../requirements.md) and what is built in [implementation-status.md](implementation-status.md#credentials).
 
-**Declare** credentials in the control repo's `repositories.yaml`. Only references go here; an unknown key such as `value` is rejected.
+**Declare** stores in the control repo's `repositories.yaml`. Only declarations go here; an unknown key such as `value` is rejected.
 
 ```yaml
-credentials:
-  artifactory-publish:
-    type: basic                  # token (field "token"), basic ("username", "password") or file
-    provider: builtin            # builtin = the encrypted workspace store; env = the controller's environment
-    allowed: [acme/tool]         # repositories (full name or URL) that may request it; empty means nobody
-  deploy-token:
-    type: token
-    provider: env
-    refs: {token: DEPLOY_TOKEN}  # the env provider needs a variable for each field
-    env: {token: DEPLOY_TOKEN}   # optional name injected into the stage; default <NAME>_<FIELD>
+credential_stores:
+  internal:
+    type: builtin               # builtin = an encrypted file in the workspace; env = the controller's environment
+    use: internal               # internal = only the controller's own flows; pipelines = stages
+    credentials:
+      webhook-secret: {type: token}      # token (field "token"), basic ("username", "password") or file
+  team:
+    type: builtin
+    use: pipelines
+    credentials:
+      artifactory-publish: {type: basic}
+  vars:
+    type: env
+    use: pipelines
+    credentials:
+      deploy-token:
+        type: token
+        refs: {token: DEPLOY_TOKEN}      # an env store needs the variable for each field
+        env: {token: DEPLOY_TOKEN}       # optional name injected into the stage; default <ID>_<FIELD>
+internal_credentials:
+  webhook_secret: {store: internal, credential: webhook-secret}
+repositories:
+  - url: https://github.com/acme/tool
+    credential_stores: [team, vars]     # the stores this repository's pipelines may read
 ```
 
-**Use** them from a target repo's pipeline with `credentials: [artifactory-publish]` on a stage. The stage fails during container setup if a credential is undefined, denied or unresolved. Values are masked in captured step output on a best-effort basis; a value a step transforms (base64, for example) is not caught, and steps must still not print secrets. Stages that request credentials run on the local Docker backend and in Linux Kubernetes pods; a Windows pod refuses them. In a pod the values go over `kubectl exec` standard input into a memory-backed volume (`/run/stage-credentials`), which the command's shell reads and deletes before your script starts. They never appear in a pod spec, a Kubernetes Secret or a kubectl argument. The cluster identity needs no extra permission. This path is verified against a fake `kubectl` only, not a real cluster.
+A repository that names no store can use no credentials, and no repository can name an internal store. This keeps a store definition small however many repositories use it. There is no aliasing between stores; a value two stores need is set in both.
 
-**Set values** with `secret set <name>[/<field>]`, which writes to the encrypted store (`credentials.json`, AES-GCM) from a hidden prompt, or from standard input when piped (`echo -n "$TOKEN" | cicd -w <workspace> secret set artifactory-publish/password`), never from the command line. `secret list` shows which references have a value and when each credential was last used, never the values; `secret delete` removes one.
+**Use** them from a target repo's pipeline with `credentials: [team/artifactory-publish]` on a stage. The stage fails during container setup if a credential is undefined, denied or unresolved. Values are masked in captured step output on a best-effort basis; a value a step transforms (base64, for example) is not caught, and steps must still not print secrets. Stages that request credentials run on the local Docker backend and in Linux Kubernetes pods; a Windows pod refuses them. In a pod the values go over `kubectl exec` standard input into a memory-backed volume (`/run/stage-credentials`), which the command's shell reads and deletes before your script starts. They never appear in a pod spec, a Kubernetes Secret or a kubectl argument. The cluster identity needs no extra permission. This path is verified against a fake `kubectl` only, not a real cluster.
 
-**Master key.** The key comes from `CICD_MASTER_KEY` (base64, 32 bytes), else from the file named by `CICD_MASTER_KEY_FILE`, else from `master.key` in the workspace. The first `secret set` creates `master.key` when no key and no store exist; reading never creates one. If the store exists and no key can be found, the command fails and says the values cannot be recovered; it never generates a new key over an existing store. Back up the key separately from the workspace, and keep `credentials.json` and `master.key` out of Git. Go's file mode does not restrict access on Windows, so rely on the workspace directory's ACLs there. `secret rotate-key` is not built yet.
+**Set values** with `secret set <store>/<id>[/<field>]`, which writes to that store's encrypted file (`credentials-<store>.json`, AES-GCM) from a hidden prompt, or from standard input when piped (`echo -n "$TOKEN" | cicd -w <workspace> secret set team/artifactory-publish/password`), never from the command line. The field may be left out for a token. The command reads the control repo's local checkout as it is, so only declared credentials in `builtin` stores can be set. `secret list` shows which fields have a value and when each credential was last used, never the values; `secret delete` removes one.
 
-**Git read credential.** Define a token or basic credential named `git-read` and the controller uses it whenever it clones or fetches a target repository over `http(s)`. Git receives it as an `Authorization` header in its environment, scoped to that repository's host, so it is in no URL, command line or mirror config; a token is sent with the username `x-access-token`. Every use is audited like any other resolve. Without a `git-read` definition, nothing changes: Git uses the host's own credential helpers and `~/.gitconfig`. SSH remotes always use your SSH keys, and the control repo's own checkout (including `repo add`'s push) still uses the host's Git configuration. One credential serves every repository, so it must be able to read them all.
+**Master key.** The `builtin` stores share one key. It comes from `CICD_MASTER_KEY` (base64, 32 bytes), else from the file named by `CICD_MASTER_KEY_FILE`, else from `master.key` in the workspace. The first `secret set` creates `master.key` when no key and no store exist; reading never creates one. If the store exists and no key can be found, the command fails and says the values cannot be recovered; it never generates a new key over an existing store. A store may instead set its own key (`key: {env: VAR}` or `key: {file: PATH}`), which it then uses exclusively: it never reads or creates `master.key`, so one store can be backed up and rotated apart from the rest. Back up the key separately from the workspace, and keep `credentials-*.json` and `master.key` out of Git. Go's file mode does not restrict access on Windows, so rely on the workspace directory's ACLs there. `secret rotate-key` is not built yet.
 
-**Web UI.** The read-only **Credentials** tab (on the `ui` component) shows each credential, whether each field has a value, when it was last used and the recent audit events. It cannot set, change or reveal a value; use `secret set`. The `env` provider's state is checked against the web server's own environment, so a variable set only for another component reads as `not set` there.
+**Git read credential.** Name a token or basic credential in an internal store under `internal_credentials.git_read` and the controller uses it whenever it clones or fetches a target repository over `http(s)`. Git receives it as an `Authorization` header in its environment, scoped to that repository's host, so it is in no URL, command line or mirror config; a token is sent with the username `x-access-token`. Every use is audited like any other resolve. Without `internal_credentials.git_read`, nothing changes: Git uses the host's own credential helpers and `~/.gitconfig`. SSH remotes always use your SSH keys, and the control repo's own checkout (including `repo add`'s push) still uses the host's Git configuration. One credential serves every repository, so it must be able to read them all.
 
-**Webhook secret.** It is the credential `webhook-secret`. Define it in the control repo to use any provider; without a definition it is read from `CICD_WEBHOOK_SECRET`, as before. The startup warning or error names what was consulted.
+**Web UI.** The read-only **Credentials** tab (on the `ui` component) shows each credential with its store, whether each field has a value, when it was last used and the recent audit events. It cannot set, change or reveal a value; use `secret set`. An `env` store's state is checked against the web server's own environment, so a variable set only for another component reads as `not set` there.
+
+**Webhook secret.** Name it under `internal_credentials.webhook_secret` (a token in an internal store). With no credential stores in the control repo at all, it is read from `CICD_WEBHOOK_SECRET`, as before; once any store is defined, nothing is implicit and the control repo must name it, or the webhook listener is skipped with a warning that says so (and is an error if you named the webhook component). The startup warning or error names what was consulted.
 
 **Audit.** Each resolve, `set` and `delete`, denial and failure is recorded in `data.db` with the credential name, who asked and the outcome, never a value. Because the database is a rebuildable cache, the trail is operational and not tamper-proof. Retention is set in `config.yaml` and applied at startup and when `serve` starts:
 

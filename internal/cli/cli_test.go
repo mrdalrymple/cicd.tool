@@ -119,7 +119,7 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	}
 	resolveWith := func(values map[string]string) func() (string, error) {
 		live := liveCredentials(t.TempDir(), nil, testEnv(values), nil)
-		return func() (string, error) { return webhookSecret(live) }
+		return func() (string, error) { return webhookSecret(live, nil) }
 	}
 	skipped, reason, err := configureServeWebhook(all, resolveWith(nil))
 	if err != nil || !skipped || all.components["webhook"] || reason == nil || !strings.Contains(reason.Error(), product.EnvWebhookSecret) {

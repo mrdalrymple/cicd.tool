@@ -29,8 +29,8 @@ type fakeLogins struct {
 	asked          []string
 }
 
-func (f *fakeLogins) RegistryLogin(_ context.Context, credential string) (string, string, error) {
-	f.asked = append(f.asked, credential)
+func (f *fakeLogins) RegistryLogin(_ context.Context, store, credential string) (string, string, error) {
+	f.asked = append(f.asked, store+"/"+credential)
 	return f.user, f.password, f.err
 }
 
@@ -74,7 +74,7 @@ func TestNothingIsPushedUnlessTheControlRepoAsks(t *testing.T) {
 func TestConfiguredPushSendsTheImageAndTheMovingTag(t *testing.T) {
 	logins := &fakeLogins{user: "robot", password: "pw-12345"}
 	service := Service{
-		Images:   publishingImages{push: imagename.Push{Registry: "registry.example.com", Credential: "registry-push"}, enabled: true},
+		Images:   publishingImages{push: imagename.Push{Registry: "registry.example.com", Store: "internal", Credential: "registry-push"}, enabled: true},
 		Registry: logins,
 	}
 	// A reused image is still pushed, so a registry that lacks it gets it.
@@ -94,7 +94,7 @@ func TestConfiguredPushSendsTheImageAndTheMovingTag(t *testing.T) {
 	if !strings.Contains(detail, "Pushed") || strings.Contains(detail, "pw-12345") {
 		t.Errorf("detail = %q", detail)
 	}
-	if len(logins.asked) != 1 || logins.asked[0] != "registry-push" {
+	if len(logins.asked) != 1 || logins.asked[0] != "internal/registry-push" {
 		t.Errorf("credential resolved %v, want once", logins.asked)
 	}
 }
@@ -111,7 +111,7 @@ func TestPushWithoutACredentialUsesNoLogin(t *testing.T) {
 }
 
 func TestPushFailuresAreErrorsAndNeverLeakThePassword(t *testing.T) {
-	enabled := publishingImages{push: imagename.Push{Registry: "r.example.com", Credential: "c"}, enabled: true}
+	enabled := publishingImages{push: imagename.Push{Registry: "r.example.com", Store: "internal", Credential: "c"}, enabled: true}
 	_, err := ensureWith(t, Service{Images: enabled, Registry: &fakeLogins{user: "u", password: "pw-12345"}},
 		&fakeDocker{pushErr: errors.New("denied for pw-12345")}, "")
 	if err == nil || strings.Contains(err.Error(), "pw-12345") || !strings.Contains(err.Error(), "push container image") {

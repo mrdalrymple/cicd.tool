@@ -6,9 +6,6 @@ import (
 	"regexp"
 )
 
-// ProviderEnv names the provider that reads the process environment.
-const ProviderEnv = "env"
-
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // Environment is the provider that reads environment variables. Its reference

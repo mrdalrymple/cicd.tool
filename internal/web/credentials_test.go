@@ -20,7 +20,7 @@ func (f fakeCredentials) CredentialInfo(context.Context) ([]CredentialInfo, erro
 	}
 	used := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	return []CredentialInfo{{
-		Name: "artifactory", Type: "basic", Provider: "builtin", Allowed: []string{"acme/tool"}, LastUsed: &used,
+		Store: "team", StoreType: "builtin", Use: "pipelines", Name: "artifactory", Type: "basic", LastUsed: &used,
 		Fields: []CredentialField{
 			{Field: "username", Reference: "artifactory/username", Env: "ARTIFACTORY_USERNAME", State: CredentialSet},
 			{Field: "password", Reference: "artifactory/password", Env: "ARTIFACTORY_PASSWORD", State: CredentialNotSet},
@@ -30,7 +30,7 @@ func (f fakeCredentials) CredentialInfo(context.Context) ([]CredentialInfo, erro
 
 func (fakeCredentials) CredentialEvents(context.Context, int) ([]CredentialEvent, error) {
 	return []CredentialEvent{{
-		OccurredAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Credential: "artifactory",
+		OccurredAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Credential: "team/artifactory",
 		Consumer: "repo acme/tool", Outcome: "denied", Detail: "not allowed",
 	}}, nil
 }

@@ -41,7 +41,7 @@ type withoutEnv struct{ Docker }
 const credentialPipeline = `stages:
   publish:
     container: {dockerfile: build/Dockerfile}
-    credentials: [publish-token]
+    credentials: [team/publish-token]
     steps: [publish]
 `
 

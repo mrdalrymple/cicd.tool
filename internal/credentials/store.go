@@ -15,11 +15,7 @@ import (
 	"sync"
 )
 
-// ProviderBuiltin names the encrypted store kept in the workspace.
-const ProviderBuiltin = "builtin"
-
 const (
-	storeFile  = "credentials.json"
 	keyFile    = "master.key"
 	keyBytes   = 32
 	storeVer   = 1
@@ -32,7 +28,12 @@ const (
 type KeySource struct {
 	EnvKey     string // name of the variable holding the base64 key
 	EnvKeyFile string // name of the variable naming a key file
-	Lookup     func(string) (string, bool)
+	// KeyFile is a key file path, used instead of the workspace master.key.
+	KeyFile string
+	// Strict makes the store use only EnvKey and KeyFile: it never reads or
+	// creates the workspace's shared master.key. A store with its own key sets it.
+	Strict bool
+	Lookup func(string) (string, bool)
 }
 
 // ErrNotSet means no value is stored for a reference.
@@ -52,21 +53,34 @@ type storeDoc struct {
 // the workspace, outside Git and outside the rebuildable database. Each entry
 // is bound to its reference, so entries cannot be swapped.
 type Store struct {
-	dir string
-	src KeySource
-	mu  sync.Mutex
+	dir  string
+	name string
+	src  KeySource
+	mu   sync.Mutex
 }
 
-// OpenStore returns a store rooted at dir (the workspace). It reads nothing yet.
-func OpenStore(dir string, src KeySource) *Store {
+// OpenStore returns the built-in store called name, kept in its own file in dir
+// (the workspace). It reads nothing yet.
+func OpenStore(dir, name string, src KeySource) *Store {
 	if src.Lookup == nil {
 		src.Lookup = os.LookupEnv
 	}
-	return &Store{dir: dir, src: src}
+	return &Store{dir: dir, name: name, src: src}
 }
 
-func (s *Store) storePath() string { return filepath.Join(s.dir, storeFile) }
-func (s *Store) keyPath() string   { return filepath.Join(s.dir, keyFile) }
+func (s *Store) storePath() string { return filepath.Join(s.dir, "credentials-"+s.name+".json") }
+
+// keyPath is where the key file lives, or "" when this store has its own key
+// and no file for it.
+func (s *Store) keyPath() string {
+	if s.src.KeyFile != "" {
+		return s.src.KeyFile
+	}
+	if s.src.Strict {
+		return ""
+	}
+	return filepath.Join(s.dir, keyFile)
+}
 
 func decodeKey(text, from string) ([]byte, error) {
 	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(text))
@@ -88,10 +102,16 @@ func (s *Store) findKey() (key []byte, ok bool, err error) {
 	}
 	path := s.keyPath()
 	from := keyFile
-	if s.src.EnvKeyFile != "" {
+	if s.src.KeyFile != "" {
+		from = s.src.KeyFile
+	}
+	if s.src.EnvKeyFile != "" && !s.src.Strict {
 		if v, set := s.src.Lookup(s.src.EnvKeyFile); set && v != "" {
 			path, from = v, s.src.EnvKeyFile
 		}
+	}
+	if path == "" {
+		return nil, false, nil
 	}
 	text, readErr := os.ReadFile(path)
 	if errors.Is(readErr, os.ErrNotExist) {
@@ -133,7 +153,7 @@ func (s *Store) writeDoc(doc storeDoc) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.dir, storeFile+".*")
+	tmp, err := os.CreateTemp(s.dir, filepath.Base(s.storePath())+".*")
 	if err != nil {
 		return err
 	}
@@ -252,11 +272,14 @@ func (s *Store) Set(ref, value string) error {
 
 // generateKey writes a new owner-only key file. It never overwrites one.
 func (s *Store) generateKey() ([]byte, error) {
+	if s.keyPath() == "" {
+		return nil, fmt.Errorf("credential store %q has its own key, and none was found: set the variable that key.env names to a base64 key of %d bytes", s.name, keyBytes)
+	}
 	key := make([]byte, keyBytes)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.keyPath()), 0o700); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(s.keyPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode)

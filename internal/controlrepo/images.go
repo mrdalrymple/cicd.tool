@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"app/internal/credentials"
 	"app/internal/imagename"
 )
 
@@ -22,8 +21,9 @@ type Images struct {
 
 // ImagePush configures pushing images.
 type ImagePush struct {
-	// Credential names a basic credential defined in this control repo, used
-	// to log in to the registry. Empty means no login beyond the host's own.
+	// Store and Credential name a basic credential in an internal store, used
+	// to log in to the registry. Both empty means no login beyond the host's own.
+	Store      string `yaml:"store,omitempty"`
 	Credential string `yaml:"credential,omitempty"`
 }
 
@@ -43,7 +43,7 @@ func (r *Repository) ImagePush(_ context.Context) (imagename.Push, bool, error) 
 	if err != nil {
 		return imagename.Push{}, false, err
 	}
-	return imagename.Push{Registry: host, Credential: registry.Images.Push.Credential}, true, nil
+	return imagename.Push{Registry: host, Store: registry.Images.Push.Store, Credential: registry.Images.Push.Credential}, true, nil
 }
 
 func (i Images) resolve() (string, imagename.Layout, error) {
@@ -113,20 +113,6 @@ func validateImageConfig(registry Registry) error {
 	_, layout, err := registry.Images.resolve()
 	if err != nil {
 		return err
-	}
-	if push := registry.Images.Push; push != nil {
-		if _, err := imagename.RegistryHost(registry.Images.Prefix); err != nil {
-			return fmt.Errorf("images.push: %w", err)
-		}
-		if name := push.Credential; name != "" {
-			definition, ok := registry.Credentials[name]
-			if !ok {
-				return fmt.Errorf("images.push.credential %q is not defined under credentials", name)
-			}
-			if definition.Type != credentials.TypeBasic {
-				return fmt.Errorf("images.push.credential %q is a %s credential; a registry login needs a basic credential (username and password)", name, definition.Type)
-			}
-		}
 	}
 	for _, registration := range registry.Repositories {
 		if registration.ImagePath == "" {

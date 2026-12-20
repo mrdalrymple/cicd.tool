@@ -103,9 +103,9 @@ func (s *Service) pushImages(ctx context.Context, docker ImageBuilder, reference
 	var login *RegistryLogin
 	if push.Credential != "" {
 		if s.Registry == nil {
-			return "", fmt.Errorf("images.push.credential %q is set, but this service cannot resolve credentials", push.Credential)
+			return "", fmt.Errorf("images.push names credential %s/%s, but this service cannot resolve credentials", push.Store, push.Credential)
 		}
-		username, password, err := s.Registry.RegistryLogin(ctx, push.Credential)
+		username, password, err := s.Registry.RegistryLogin(ctx, push.Store, push.Credential)
 		if err != nil {
 			return "", fmt.Errorf("log in to %s: %w", push.Registry, err)
 		}

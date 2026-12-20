@@ -3,60 +3,96 @@ package controlrepo
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"app/internal/credentials"
 )
 
-func TestCredentialDefinitionsComeFromTheRegistryWithNames(t *testing.T) {
+const storesYAML = `credential_stores:
+  internal:
+    type: builtin
+    use: internal
+    credentials:
+      webhook-secret: {type: token}
+      git-read: {type: basic}
+      registry-push: {type: basic}
+  team:
+    type: builtin
+    use: pipelines
+    credentials:
+      artifactory-publish: {type: basic, env: {username: ART_USER}}
+  vars:
+    type: env
+    use: pipelines
+    credentials:
+      deploy: {type: token, refs: {token: DEPLOY_TOKEN}}
+internal_credentials:
+  webhook_secret: {store: internal, credential: webhook-secret}
+  git_read: {store: internal, credential: git-read}
+repositories:
+  - url: https://github.com/acme/tool
+    credential_stores: [team, vars]
+  - url: https://github.com/acme/site
+    credential_stores: [team]
+  - url: https://github.com/acme/none
+`
+
+func writeRegistry(t *testing.T, text string) *Repository {
+	t.Helper()
 	dir := t.TempDir()
-	write := func(text string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, RegistryPath), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dir, RegistryPath), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	write(`credentials:
-  zeta:
-    type: token
-    provider: env
-    refs: {token: ZETA_TOKEN}
-  artifactory-publish:
-    type: basic
-    provider: builtin
-    allowed: [acme/tool]
-    env: {username: ART_USER}
-repositories: []
-`)
-	repo := &Repository{path: dir}
-	definitions, err := repo.CredentialDefinitions()
+	return &Repository{path: dir}
+}
+
+func TestCredentialConfigComesFromTheRegistryWithRepoGrants(t *testing.T) {
+	repo := writeRegistry(t, storesYAML)
+	cfg, err := repo.CredentialConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(definitions) != 2 || definitions[0].Name != "artifactory-publish" || definitions[1].Name != "zeta" {
-		t.Fatalf("definitions = %+v", definitions)
+	if len(cfg.Stores) != 3 || cfg.Stores[0].Name != "internal" || cfg.Stores[1].Name != "team" || cfg.Stores[2].Name != "vars" {
+		t.Fatalf("stores = %+v", cfg.Stores)
 	}
-	if got := definitions[0]; got.Type != credentials.TypeBasic || got.Allowed[0] != "acme/tool" || got.EnvName(credentials.FieldUsername) != "ART_USER" {
-		t.Fatalf("definition = %+v", got)
+	team, _ := cfg.Store("team")
+	credential, ok := team.Declared("artifactory-publish")
+	if !ok || team.Use != credentials.UsePipelines || credential.Type != credentials.TypeBasic || credential.EnvName(credentials.FieldUsername) != "ART_USER" {
+		t.Fatalf("team store = %+v", team)
+	}
+	for url, want := range map[string][]string{
+		"https://github.com/acme/tool":     {"team", "vars"},
+		"https://github.com/acme/site.git": {"team"},
+		"https://github.com/acme/none":     nil,
+		"https://github.com/acme/unknown":  nil,
+	} {
+		if got := cfg.RepoStores(url); !slices.Equal(got, want) {
+			t.Errorf("%s may use %v, want %v", url, got, want)
+		}
+	}
+	internal, err := repo.InternalCredentials()
+	if err != nil || internal.WebhookSecret == nil || internal.WebhookSecret.String() != "internal/webhook-secret" || internal.GitRead == nil {
+		t.Fatalf("internal credentials = %+v, %v", internal, err)
 	}
 }
 
-func TestRegistryRejectsAMalformedCredentialAndAnyValueField(t *testing.T) {
-	for name, text := range map[string]string{
-		"unknown type":   "credentials:\n  a: {type: pem, provider: builtin}\nrepositories: []\n",
-		"no provider":    "credentials:\n  a: {type: token}\nrepositories: []\n",
-		"a value field":  "credentials:\n  a: {type: token, provider: builtin, value: hunter2}\nrepositories: []\n",
-		"wrong ref name": "credentials:\n  a: {type: token, provider: env, refs: {password: X}}\nrepositories: []\n",
+func TestRegistryRejectsCredentialConfigurationThatCouldLeakOrDangle(t *testing.T) {
+	for name, tc := range map[string]struct{ text, want string }{
+		"a value field":            {"credential_stores:\n  s: {type: builtin, use: internal, value: hunter2}\nrepositories: []\n", "value"},
+		"unknown store type":       {"credential_stores:\n  s: {type: cyberark, use: internal}\nrepositories: []\n", "unknown type"},
+		"no use":                   {"credential_stores:\n  s: {type: builtin}\nrepositories: []\n", "use must be"},
+		"repo names undefined":     {"repositories:\n  - {url: https://h/a/b, credential_stores: [nope]}\n", "not defined"},
+		"repo names internal":      {"credential_stores:\n  s: {type: builtin, use: internal}\nrepositories:\n  - {url: https://h/a/b, credential_stores: [s]}\n", "internal"},
+		"webhook from pipelines":   {"credential_stores:\n  s: {type: builtin, use: pipelines, credentials: {w: {type: token}}}\ninternal_credentials:\n  webhook_secret: {store: s, credential: w}\nrepositories: []\n", "internal store"},
+		"webhook undeclared":       {"credential_stores:\n  s: {type: builtin, use: internal}\ninternal_credentials:\n  webhook_secret: {store: s, credential: w}\nrepositories: []\n", "declares no credential"},
+		"webhook wrong type":       {"credential_stores:\n  s: {type: builtin, use: internal, credentials: {w: {type: basic}}}\ninternal_credentials:\n  webhook_secret: {store: s, credential: w}\nrepositories: []\n", "cannot use"},
+		"git_read undefined store": {"internal_credentials:\n  git_read: {store: s, credential: g}\nrepositories: []\n", "not defined"},
 	} {
-		path := filepath.Join(t.TempDir(), RegistryPath)
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := readRegistry(path); err == nil {
-			t.Errorf("%s: accepted", name)
-		} else if strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("%s: error repeats the value: %v", name, err)
+		_, err := readRegistry(filepath.Join(writeRegistry(t, tc.text).path, RegistryPath))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want mention of %q", name, err, tc.want)
 		}
 	}
 }

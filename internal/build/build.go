@@ -250,7 +250,7 @@ type ImagePublishing interface {
 // RegistryLogins resolves the credential a push logs in with. The controller
 // resolves it; the engine only receives the result.
 type RegistryLogins interface {
-	RegistryLogin(ctx context.Context, credential string) (username, password string, err error)
+	RegistryLogin(ctx context.Context, store, credential string) (username, password string, err error)
 }
 
 // StageRunner runs a stage in a container or pod (the agent).

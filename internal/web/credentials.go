@@ -25,12 +25,17 @@ type CredentialField struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// CredentialInfo is a credential as the control repo defines it.
+// CredentialInfo is a credential as the control repo declares it, with the
+// store that holds it.
 type CredentialInfo struct {
+	// Store is the store's name; StoreType is builtin or env; Use is internal
+	// (the controller's own flows) or pipelines.
+	Store     string `json:"store"`
+	StoreType string `json:"store_type"`
+	Use       string `json:"use"`
+	// Name is the credential's id within the store.
 	Name     string            `json:"name"`
 	Type     string            `json:"type"`
-	Provider string            `json:"provider"`
-	Allowed  []string          `json:"allowed"`
 	Fields   []CredentialField `json:"fields"`
 	LastUsed *time.Time        `json:"last_used,omitempty"`
 }

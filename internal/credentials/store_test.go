@@ -18,7 +18,7 @@ func testSource(env map[string]string) KeySource {
 
 func TestStoreRoundTripEncryptsAtRest(t *testing.T) {
 	dir := t.TempDir()
-	s := OpenStore(dir, testSource(nil))
+	s := OpenStore(dir, "t", testSource(nil))
 	if err := s.Set("artifactory/password", "plain-secret-value"); err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestStoreRoundTripEncryptsAtRest(t *testing.T) {
 	if err != nil || got != "plain-secret-value" {
 		t.Fatalf("Resolve = %q, %v", got, err)
 	}
-	raw, _ := os.ReadFile(filepath.Join(dir, storeFile))
+	raw, _ := os.ReadFile(s.storePath())
 	if strings.Contains(string(raw), "plain-secret-value") {
 		t.Fatal("store file holds the value in plaintext")
 	}
@@ -41,7 +41,7 @@ func TestStoreRoundTripEncryptsAtRest(t *testing.T) {
 
 func TestStoreReadNeverCreatesKeyOrStore(t *testing.T) {
 	dir := t.TempDir()
-	s := OpenStore(dir, testSource(nil))
+	s := OpenStore(dir, "t", testSource(nil))
 	if _, err := s.Resolve("x"); !errors.Is(err, ErrNotSet) {
 		t.Fatalf("error = %v, want ErrNotSet", err)
 	}
@@ -52,7 +52,7 @@ func TestStoreReadNeverCreatesKeyOrStore(t *testing.T) {
 
 func TestStoreRefusesNewKeyOverExistingStore(t *testing.T) {
 	dir := t.TempDir()
-	s := OpenStore(dir, testSource(nil))
+	s := OpenStore(dir, "t", testSource(nil))
 	if err := s.Set("a", "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestStoreRefusesNewKeyOverExistingStore(t *testing.T) {
 func TestStoreUsesEnvironmentKeyAndDetectsWrongKey(t *testing.T) {
 	dir := t.TempDir()
 	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", keyBytes)))
-	s := OpenStore(dir, testSource(map[string]string{"TEST_MASTER_KEY": key}))
+	s := OpenStore(dir, "t", testSource(map[string]string{"TEST_MASTER_KEY": key}))
 	if err := s.Set("a", "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +81,11 @@ func TestStoreUsesEnvironmentKeyAndDetectsWrongKey(t *testing.T) {
 		t.Fatal("a key file was written although a key was supplied")
 	}
 	other := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("z", keyBytes)))
-	wrong := OpenStore(dir, testSource(map[string]string{"TEST_MASTER_KEY": other}))
+	wrong := OpenStore(dir, "t", testSource(map[string]string{"TEST_MASTER_KEY": other}))
 	if _, err := wrong.Resolve("a"); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("wrong key = %v", err)
 	}
-	bad := OpenStore(dir, testSource(map[string]string{"TEST_MASTER_KEY": "short"}))
+	bad := OpenStore(dir, "t", testSource(map[string]string{"TEST_MASTER_KEY": "short"}))
 	if _, err := bad.Resolve("a"); err == nil {
 		t.Fatal("malformed key accepted")
 	}
@@ -93,7 +93,7 @@ func TestStoreUsesEnvironmentKeyAndDetectsWrongKey(t *testing.T) {
 
 func TestStoreBindsEntriesToTheirReference(t *testing.T) {
 	dir := t.TempDir()
-	s := OpenStore(dir, testSource(nil))
+	s := OpenStore(dir, "t", testSource(nil))
 	_ = s.Set("a", "value-a")
 	_ = s.Set("b", "value-b")
 	doc, _, _ := s.readDoc()
@@ -107,7 +107,7 @@ func TestStoreBindsEntriesToTheirReference(t *testing.T) {
 }
 
 func TestStoreDeleteAndEmptyValues(t *testing.T) {
-	s := OpenStore(t.TempDir(), testSource(nil))
+	s := OpenStore(t.TempDir(), "t", testSource(nil))
 	if err := s.Set("a", ""); err == nil {
 		t.Fatal("empty value stored")
 	}
@@ -121,15 +121,47 @@ func TestStoreDeleteAndEmptyValues(t *testing.T) {
 }
 
 func TestBuiltinStoreWorksThroughResolver(t *testing.T) {
-	s := OpenStore(t.TempDir(), testSource(nil))
+	s := OpenStore(t.TempDir(), "team", testSource(nil))
 	_ = s.Set("tok/token", "built-in-value")
-	r, err := NewResolver(map[string]SecretProvider{ProviderBuiltin: s},
-		[]Definition{{Name: "tok", Type: TypeToken, Provider: ProviderBuiltin, Allowed: []string{"r"}}}, nil)
+	r, err := NewResolver(Config{
+		Stores:     []StoreDefinition{{Name: "team", Type: StoreBuiltin, Use: UsePipelines, Credentials: map[string]Credential{"tok": {Type: TypeToken}}}},
+		RepoStores: func(string) []string { return []string{"team"} },
+	}, func(StoreDefinition) (SecretProvider, error) { return s, nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, err := r.StageEnv(Consumer{Repo: "r"}, []string{"tok"})
+	env, err := r.StageEnv(Consumer{Repo: "r"}, []string{"team/tok"})
 	if err != nil || env["TOK_TOKEN"] != "built-in-value" {
 		t.Fatalf("StageEnv = %v, %v", env, err)
+	}
+}
+
+func TestEachStoreHasItsOwnFileAndMayHaveItsOwnKey(t *testing.T) {
+	dir := t.TempDir()
+	a := OpenStore(dir, "a", testSource(nil))
+	b := OpenStore(dir, "b", testSource(nil))
+	_ = a.Set("x/token", "in-a")
+	if _, err := b.Resolve("x/token"); !errors.Is(err, ErrNotSet) {
+		t.Fatalf("a value set in store a is visible in store b: %v", err)
+	}
+	if a.storePath() == b.storePath() {
+		t.Fatal("stores share a file")
+	}
+
+	// A store with its own key never reads or creates the shared master.key.
+	own := OpenStore(dir, "own", KeySource{KeyFile: filepath.Join(dir, "own.key"), Strict: true, Lookup: testSource(nil).Lookup})
+	if err := own.Set("x/token", "own-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "own.key")); err != nil {
+		t.Fatalf("the store's own key file was not created: %v", err)
+	}
+	if got, err := own.Resolve("x/token"); err != nil || got != "own-secret" {
+		t.Fatalf("Resolve = %q, %v", got, err)
+	}
+	// With only an env key that is unset, there is nowhere to put a key.
+	envOnly := OpenStore(t.TempDir(), "envonly", KeySource{EnvKey: "OWN_KEY", Strict: true, Lookup: testSource(nil).Lookup})
+	if err := envOnly.Set("x/token", "v"); err == nil || !strings.Contains(err.Error(), "its own key") {
+		t.Fatalf("Set without the store's key = %v", err)
 	}
 }

@@ -250,21 +250,21 @@ func TestPackagesAndDependenciesAreValidated(t *testing.T) {
 	}
 }
 
-func TestLoadReadsStageCredentialNamesAndRejectsBadOnes(t *testing.T) {
+func TestLoadReadsStageCredentialsAsStoreAndIDAndRejectsBadOnes(t *testing.T) {
 	const stage = `stages:
   publish:
     container: {dockerfile: Dockerfile}
     credentials: %s
     steps: [./publish.sh]
 `
-	spec, _, err := Load(strings.NewReader(strings.Replace(stage, "%s", "[artifactory-publish, kube]", 1)))
+	spec, _, err := Load(strings.NewReader(strings.Replace(stage, "%s", "[team/artifactory-publish, vault/kube]", 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := spec.Stages["publish"].Credentials; len(got) != 2 || got[0] != "artifactory-publish" || got[1] != "kube" {
+	if got := spec.Stages["publish"].Credentials; len(got) != 2 || got[0] != "team/artifactory-publish" || got[1] != "vault/kube" {
 		t.Fatalf("credentials = %v", got)
 	}
-	for _, bad := range []string{"[a, a]", "['has space']", "['a/b']"} {
+	for _, bad := range []string{"[t/a, t/a]", "['has space/x']", "['a/b/c']", "[artifactory-publish]", "['t/']", "['/x']"} {
 		if _, _, err := Load(strings.NewReader(strings.Replace(stage, "%s", bad, 1))); err == nil {
 			t.Errorf("credentials %s accepted", bad)
 		}
