@@ -236,3 +236,41 @@ func TestLoadValidatesDockerServiceNames(t *testing.T) {
 		})
 	}
 }
+
+func TestCredentialAuditRetentionDefaultsAndExplicitNever(t *testing.T) {
+	workspace := t.TempDir()
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := Load(workspace, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.CredentialAudit.Retention(); got != (AuditRetention{365, 30, 100000}) {
+		t.Fatalf("defaults = %+v", got)
+	}
+	write("credential_audit:\n  change_days: never\n  resolve_days: 7\n  max_resolve_rows: 500\n")
+	cfg, err = Load(workspace, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.CredentialAudit.Retention(); got != (AuditRetention{0, 7, 500}) {
+		t.Fatalf("configured = %+v", got)
+	}
+	for _, bad := range []string{"0", "-5", "forever", "[1]"} {
+		write("credential_audit:\n  resolve_days: " + bad + "\n")
+		if _, err := Load(workspace, "", nil); err == nil {
+			t.Errorf("resolve_days %s accepted", bad)
+		}
+	}
+	if err := Save(Config{Workspace: workspace, CredentialAudit: CredentialAuditConfig{ChangeDays: Limit{Never: true, set: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(workspace, "", nil)
+	if err != nil || cfg.CredentialAudit.Retention().ChangeDays != 0 {
+		t.Fatalf("round trip = %+v, %v", cfg.CredentialAudit, err)
+	}
+}

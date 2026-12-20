@@ -30,6 +30,8 @@ type Config struct {
 	ExecutionBackend string           `yaml:"execution_backend,omitempty"`
 	Docker           DockerConfig     `yaml:"docker,omitempty"`
 	Kubernetes       KubernetesConfig `yaml:"kubernetes,omitempty"`
+	// CredentialAudit sets how long credential audit events are kept.
+	CredentialAudit CredentialAuditConfig `yaml:"credential_audit,omitempty"`
 }
 
 // KubernetesConfig says which cluster and namespace run stage pods. Both are
@@ -200,19 +202,20 @@ func Save(cfg Config) error {
 	}
 	configPath := filepath.Join(cfg.Workspace, "config.yaml")
 	data, err := yaml.Marshal(struct {
-		ControlRepo       string           `yaml:"control_repo,omitempty"`
-		BaseURL           string           `yaml:"base_url,omitempty"`
-		AuthTokenRef      string           `yaml:"auth_token_ref,omitempty"`
-		WebhookSecretRef  string           `yaml:"webhook_secret_ref,omitempty"`
-		DatabaseURL       string           `yaml:"database_url,omitempty"`
-		ArtifactBackend   string           `yaml:"artifact_backend,omitempty"`
-		ArtifactRetention int              `yaml:"artifact_retention_days,omitempty"`
-		PackageStore      string           `yaml:"package_store,omitempty"`
-		BuildConcurrency  int              `yaml:"build_concurrency,omitempty"`
-		QueueSize         int              `yaml:"queue_size,omitempty"`
-		ExecutionBackend  string           `yaml:"execution_backend,omitempty"`
-		Docker            DockerConfig     `yaml:"docker,omitempty"`
-		Kubernetes        KubernetesConfig `yaml:"kubernetes,omitempty"`
+		ControlRepo       string                `yaml:"control_repo,omitempty"`
+		BaseURL           string                `yaml:"base_url,omitempty"`
+		AuthTokenRef      string                `yaml:"auth_token_ref,omitempty"`
+		WebhookSecretRef  string                `yaml:"webhook_secret_ref,omitempty"`
+		DatabaseURL       string                `yaml:"database_url,omitempty"`
+		ArtifactBackend   string                `yaml:"artifact_backend,omitempty"`
+		ArtifactRetention int                   `yaml:"artifact_retention_days,omitempty"`
+		PackageStore      string                `yaml:"package_store,omitempty"`
+		BuildConcurrency  int                   `yaml:"build_concurrency,omitempty"`
+		QueueSize         int                   `yaml:"queue_size,omitempty"`
+		ExecutionBackend  string                `yaml:"execution_backend,omitempty"`
+		Docker            DockerConfig          `yaml:"docker,omitempty"`
+		Kubernetes        KubernetesConfig      `yaml:"kubernetes,omitempty"`
+		CredentialAudit   CredentialAuditConfig `yaml:"credential_audit,omitempty"`
 	}{
 		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef, WebhookSecretRef: cfg.WebhookSecretRef,
@@ -220,6 +223,7 @@ func Save(cfg Config) error {
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
 		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize,
 		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
+		CredentialAudit: cfg.CredentialAudit,
 	})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
