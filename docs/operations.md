@@ -162,7 +162,7 @@ With no component names, `serve` starts everything available. Naming one or more
 - **A separate packages pod:** run `serve packages --addr 0.0.0.0:8080`, with `CICD_CONTROL_REPO` and the same workspace as the other processes, and probe `/healthz`. Listening beyond loopback publishes every package to whoever can reach it, so put it behind a proxy that provides TLS and authentication; if `CICD_AUTH_TOKEN` is set, the proxy and the probe must send it as a bearer token. It currently has to be on the same machine or node, sharing the workspace volume: the database is SQLite, which must not be shared over a network. It reads the control repo when it starts, so restart it after changing `package_storage` unless it shares the checkout. Set `max_conversions` for a pod with its own CPU limit if a quarter of it is too few.
 - **Info variants:** Info serves its dashboard and diagnostics API by default. `--component api` exposes only the API. `--component ui --api-url https://host/api/diagnostics` serves only the dashboard and proxies API requests.
 - **Protected upstream:** give `--api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token. The upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy.
-- **Webhook secret:** set `CICD_WEBHOOK_SECRET` to enable webhooks in the default mode. Without it the default mode warns and skips the webhook while everything else continues. Naming `webhook` explicitly without a secret is an error.
+- **Webhook secret:** name the secret under `internal_credentials.webhook_secret` in the control repo (see Credentials) to enable webhooks in the default mode. Without it the default mode warns and skips the webhook while everything else continues. Naming `webhook` explicitly without a secret is an error.
 - **Workspace:** pass `--workspace C:\cicd-data` to use a workspace other than `CICD_WORKSPACE`.
 
 ## Webhooks and polling
@@ -173,7 +173,7 @@ To receive webhooks and poll in one process:
 .\dev.bat serve poll webhook --poll-interval 1m
 ```
 
-Set `CICD_WEBHOOK_SECRET` and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The listener is loopback-only by default. A control-repo push syncs its local checkout and refreshes the configured targets; a target-repo push is added to the database queue.
+Name the webhook secret in the control repo and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The listener is loopback-only by default. A control-repo push syncs its local checkout and refreshes the configured targets; a target-repo push is added to the database queue.
 
 If webhooks are inconvenient, run `.\dev.bat serve poll` alone or combined with other components:
 
@@ -407,7 +407,7 @@ A repository that names no store can use no credentials, and no repository can n
 
 **Web UI.** The read-only **Credentials** tab (on the `ui` component) shows each credential with its store, whether each field has a value, when it was last used and the recent audit events. It cannot set, change or reveal a value; use `secret set`. An `env` store's state is checked against the web server's own environment, so a variable set only for another component reads as `not set` there.
 
-**Webhook secret.** Name it under `internal_credentials.webhook_secret` (a token in an internal store). With no credential stores in the control repo at all, it is read from `CICD_WEBHOOK_SECRET`, as before; once any store is defined, nothing is implicit and the control repo must name it, or the webhook listener is skipped with a warning that says so (and is an error if you named the webhook component). The startup warning or error names what was consulted.
+**Webhook secret.** Name it under `internal_credentials.webhook_secret` (a token in an internal store). There is no environment-variable default and no `CICD_WEBHOOK_SECRET`: without this setting the webhook listener is skipped with a warning that says so (and is an error if you named the webhook component). To keep the secret in the environment, use an `env` store that reads it. A leftover `webhook_secret_ref` in `config.yaml` is ignored. The startup warning or error names what was consulted.
 
 **Audit.** Each resolve, `set` and `delete`, denial and failure is recorded in `data.db` with the credential name, who asked and the outcome, never a value. Because the database is a rebuildable cache, the trail is operational and not tamper-proof. Retention is set in `config.yaml` and applied at startup and when `serve` starts:
 

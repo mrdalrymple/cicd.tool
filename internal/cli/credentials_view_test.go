@@ -9,7 +9,6 @@ import (
 
 	"app/internal/credentials"
 	"app/internal/localdata"
-	"app/internal/product"
 	"app/internal/web"
 )
 
@@ -68,9 +67,8 @@ func TestCredentialPageReportsStateWithoutValues(t *testing.T) {
 		}
 	}
 
-	// With no stores at all, the page shows the documented webhook default.
-	none, err := newCredentialPage(workspace, fakeSettings{}, db, testEnv(map[string]string{product.EnvWebhookSecret: "x"})).CredentialInfo(ctx)
-	if err != nil || len(none) != 1 || none[0].Store != defaultWebhookStore || none[0].Fields[0].Reference != product.EnvWebhookSecret || none[0].Fields[0].State != web.CredentialSet {
-		t.Fatalf("default view = %+v, %v", none, err)
+	// With no stores, there is nothing to show.
+	if none, err := newCredentialPage(workspace, fakeSettings{}, db, env).CredentialInfo(ctx); err != nil || len(none) != 0 {
+		t.Fatalf("no stores: %+v, %v", none, err)
 	}
 }

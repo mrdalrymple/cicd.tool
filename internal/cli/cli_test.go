@@ -18,6 +18,7 @@ import (
 	"app/internal/build"
 	"app/internal/config"
 	"app/internal/controlrepo"
+	"app/internal/credentials"
 	"app/internal/execution"
 	"app/internal/localdata"
 	"app/internal/product"
@@ -80,7 +81,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 	for _, expected := range []string{
 		product.Name + " serve [ui] [packages] [info] [webhook] [poll] [worker] [flags]",
 		"With no components, all available components are started",
-		"skipped with a warning when " + product.EnvWebhookSecret + " is unset",
+		"internal_credentials.webhook_secret",
 		"All HTTP components share --addr",
 		"--workspace PATH",
 		"--poll-interval DURATION",
@@ -117,12 +118,20 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	if !all.allComponents {
 		t.Fatal("no component selection should use default-all behavior")
 	}
-	resolveWith := func(values map[string]string) func() (string, error) {
-		live := liveCredentials(t.TempDir(), nil, testEnv(values), nil)
-		return func() (string, error) { return webhookSecret(live, nil) }
+	// The secret comes only from the control repo's internal_credentials.
+	resolveWith := func(settings credentialDefiner, env map[string]string) func() (string, error) {
+		live := liveCredentials(t.TempDir(), settings, testEnv(env), nil)
+		return func() (string, error) { return webhookSecret(live, settings) }
 	}
-	skipped, reason, err := configureServeWebhook(all, resolveWith(nil))
-	if err != nil || !skipped || all.components["webhook"] || reason == nil || !strings.Contains(reason.Error(), product.EnvWebhookSecret) {
+	named := fakeSettings{
+		cfg: credentials.Config{Stores: []credentials.StoreDefinition{{
+			Name: "vars", Type: credentials.StoreEnv, Use: credentials.UseInternal,
+			Credentials: map[string]credentials.Credential{"hook": {Type: credentials.TypeToken, Refs: map[string]string{"token": "HOOK_SECRET"}}},
+		}}},
+		internal: controlrepo.InternalCredentials{WebhookSecret: ref("vars", "hook")},
+	}
+	skipped, reason, err := configureServeWebhook(all, resolveWith(nil, nil))
+	if err != nil || !skipped || all.components["webhook"] || reason == nil || !strings.Contains(reason.Error(), "internal_credentials.webhook_secret") {
 		t.Fatalf("default webhook without a secret: skipped=%t components=%v err=%v", skipped, all.components, err)
 	}
 
@@ -136,13 +145,11 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	if selected.addr != "127.0.0.1:9000" {
 		t.Fatalf("shared address = %q", selected.addr)
 	}
-	if _, _, err := configureServeWebhook(selected, resolveWith(nil)); err == nil ||
-		!strings.Contains(err.Error(), product.EnvWebhookSecret) || !strings.Contains(err.Error(), "webhook secret is unavailable") {
+	if _, _, err := configureServeWebhook(selected, resolveWith(named, nil)); err == nil ||
+		!strings.Contains(err.Error(), "HOOK_SECRET") || !strings.Contains(err.Error(), "webhook secret is unavailable") {
 		t.Fatalf("explicit webhook without a secret error = %v", err)
 	}
-	skipped, _, err = configureServeWebhook(selected, resolveWith(map[string]string{
-		product.EnvWebhookSecret: "configured-secret",
-	}))
+	skipped, _, err = configureServeWebhook(selected, resolveWith(named, map[string]string{"HOOK_SECRET": "configured-secret"}))
 	if err != nil || skipped || !selected.components["webhook"] || selected.webhookSecret != "configured-secret" {
 		t.Fatalf("explicit webhook with a secret: skipped=%t components=%v err=%v", skipped, selected.components, err)
 	}

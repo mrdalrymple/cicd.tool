@@ -14,17 +14,20 @@ import (
 )
 
 type Config struct {
-	Workspace         string `yaml:"-"`
-	ControlRepo       string `yaml:"control_repo,omitempty"`
-	BaseURL           string `yaml:"base_url,omitempty"`
-	AuthTokenRef      string `yaml:"auth_token_ref,omitempty"`
-	WebhookSecretRef  string `yaml:"webhook_secret_ref,omitempty"`
-	DatabaseURL       string `yaml:"database_url,omitempty"`
-	ArtifactBackend   string `yaml:"artifact_backend,omitempty"`
-	ArtifactRetention int    `yaml:"artifact_retention_days,omitempty"`
-	PackageStore      string `yaml:"package_store,omitempty"`
-	BuildConcurrency  int    `yaml:"build_concurrency,omitempty"`
-	QueueSize         int    `yaml:"queue_size,omitempty"`
+	Workspace    string `yaml:"-"`
+	ControlRepo  string `yaml:"control_repo,omitempty"`
+	BaseURL      string `yaml:"base_url,omitempty"`
+	AuthTokenRef string `yaml:"auth_token_ref,omitempty"`
+	// LegacyWebhookSecretRef is read and ignored, so a config.yaml written by an
+	// earlier version still loads. It is never written again: the webhook
+	// secret is internal_credentials.webhook_secret in the control repo.
+	LegacyWebhookSecretRef string `yaml:"webhook_secret_ref,omitempty"`
+	DatabaseURL            string `yaml:"database_url,omitempty"`
+	ArtifactBackend        string `yaml:"artifact_backend,omitempty"`
+	ArtifactRetention      int    `yaml:"artifact_retention_days,omitempty"`
+	PackageStore           string `yaml:"package_store,omitempty"`
+	BuildConcurrency       int    `yaml:"build_concurrency,omitempty"`
+	QueueSize              int    `yaml:"queue_size,omitempty"`
 	// ExecutionBackend selects where stages run: "docker" (an engine on this
 	// machine, the default) or "kubernetes" (a pod per stage in a cluster).
 	ExecutionBackend string           `yaml:"execution_backend,omitempty"`
@@ -116,9 +119,6 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	if value := environment(lookup, product.EnvAuthToken); value != "" {
 		cfg.AuthTokenRef = "env:" + product.EnvAuthToken
 	}
-	if value := environment(lookup, product.EnvWebhookSecret); value != "" {
-		cfg.WebhookSecretRef = "env:" + product.EnvWebhookSecret
-	}
 	if value := environment(lookup, product.EnvDatabaseURL); value != "" {
 		cfg.DatabaseURL = value
 	}
@@ -205,7 +205,6 @@ func Save(cfg Config) error {
 		ControlRepo       string                `yaml:"control_repo,omitempty"`
 		BaseURL           string                `yaml:"base_url,omitempty"`
 		AuthTokenRef      string                `yaml:"auth_token_ref,omitempty"`
-		WebhookSecretRef  string                `yaml:"webhook_secret_ref,omitempty"`
 		DatabaseURL       string                `yaml:"database_url,omitempty"`
 		ArtifactBackend   string                `yaml:"artifact_backend,omitempty"`
 		ArtifactRetention int                   `yaml:"artifact_retention_days,omitempty"`
@@ -218,8 +217,8 @@ func Save(cfg Config) error {
 		CredentialAudit   CredentialAuditConfig `yaml:"credential_audit,omitempty"`
 	}{
 		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
-		AuthTokenRef: cfg.AuthTokenRef, WebhookSecretRef: cfg.WebhookSecretRef,
-		DatabaseURL: cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
+		AuthTokenRef: cfg.AuthTokenRef,
+		DatabaseURL:  cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
 		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize,
 		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,

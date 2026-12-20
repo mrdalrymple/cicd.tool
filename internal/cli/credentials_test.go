@@ -31,20 +31,17 @@ func pipelineStore(name string, creds map[string]credentials.Credential) credent
 
 func ref(store, id string) *credentials.Ref { return &credentials.Ref{Store: store, Credential: id} }
 
-func TestWebhookSecretDefaultsToTheEnvironmentVariableOnlyWithoutStores(t *testing.T) {
-	live := liveCredentials(t.TempDir(), nil, testEnv(map[string]string{product.EnvWebhookSecret: "from-env"}), nil)
-	if got, err := webhookSecret(live, nil); err != nil || got != "from-env" {
-		t.Fatalf("webhookSecret = %q, %v", got, err)
-	}
-	missing := liveCredentials(t.TempDir(), nil, testEnv(nil), nil)
-	if _, err := webhookSecret(missing, nil); err == nil || !strings.Contains(err.Error(), product.EnvWebhookSecret) {
-		t.Fatalf("error %v should name the variable that was consulted", err)
-	}
-	// Once stores exist, nothing is implicit: the control repo must say.
-	settings := fakeSettings{cfg: credentials.Config{Stores: []credentials.StoreDefinition{pipelineStore("team", nil)}}}
-	live = liveCredentials(t.TempDir(), settings, testEnv(map[string]string{product.EnvWebhookSecret: "ignored"}), nil)
-	if _, err := webhookSecret(live, settings); err == nil || !strings.Contains(err.Error(), "internal_credentials.webhook_secret") {
-		t.Fatalf("error = %v, want the control repo asked to name the webhook secret", err)
+func TestWebhookSecretIsNeverReadFromTheEnvironmentImplicitly(t *testing.T) {
+	env := testEnv(map[string]string{product.EnvPrefix + "WEBHOOK_SECRET": "ignored"})
+	for name, settings := range map[string]credentialDefiner{
+		"no control repo":       nil,
+		"stores but none named": fakeSettings{cfg: credentials.Config{Stores: []credentials.StoreDefinition{pipelineStore("team", nil)}}},
+		"no stores, none named": fakeSettings{},
+	} {
+		live := liveCredentials(t.TempDir(), settings, env, nil)
+		if _, err := webhookSecret(live, settings); err == nil || !strings.Contains(err.Error(), "webhook_secret") {
+			t.Errorf("%s: error = %v, want one that points at internal_credentials.webhook_secret", name, err)
+		}
 	}
 }
 

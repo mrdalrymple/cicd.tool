@@ -786,9 +786,10 @@ func printServeUsage(out io.Writer) {
   `+product.Name+` serve [ui] [packages] [info] [webhook] [poll] [worker] [flags]
 
 With no components, all available components are started. The webhook listener
-is skipped with a warning when `+product.EnvWebhookSecret+` is unset. When one or more
-components are named, only those components are started; an explicitly selected
-webhook requires `+product.EnvWebhookSecret+`. All HTTP components share --addr.
+is skipped with a warning when the control repo does not name a webhook secret
+(internal_credentials.webhook_secret). When one or more components are named,
+only those components are started; an explicitly selected webhook requires it.
+All HTTP components share --addr.
 
 Components:
   ui       Main web UI at /, with its API under /api

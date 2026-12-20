@@ -16,15 +16,12 @@ import (
 )
 
 // The control repo's internal_credentials block names the credentials the
-// controller's own flows use, each in an internal store: the webhook secret,
-// the Git read login, and (under images.push) the registry login. Only the
-// webhook secret has a default, and only when the control repo defines no
-// credential stores at all: the environment variable it has always read.
-const (
-	webhookCredential   = "webhook-secret"
-	webhookRole         = "webhook"
-	defaultWebhookStore = "default-env"
-)
+// controller's own flows use, each in an internal store: the webhook secret, and
+// the Git read login. The registry login is named under images.push. There are
+// no defaults and no environment variables: a flow whose credential is not named
+// has none (the webhook listener is not served; Git uses the host's own
+// configuration).
+const webhookRole = "webhook"
 
 // credentialDefiner is what a control repo gives credential resolution.
 type credentialDefiner interface {
@@ -32,25 +29,12 @@ type credentialDefiner interface {
 	InternalCredentials() (controlrepo.InternalCredentials, error)
 }
 
-// credentialConfig is the control repo's stores, or the documented default when
-// it defines none: one internal env store that holds the webhook secret.
+// credentialConfig is the control repo's stores; settings may be nil.
 func credentialConfig(settings credentialDefiner) (credentials.Config, error) {
-	var cfg credentials.Config
-	if settings != nil {
-		var err error
-		if cfg, err = settings.CredentialConfig(); err != nil {
-			return credentials.Config{}, err
-		}
+	if settings == nil {
+		return credentials.Config{}, nil
 	}
-	if len(cfg.Stores) == 0 {
-		cfg.Stores = []credentials.StoreDefinition{{
-			Name: defaultWebhookStore, Type: credentials.StoreEnv, Use: credentials.UseInternal,
-			Credentials: map[string]credentials.Credential{webhookCredential: {
-				Type: credentials.TypeToken, Refs: map[string]string{credentials.FieldToken: product.EnvWebhookSecret},
-			}},
-		}}
-	}
-	return cfg, nil
+	return settings.CredentialConfig()
 }
 
 // builtinStore opens the built-in store a definition describes. A store with
@@ -86,27 +70,20 @@ func liveCredentials(workspace string, settings credentialDefiner, lookup config
 	}
 }
 
-// webhookSecret resolves the webhook secret for the controller.
+// webhookSecret resolves the webhook secret for the controller from the
+// credential internal_credentials.webhook_secret names.
 func webhookSecret(live credentials.Live, settings credentialDefiner) (string, error) {
-	var ref *credentials.Ref
-	if settings != nil {
-		internal, err := settings.InternalCredentials()
-		if err != nil {
-			return "", err
-		}
-		ref = internal.WebhookSecret
+	if settings == nil {
+		return "", fmt.Errorf("no control repo is configured, so there is no internal_credentials.webhook_secret to read")
 	}
-	if ref == nil {
-		cfg, err := live.Config()
-		if err != nil {
-			return "", err
-		}
-		if len(cfg.Stores) != 1 || cfg.Stores[0].Name != defaultWebhookStore {
-			return "", fmt.Errorf("the control repo defines credential stores but internal_credentials.webhook_secret does not say which credential holds the webhook secret")
-		}
-		ref = &credentials.Ref{Store: defaultWebhookStore, Credential: webhookCredential}
+	internal, err := settings.InternalCredentials()
+	if err != nil {
+		return "", err
 	}
-	values, err := live.Internal(webhookRole, *ref, credentials.TypeToken)
+	if internal.WebhookSecret == nil {
+		return "", fmt.Errorf("the control repo does not set internal_credentials.webhook_secret")
+	}
+	values, err := live.Internal(webhookRole, *internal.WebhookSecret, credentials.TypeToken)
 	if err != nil {
 		return "", err
 	}

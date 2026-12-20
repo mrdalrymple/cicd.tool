@@ -155,7 +155,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 
 	if webhookSkipped {
-		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); polling will continue. Set %s (when the control repo defines no credential_stores), or name the webhook secret under internal_credentials.webhook_secret in the control repo, to enable webhooks.\n", webhookReason, product.EnvWebhookSecret)
+		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); polling will continue. Name the webhook secret under internal_credentials.webhook_secret in the control repo to enable webhooks.\n", webhookReason)
 	}
 	mux := serveMux(options, cfg, store, queue, repositoryGit, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
 
