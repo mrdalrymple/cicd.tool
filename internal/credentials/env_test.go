@@ -1,30 +1,27 @@
 package credentials
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
 
-func TestEnvironmentResolverUsesReferencesWithoutPersistingValues(t *testing.T) {
-	const name = "PHASE4_TEST_SECRET"
-	t.Setenv(name, "resolved-value")
-
-	value, err := (Environment{}).Resolve("env://" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if value != "resolved-value" {
-		t.Fatalf("resolved value = %q", value)
-	}
-	if os.Getenv(name) == "" {
-		t.Fatal("test secret environment variable was not available")
+func TestEnvironmentResolvesVariable(t *testing.T) {
+	t.Setenv("PHASE4_TEST_SECRET", "resolved-value")
+	value, err := (Environment{}).Resolve("PHASE4_TEST_SECRET")
+	if err != nil || value != "resolved-value" {
+		t.Fatalf("Resolve = %q, %v", value, err)
 	}
 }
 
-func TestEnvironmentResolverRejectsMissingSecret(t *testing.T) {
-	_, err := (Environment{}).Resolve("unsupported://secret")
-	if err == nil || !strings.Contains(err.Error(), "unsupported secret reference") {
-		t.Fatalf("Resolve error = %v, want unsupported-reference error", err)
+func TestEnvironmentRejectsMissingEmptyAndInvalid(t *testing.T) {
+	t.Setenv("PHASE4_EMPTY", "")
+	for _, ref := range []string{"PHASE4_UNSET_VARIABLE", "PHASE4_EMPTY", "not a name", "unsupported://secret"} {
+		if _, err := (Environment{}).Resolve(ref); err == nil {
+			t.Errorf("Resolve(%q) succeeded, want an error", ref)
+		}
+	}
+	_, err := (Environment{}).Resolve("PHASE4_UNSET_VARIABLE")
+	if err == nil || !strings.Contains(err.Error(), "PHASE4_UNSET_VARIABLE") {
+		t.Fatalf("error %v should name the variable", err)
 	}
 }

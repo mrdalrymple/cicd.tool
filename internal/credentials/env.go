@@ -3,31 +3,27 @@ package credentials
 import (
 	"fmt"
 	"os"
-	"strings"
+	"regexp"
 )
 
-type Resolver interface {
-	Resolve(reference string) (string, error)
-}
+// ProviderEnv names the provider that reads the process environment.
+const ProviderEnv = "env"
 
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// Environment is the provider that reads environment variables. Its reference
+// is the variable name.
 type Environment struct{}
 
-func (Environment) Resolve(reference string) (string, error) {
-	var name string
-	switch {
-	case strings.HasPrefix(reference, "env://"):
-		name = strings.TrimSpace(strings.TrimPrefix(reference, "env://"))
-	case strings.HasPrefix(reference, "env:"):
-		name = strings.TrimSpace(strings.TrimPrefix(reference, "env:"))
-	default:
-		return "", fmt.Errorf("unsupported secret reference %q", reference)
+// Resolve returns the value of the named environment variable. An unset or
+// empty variable is an error, never an empty credential.
+func (Environment) Resolve(ref string) (string, error) {
+	if !envName.MatchString(ref) {
+		return "", fmt.Errorf("invalid environment variable name %q", ref)
 	}
-	if name == "" {
-		return "", fmt.Errorf("secret reference %q has no environment variable name", reference)
-	}
-	value, ok := os.LookupEnv(name)
+	value, ok := os.LookupEnv(ref)
 	if !ok || value == "" {
-		return "", fmt.Errorf("secret reference %q is unresolved", reference)
+		return "", fmt.Errorf("environment variable %s is not set", ref)
 	}
 	return value, nil
 }
