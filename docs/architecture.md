@@ -281,6 +281,12 @@ SQLite is the default cache; PostgreSQL remains an optional deployment choice. T
 
 - Add hosted authentication/authorization, deployment configuration, and production database as chosen.
 - Add configured remote artifact storage and secret-store integrations.
+- Add the credential system decided on 2026-12-20; the decisions are in [requirements.md](../requirements.md) under "Credentials". Architecture:
+  - A provider-neutral `SecretProvider` interface is the only boundary to a secret store. The built-in provider (AES-GCM store beside, not inside, `data.db`) and the `env` provider come first; CyberArk is a later provider.
+  - The controller is the only component that resolves credentials. It resolves a stage's credentials before the stage starts, checks the definition's default-deny `allowed` list, and injects environment variables into that stage's container only. Remote execution later receives credentials from the controller, as a short-lived per-run Kubernetes Secret or over the agent channel; a worker or pod never reaches a provider.
+  - Internal consumers (webhook secret, Git read credential, then Kubernetes and registry) call the same resolver by role.
+  - The runner masks injected values in captured output; this is best effort.
+  - Audit events and daily rollups live in `data.db` with the two retention ages and row cap from the requirements; they are operational, not tamper-proof, and credential values never reach the database.
 - Add further Git webhook/provider adapters without changing core domain behavior.
 - Validate operational concerns such as retries, cancellation, retention, observability, and tenancy.
 
