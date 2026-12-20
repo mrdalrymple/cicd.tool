@@ -346,11 +346,41 @@ The first repository to publish a name owns it, so `transfer` is needed after a 
 
 ## Credentials
 
-Only the encrypted store and the `secret` command exist so far. Control-repo credential definitions, stage injection, the webhook and Git migration, and audit are not built yet; the design is in [requirements.md](../requirements.md).
+The control repo declares credentials by name; values live elsewhere. Stages ask for them by name; the controller resolves them and injects them into that stage only. The design is in [requirements.md](../requirements.md) and what is built in [implementation-status.md](implementation-status.md#credentials).
 
-`secret set <name>[/<field>]` stores a value in the workspace's encrypted store (`credentials.json`, AES-GCM). It reads the value from a hidden prompt, or from standard input when piped (`echo -n "$TOKEN" | cicd -w <workspace> secret set artifactory/password`), and never from the command line. `secret list` shows which references have a value, never the values; `secret delete` removes one.
+**Declare** credentials in the control repo's `repositories.yaml`. Only references go here; an unknown key such as `value` is rejected.
+
+```yaml
+credentials:
+  artifactory-publish:
+    type: basic                  # token (field "token"), basic ("username", "password") or file
+    provider: builtin            # builtin = the encrypted workspace store; env = the controller's environment
+    allowed: [acme/tool]         # repositories (full name or URL) that may request it; empty means nobody
+  deploy-token:
+    type: token
+    provider: env
+    refs: {token: DEPLOY_TOKEN}  # the env provider needs a variable for each field
+    env: {token: DEPLOY_TOKEN}   # optional name injected into the stage; default <NAME>_<FIELD>
+```
+
+**Use** them from a target repo's pipeline with `credentials: [artifactory-publish]` on a stage. The stage fails during container setup if a credential is undefined, denied or unresolved. Values are masked in captured step output on a best-effort basis; a value a step transforms (base64, for example) is not caught, and steps must still not print secrets. Stages that request credentials run on the local Docker backend only; on Kubernetes they fail.
+
+**Set values** with `secret set <name>[/<field>]`, which writes to the encrypted store (`credentials.json`, AES-GCM) from a hidden prompt, or from standard input when piped (`echo -n "$TOKEN" | cicd -w <workspace> secret set artifactory-publish/password`), never from the command line. `secret list` shows which references have a value and when each credential was last used, never the values; `secret delete` removes one.
 
 **Master key.** The key comes from `CICD_MASTER_KEY` (base64, 32 bytes), else from the file named by `CICD_MASTER_KEY_FILE`, else from `master.key` in the workspace. The first `secret set` creates `master.key` when no key and no store exist; reading never creates one. If the store exists and no key can be found, the command fails and says the values cannot be recovered; it never generates a new key over an existing store. Back up the key separately from the workspace, and keep `credentials.json` and `master.key` out of Git. Go's file mode does not restrict access on Windows, so rely on the workspace directory's ACLs there. `secret rotate-key` is not built yet.
+
+**Webhook secret.** It is the credential `webhook-secret`. Define it in the control repo to use any provider; without a definition it is read from `CICD_WEBHOOK_SECRET`, as before. The startup warning or error names what was consulted.
+
+**Audit.** Each resolve, `set` and `delete`, denial and failure is recorded in `data.db` with the credential name, who asked and the outcome, never a value. Because the database is a rebuildable cache, the trail is operational and not tamper-proof. Retention is set in `config.yaml` and applied at startup and when `serve` starts:
+
+```yaml
+credential_audit:
+  change_days: 365          # set, delete, denials and failures; and daily rollups
+  resolve_days: 30          # detailed successful resolves
+  max_resolve_rows: 100000  # oldest detailed resolves go first
+```
+
+Each value is a positive number or `never`; zero or less is an error. Before detailed resolves are removed, they are rolled up into one row per credential per day (count, last consumer, last use), which is what `secret list` uses for "last used".
 
 ## Build-history cleanup
 

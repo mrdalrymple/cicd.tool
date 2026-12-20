@@ -109,9 +109,9 @@ The initial local runner consumes this provisional schema from `.cicd/pipeline.y
 - `cicd -w <workspace> serve webhook` listens on loopback at `/github/webhook` by default. Configure `CICD_WEBHOOK_SECRET` in the process environment and expose the listener through suitable network routing before configuring GitHub. Pushes to the control repo fast-forward the local control checkout; other GitHub push events are signature-checked, validated, deduplicated, and added to the database queue. The worker must be running to execute those builds. Deleted-ref webhook policy remains open (the current adapter rejects deleted push events).
 - `cicd -w <workspace> serve poll --poll-interval <duration>` is an alternative when webhooks are difficult to configure. It polls all registered branch heads every five minutes by default (for example, pass `1m` to check every minute), queues builds for changed heads after the initial baseline, and caps concurrent repository refreshes at four. It does not execute builds; the worker does.
 
-### Credentials (provisional, not implemented)
+### Credentials (provisional)
 
-A stage requests credentials by logical name. The control repo, not the target pipeline, says what each name means, where its value lives and which repositories may use it. The names and keys below are illustrative until confirmed.
+A stage requests credentials by logical name. The control repo, not the target pipeline, says what each name means, where its value lives and which repositories may use it. The names and keys below are implemented but provisional until confirmed.
 
 ```yaml
 # Target repo: .cicd/pipeline.yaml
@@ -120,19 +120,21 @@ stages:
     container: { dockerfile: Dockerfile }
     credentials: [artifactory-publish]   # injected into this stage only
     steps:
-      - ./publish.sh                      # reads $ARTIFACTORY_USER and $ARTIFACTORY_TOKEN
+      - ./publish.sh                      # reads $ARTIFACTORY_PUBLISH_USERNAME and $ARTIFACTORY_PUBLISH_PASSWORD
 ```
 
 ```yaml
-# Control repo (metadata only; the value is set with `secret set artifactory-publish`)
+# Control repo, repositories.yaml (references only; values are set with
+# `secret set artifactory-publish/username` and `.../password`)
 credentials:
   artifactory-publish:
     type: basic
-    provider: builtin
-    allowed: [repo-a, repo-b]            # default deny
+    provider: builtin                    # or env, with refs: {username: VAR1, password: VAR2}
+    allowed: [acme/repo-a, https://github.com/acme/repo-b.git]   # default deny; full name or URL
+    env: {username: ARTIFACTORY_USER}    # optional; the default is <NAME>_<FIELD>
 ```
 
-A stage that lists a credential its repository may not use fails before any step runs. Credential values are masked in stage output on a best-effort basis and never enter the build identity.
+A stage that lists a credential its repository may not use fails during container setup, before an image is built or any step runs. On the Kubernetes backend a stage that requests credentials fails, because injection there is not built. Credential values are masked in stage output on a best-effort basis and never enter the build identity.
 
 This is not a finalized pipeline contract. Expressions such as `${{ build.version }}` are not yet evaluated, and package labels containing them are rejected. Kubernetes and hosted execution are not part of this local Docker runner.
 
