@@ -40,6 +40,8 @@ type serveOptions struct {
 	infoComponent     web.InfoComponent
 	apiURL            string
 	apiTokenEnv       string
+	// webhookSecret is resolved at startup, when the webhook component runs.
+	webhookSecret string
 }
 
 func runServeComponents(args []string, workspaceFlag string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -59,11 +61,6 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	if err != nil {
 		return err
 	}
-	webhookSkipped, err := configureServeWebhook(options, lookup)
-	if err != nil {
-		return err
-	}
-
 	cfg, err := config.Load(workspacePath, "", lookup)
 	if err != nil {
 		return err
@@ -107,6 +104,22 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 	}
 
+	var credentialSettings credentialDefiner
+	if controlRepository != nil {
+		credentialSettings = controlRepository
+	}
+	absWorkspace, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return fmt.Errorf("resolve workspace path: %w", err)
+	}
+	liveCreds := liveCredentials(absWorkspace, credentialSettings, lookup)
+	webhookSkipped, webhookReason, err := configureServeWebhook(options, func() (string, error) {
+		return webhookSecret(liveCreds)
+	})
+	if err != nil {
+		return err
+	}
+
 	infoNeedsStore := options.components["info"] && options.infoComponent != web.InfoComponentUI
 	needsStore := options.components["ui"] || options.components["packages"] || options.components["webhook"] ||
 		options.components["poll"] || options.components["worker"] || infoNeedsStore
@@ -139,7 +152,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 
 	if webhookSkipped {
-		fmt.Fprintln(out, "[webhook] Warning: webhook listener disabled because "+product.EnvWebhookSecret+" is not set; polling will continue. Set "+product.EnvWebhookSecret+" to enable webhooks.")
+		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); polling will continue. Set %s, or define the %s credential in the control repo, to enable webhooks.\n", webhookReason, product.EnvWebhookSecret, webhookSecretCredential)
 	}
 	mux := serveMux(options, cfg, store, queue, repositoryGit, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
 
@@ -199,7 +212,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return err
 		}
 		runners = append(runners, func(ctx context.Context) error {
-			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg, images, out)
+			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg, images, lookup, out)
 		})
 	}
 	return runServeRunners(runners)
@@ -303,15 +316,23 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	return options, nil
 }
 
-func configureServeWebhook(options *serveOptions, lookup config.LookupEnv) (bool, error) {
-	if !options.components["webhook"] || env(lookup, product.EnvWebhookSecret) != "" {
-		return false, nil
+// configureServeWebhook resolves the webhook secret when the webhook component
+// runs. Without one, the default (all components) mode skips the webhook and
+// returns why; naming the webhook explicitly is an error.
+func configureServeWebhook(options *serveOptions, resolve func() (string, error)) (skipped bool, reason, err error) {
+	if !options.components["webhook"] {
+		return false, nil, nil
+	}
+	secret, resolveErr := resolve()
+	if resolveErr == nil {
+		options.webhookSecret = secret
+		return false, nil, nil
 	}
 	if !options.allComponents {
-		return false, fmt.Errorf(product.EnvWebhookSecret + " must be set to start the GitHub webhook listener")
+		return false, nil, fmt.Errorf("cannot start the GitHub webhook listener: the webhook secret is unavailable: %w", resolveErr)
 	}
 	options.components["webhook"] = false
-	return true, nil
+	return true, resolveErr, nil
 }
 
 func serveMux(
@@ -373,9 +394,8 @@ func serveMux(
 	}
 	var webhookHandler http.Handler
 	if options.components["webhook"] {
-		secret := env(lookup, product.EnvWebhookSecret)
 		webhookHandler = github.WebhookHandler{
-			Secret: secret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
+			Secret: options.webhookSecret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
 			ControlRepo: controlRepository,
 			OnControlRepoSync: func(ctx context.Context) error {
 				return refreshConfiguredRepositories(ctx, controlRepository, store, workspace, out)
@@ -514,6 +534,7 @@ func runWorkerService(
 	concurrency int,
 	cfg config.Config,
 	images controlSettings,
+	lookup config.LookupEnv,
 	out io.Writer,
 ) error {
 	service := &build.Service{
@@ -525,6 +546,8 @@ func runWorkerService(
 		Policies:  images,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
+		// Credentials are resolved from the control repo only for stages that ask.
+		Credentials: liveCredentials(workspace, images, lookup),
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup

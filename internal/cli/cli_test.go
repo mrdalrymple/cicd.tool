@@ -117,8 +117,12 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	if !all.allComponents {
 		t.Fatal("no component selection should use default-all behavior")
 	}
-	skipped, err := configureServeWebhook(all, nil)
-	if err != nil || !skipped || all.components["webhook"] {
+	resolveWith := func(values map[string]string) func() (string, error) {
+		live := liveCredentials(t.TempDir(), nil, testEnv(values))
+		return func() (string, error) { return webhookSecret(live) }
+	}
+	skipped, reason, err := configureServeWebhook(all, resolveWith(nil))
+	if err != nil || !skipped || all.components["webhook"] || reason == nil || !strings.Contains(reason.Error(), product.EnvWebhookSecret) {
 		t.Fatalf("default webhook without a secret: skipped=%t components=%v err=%v", skipped, all.components, err)
 	}
 
@@ -132,14 +136,14 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	if selected.addr != "127.0.0.1:9000" {
 		t.Fatalf("shared address = %q", selected.addr)
 	}
-	if _, err := configureServeWebhook(selected, nil); err == nil ||
-		!strings.Contains(err.Error(), product.EnvWebhookSecret+" must be set") {
+	if _, _, err := configureServeWebhook(selected, resolveWith(nil)); err == nil ||
+		!strings.Contains(err.Error(), product.EnvWebhookSecret) || !strings.Contains(err.Error(), "webhook secret is unavailable") {
 		t.Fatalf("explicit webhook without a secret error = %v", err)
 	}
-	skipped, err = configureServeWebhook(selected, testEnv(map[string]string{
+	skipped, _, err = configureServeWebhook(selected, resolveWith(map[string]string{
 		product.EnvWebhookSecret: "configured-secret",
 	}))
-	if err != nil || skipped || !selected.components["webhook"] {
+	if err != nil || skipped || !selected.components["webhook"] || selected.webhookSecret != "configured-secret" {
 		t.Fatalf("explicit webhook with a secret: skipped=%t components=%v err=%v", skipped, selected.components, err)
 	}
 

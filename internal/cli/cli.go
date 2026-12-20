@@ -298,6 +298,8 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		Docker:    newExecutionBackend(cfg, func() { fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.") }),
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
+		// Credentials are resolved from the control repo only for stages that ask.
+		Credentials: liveCredentials(workspace, images, lookup),
 	}
 	if !isFullCommitSHA(commit) {
 		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)
@@ -528,6 +530,7 @@ func refreshConfiguredRepositories(
 type controlSettings interface {
 	build.ImageNamer
 	build.PackagePolicies
+	credentialDefiner
 }
 
 // buildSettings reads image naming and package storage settings from the
