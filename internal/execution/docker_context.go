@@ -200,13 +200,35 @@ func (d dockerPlatform) CollectOutbox(context.Context, string, []string) (string
 }
 
 func (d dockerPlatform) Exec(ctx context.Context, container, command string) (string, error) {
-	args := []string{"exec", "-i", "--workdir", dockerWorkspacePath(d.platform), container}
+	return d.ExecEnv(ctx, container, command, nil)
+}
+
+// ExecEnv runs the command with the given environment variables set for it.
+// Only the variable names go on the docker command line (`-e NAME`); docker
+// reads each value from its own environment, so values are not visible in a
+// process listing.
+func (d dockerPlatform) ExecEnv(ctx context.Context, container, command string, env map[string]string) (string, error) {
+	args := []string{"exec", "-i", "--workdir", dockerWorkspacePath(d.platform)}
+	names := make([]string, 0, len(env))
+	for name := range env {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var process []string
+	for _, name := range names {
+		if strings.ContainsAny(name, "=\x00") || name == "" {
+			return "", fmt.Errorf("invalid environment variable name %q", name)
+		}
+		args = append(args, "-e", name)
+		process = append(process, name+"="+env[name])
+	}
+	args = append(args, container)
 	if strings.HasPrefix(d.platform, "windows/") {
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command)
 	} else {
 		args = append(args, "sh", "-ec", command)
 	}
-	output, err := d.cli.runForPlatform(ctx, d.platform, args...)
+	output, err := d.cli.runForPlatformEnv(ctx, d.platform, process, args...)
 	if err != nil {
 		return string(output), fmt.Errorf("execute command in stage container: %w", err)
 	}
@@ -478,6 +500,10 @@ func (d *DockerCLI) inspectContext(ctx context.Context, name string) (dockerEngi
 }
 
 func (d *DockerCLI) runForPlatform(ctx context.Context, platform string, args ...string) ([]byte, error) {
+	return d.runForPlatformEnv(ctx, platform, nil, args...)
+}
+
+func (d *DockerCLI) runForPlatformEnv(ctx context.Context, platform string, env []string, args ...string) ([]byte, error) {
 	targetOS, err := dockerPlatformOS(platform)
 	if err != nil {
 		return nil, err
@@ -486,15 +512,19 @@ func (d *DockerCLI) runForPlatform(ctx context.Context, platform string, args ..
 	if err != nil {
 		return nil, err
 	}
-	return d.runInContext(ctx, engine.name, args...)
+	return d.runInContextEnv(ctx, engine.name, env, args...)
 }
 
 func (d *DockerCLI) runInContext(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return d.runInContextEnv(ctx, name, nil, args...)
+}
+
+func (d *DockerCLI) runInContextEnv(ctx context.Context, name string, env []string, args ...string) ([]byte, error) {
 	if name == "" {
-		return d.run(ctx, args...)
+		return d.runEnv(ctx, env, args...)
 	}
 	contextArgs := append([]string{"--context", name}, args...)
-	return d.run(ctx, contextArgs...)
+	return d.runEnv(ctx, env, contextArgs...)
 }
 
 func (d *DockerCLI) serverOS(ctx context.Context, engine dockerEngineContext) (string, error) {

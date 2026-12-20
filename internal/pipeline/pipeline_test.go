@@ -249,3 +249,24 @@ func TestPackagesAndDependenciesAreValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadReadsStageCredentialNamesAndRejectsBadOnes(t *testing.T) {
+	const stage = `stages:
+  publish:
+    container: {dockerfile: Dockerfile}
+    credentials: %s
+    steps: [./publish.sh]
+`
+	spec, _, err := Load(strings.NewReader(strings.Replace(stage, "%s", "[artifactory-publish, kube]", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := spec.Stages["publish"].Credentials; len(got) != 2 || got[0] != "artifactory-publish" || got[1] != "kube" {
+		t.Fatalf("credentials = %v", got)
+	}
+	for _, bad := range []string{"[a, a]", "['has space']", "['a/b']"} {
+		if _, _, err := Load(strings.NewReader(strings.Replace(stage, "%s", bad, 1))); err == nil {
+			t.Errorf("credentials %s accepted", bad)
+		}
+	}
+}

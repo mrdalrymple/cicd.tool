@@ -30,6 +30,8 @@ type stage struct {
 	Inbox     yaml.Node `yaml:"inbox"`
 	Steps     []string  `yaml:"steps"`
 	Outbox    []string  `yaml:"outbox"`
+	// Credentials names the control-repo credentials this stage asks for.
+	Credentials []string `yaml:"credentials"`
 }
 
 type Pipeline struct {
@@ -50,6 +52,10 @@ type Stage struct {
 	Inbox  map[string]string
 	Steps  []string
 	Outbox []string
+	// Credentials are the logical names of credentials the stage requests. The
+	// control repo says what each one is and who may use it; a name never
+	// carries a value.
+	Credentials []string
 }
 
 type Package struct {
@@ -133,14 +139,25 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 				return nil, nil, fmt.Errorf("stage %q outbox path %q: %w", name, output, err)
 			}
 		}
+		seenCredential := map[string]bool{}
+		for _, credential := range raw.Credentials {
+			if !validIdentifier(credential) {
+				return nil, nil, fmt.Errorf("stage %q credential %q must contain only letters, numbers, underscores, and hyphens", name, credential)
+			}
+			if seenCredential[credential] {
+				return nil, nil, fmt.Errorf("stage %q lists credential %q more than once", name, credential)
+			}
+			seenCredential[credential] = true
+		}
 		result.Stages[name] = Stage{
-			Dockerfile: container.Dockerfile,
-			Context:    container.Context,
-			Platform:   container.Platform,
-			Name:       container.Name,
-			Inbox:      stageInbox,
-			Steps:      append([]string(nil), raw.Steps...),
-			Outbox:     append([]string(nil), raw.Outbox...),
+			Credentials: append([]string(nil), raw.Credentials...),
+			Dockerfile:  container.Dockerfile,
+			Context:     container.Context,
+			Platform:    container.Platform,
+			Name:        container.Name,
+			Inbox:       stageInbox,
+			Steps:       append([]string(nil), raw.Steps...),
+			Outbox:      append([]string(nil), raw.Outbox...),
 		}
 	}
 	return result, order, nil

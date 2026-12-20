@@ -550,3 +550,40 @@ func TestStartInstructionsNameTheConfiguredService(t *testing.T) {
 		}
 	}
 }
+
+func TestExecEnvPassesOnlyVariableNamesOnTheCommandLine(t *testing.T) {
+	var exec []string
+	docker := &DockerCLI{
+		goos:     "linux",
+		Contexts: map[string]string{"linux": "linux-engine"},
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			joined := strings.Join(args, " ")
+			switch {
+			case args[0] == "context":
+				return []byte(`[{"Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]`), nil
+			case strings.Contains(joined, " exec "):
+				exec = args
+				return []byte("done"), nil
+			}
+			return []byte("linux"), nil
+		},
+	}
+	env := map[string]string{"TOKEN": "s3cr3t-value", "USER_NAME": "alice"}
+	if _, err := docker.ForPlatform("linux/amd64").(interface {
+		ExecEnv(context.Context, string, string, map[string]string) (string, error)
+	}).ExecEnv(context.Background(), "box", "run it", env); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(exec, " ")
+	if !strings.Contains(line, "-e TOKEN") || !strings.Contains(line, "-e USER_NAME") || !strings.HasSuffix(line, "box sh -ec run it") {
+		t.Fatalf("docker exec arguments = %q", line)
+	}
+	if strings.Contains(line, "s3cr3t-value") || strings.Contains(line, "alice") {
+		t.Fatalf("a credential value is on the command line: %q", line)
+	}
+	if _, err := docker.ForPlatform("linux/amd64").(interface {
+		ExecEnv(context.Context, string, string, map[string]string) (string, error)
+	}).ExecEnv(context.Background(), "box", "x", map[string]string{"A=B": "v"}); err == nil {
+		t.Fatal("a variable name containing = was accepted")
+	}
+}

@@ -191,6 +191,10 @@ func (d *DockerCLI) Exec(ctx context.Context, container, command string) (string
 	return d.ForPlatform("").Exec(ctx, container, command)
 }
 
+func (d *DockerCLI) ExecEnv(ctx context.Context, container, command string, env map[string]string) (string, error) {
+	return dockerPlatform{cli: d}.ExecEnv(ctx, container, command, env)
+}
+
 func (d *DockerCLI) ReleaseWorkspace(ctx context.Context, container string) error {
 	return d.ForPlatform("").ReleaseWorkspace(ctx, container)
 }
@@ -204,6 +208,14 @@ func (d *DockerCLI) Remove(ctx context.Context, container string) error {
 }
 
 func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
+	return d.runEnv(ctx, nil, args...)
+}
+
+// runEnv is run with extra KEY=value entries in the docker process's own
+// environment. That is how a credential reaches `docker exec -e KEY` without
+// its value appearing in an argument list, which other local users can read.
+// A runCommand test hook cannot see the environment.
+func (d *DockerCLI) runEnv(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	executable := d.Executable
 	if executable == "" {
 		executable = "docker"
@@ -213,7 +225,7 @@ func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	if d.runCommand != nil {
 		output, err = d.runCommand(ctx, executable, args...)
 	} else {
-		output, err = runHoldingStdin(ctx, executable, args...)
+		output, err = runHoldingStdin(ctx, env, executable, args...)
 	}
 	if d.Output != nil && len(output) > 0 {
 		d.Output(string(output))
@@ -230,8 +242,11 @@ func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 // that tears the stream down while the command is still running, so the CLI
 // returns early with exit code 0 and no output. Holding stdin open makes the
 // CLI wait for the real exit status. Go closes the pipe after Wait.
-func runHoldingStdin(ctx context.Context, executable string, args ...string) ([]byte, error) {
+func runHoldingStdin(ctx context.Context, env []string, executable string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, executable, args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	if _, err := cmd.StdinPipe(); err != nil {
 		return nil, err
 	}

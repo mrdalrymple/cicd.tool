@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"app/internal/credentials"
 	"app/internal/imagename"
 	"app/internal/packagestore"
 	"app/internal/pipeline"
@@ -255,6 +256,20 @@ type StageRunner interface {
 	Remove(context.Context, string) error
 }
 
+// StageCredentials resolves the credentials a stage asks for into environment
+// variables. It fails as a whole: if one credential is undefined, denied or
+// unresolved, none are returned and the stage does not run.
+type StageCredentials interface {
+	StageEnv(consumer credentials.Consumer, names []string) (map[string]string, error)
+}
+
+// EnvExecer is implemented by a stage runner that can set environment
+// variables for a stage's steps. A runner without it cannot run a stage that
+// requests credentials; the stage fails instead of running without them.
+type EnvExecer interface {
+	ExecEnv(ctx context.Context, id, command string, env map[string]string) (string, error)
+}
+
 // Docker is both halves, which a local Docker engine provides.
 type Docker interface {
 	ImageBuilder
@@ -289,7 +304,9 @@ type Service struct {
 	Packages  PackageStore
 	// Policies is optional; without it packages are stored as loose files.
 	Policies PackagePolicies
-	Now      func() time.Time
+	// Credentials is optional; without it a stage that requests credentials fails.
+	Credentials StageCredentials
+	Now         func() time.Time
 }
 
 func (s *Service) CheckBuildReadiness(ctx context.Context) error {
@@ -733,7 +750,15 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 			returnErr = errors.Join(returnErr, fmt.Errorf("remove stage container: %w", err))
 		}
 	}()
+	var stageEnv map[string]string
 	if err := s.runStagePhase(ctx, stageRun, "container_setup", func() (string, error) {
+		// Credentials are resolved before anything else so a stage that cannot
+		// get one fails before an image is built or a container started.
+		resolved, credentialErr := s.resolveStageCredentials(repo, run, name, stage)
+		if credentialErr != nil {
+			return "", credentialErr
+		}
+		stageEnv = resolved
 		source = filepath.Join(stageRoot, "source")
 		if err := copySourceTree(checkout, source); err != nil {
 			return "", fmt.Errorf("prepare isolated source: %w", err)
@@ -827,10 +852,24 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		for _, command := range commands {
 			stageRun.appendLog("stage_run", "$ "+command)
 		}
-		output, err := stageDocker.Exec(ctx, containerID, strings.Join(commands, "\n"))
+		script := strings.Join(commands, "\n")
+		var output string
+		var err error
+		if len(stageEnv) > 0 {
+			runner, ok := stageDocker.(EnvExecer)
+			if !ok {
+				return "", fmt.Errorf("this execution backend cannot give a stage its credentials yet")
+			}
+			output, err = runner.ExecEnv(ctx, containerID, script, stageEnv)
+		} else {
+			output, err = stageDocker.Exec(ctx, containerID, script)
+		}
+		// Best effort: hide the injected values wherever the step output or an
+		// error could carry them. Transformed values are not caught.
+		output = maskValues(output, stageEnv)
 		stageRun.appendLog("stage_run", output)
 		if err != nil {
-			return "", fmt.Errorf("execute container: %w", err)
+			return "", maskedError{message: "execute container: " + maskValues(err.Error(), stageEnv), err: err}
 		}
 		return "Executed configured build steps.", nil
 	}); err != nil {
@@ -1072,3 +1111,47 @@ func normalizeRepositoryURL(value string) string {
 	parsed.Fragment = ""
 	return parsed.String()
 }
+
+// resolveStageCredentials returns the environment variables for the
+// credentials a stage requests, or nil when it requests none.
+func (s *Service) resolveStageCredentials(repo Repository, run Run, stageName string, stage pipeline.Stage) (map[string]string, error) {
+	if len(stage.Credentials) == 0 {
+		return nil, nil
+	}
+	if s.Credentials == nil {
+		return nil, fmt.Errorf("stage requests credentials %s but none are configured", strings.Join(stage.Credentials, ", "))
+	}
+	return s.Credentials.StageEnv(credentials.Consumer{
+		Repo: repo.URL, RepoName: repo.FullName, Stage: stageName, RunID: run.ID,
+	}, stage.Credentials)
+}
+
+// maskValues replaces every injected value in text with ***. It is a safety
+// net, not a guarantee: a value the step transforms, such as base64, is not found.
+func maskValues(text string, env map[string]string) string {
+	if text == "" || len(env) == 0 {
+		return text
+	}
+	values := make([]string, 0, len(env))
+	for _, value := range env {
+		if value != "" {
+			values = append(values, value)
+		}
+	}
+	// Longest first, so a value that contains another is masked whole.
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	for _, value := range values {
+		text = strings.ReplaceAll(text, value, "***")
+	}
+	return text
+}
+
+// maskedError reports a message with injected values hidden while keeping the
+// original error for errors.Is and errors.As.
+type maskedError struct {
+	message string
+	err     error
+}
+
+func (e maskedError) Error() string { return e.message }
+func (e maskedError) Unwrap() error { return e.err }

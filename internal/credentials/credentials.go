@@ -115,7 +115,8 @@ func envSafe(s string) string {
 // internal consumer has only Role.
 type Consumer struct {
 	Role     string // internal flow, e.g. "webhook" or "git-read"
-	Repo     string
+	Repo     string // repository URL
+	RepoName string // repository full name, e.g. owner/name
 	Pipeline string
 	Stage    string
 	RunID    string
@@ -267,7 +268,7 @@ func (r *Resolver) StageEnv(c Consumer, names []string) (map[string]string, erro
 
 func (d Definition) allows(c Consumer) bool {
 	for _, a := range d.Allowed {
-		if a != "" && (a == c.Repo || a == c.Pipeline) {
+		if a != "" && (a == c.Repo || a == c.RepoName || a == c.Pipeline) {
 			return true
 		}
 	}

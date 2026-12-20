@@ -554,6 +554,8 @@ type fakeDocker struct {
 	labels        map[string]string
 	tags          []string
 	readinessErr  error
+	// envSeen holds the environment of each ExecEnv call.
+	envSeen []map[string]string
 	// remote makes the stages write somewhere other than the host source, as a
 	// pod does, so outputs reach the host only through CollectOutbox.
 	remote bool
