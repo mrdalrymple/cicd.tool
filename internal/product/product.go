@@ -36,6 +36,10 @@ const (
 	EnvControlRepo = EnvPrefix + "CONTROL_REPO"
 	EnvBaseURL     = EnvPrefix + "BASE_URL"
 	EnvAuthToken   = EnvPrefix + "AUTH_TOKEN"
+	// EnvCredentialNamespace is the only part of the environment a pipeline
+	// credential store may read: every variable such a store reads starts with
+	// it, however the store's prefix and references are written.
+	EnvCredentialNamespace = EnvPrefix + "CRED_"
 	// EnvMasterKey holds the base64 key that encrypts the built-in credential
 	// store. EnvMasterKeyFile names a file holding it instead.
 	EnvMasterKey            = EnvPrefix + "MASTER_KEY"

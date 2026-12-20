@@ -26,8 +26,9 @@ const storesYAML = `credential_stores:
   vars:
     type: env
     use: pipelines
+    prefix: CI_
     credentials:
-      deploy: {type: token, refs: {token: DEPLOY_TOKEN}}
+      deploy: {type: token}
 internal_credentials:
   webhook_secret: {store: internal, credential: webhook-secret}
   git_read: {store: internal, credential: git-read}

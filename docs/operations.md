@@ -383,11 +383,11 @@ credential_stores:
   vars:
     type: env
     use: pipelines
+    prefix: CI_                          # required for a pipelines env store
     credentials:
       deploy-token:
-        type: token
-        refs: {token: DEPLOY_TOKEN}      # an env store needs the variable for each field
-        env: {token: DEPLOY_TOKEN}       # optional name injected into the stage; default <ID>_<FIELD>
+        type: token                      # the controller reads CICD_CRED_CI_DEPLOY_TOKEN
+        env: {token: DEPLOY_KEY}         # optional name injected into the stage; default <ID> for a token, <ID>_<FIELD> otherwise
 internal_credentials:
   webhook_secret: {store: internal, credential: webhook-secret}
 repositories:
@@ -398,6 +398,8 @@ repositories:
 A repository that names no store can use no credentials, and no repository can name an internal store. This keeps a store definition small however many repositories use it. There is no aliasing between stores; a value two stores need is set in both.
 
 **Use** them from a target repo's pipeline with `credentials: [team/artifactory-publish]` on a stage. The stage fails during container setup if a credential is undefined, denied or unresolved. Values are masked in captured step output on a best-effort basis; a value a step transforms (base64, for example) is not caught, and steps must still not print secrets. Stages that request credentials run on the local Docker backend and in Linux Kubernetes pods; a Windows pod refuses them. In a pod the values go over `kubectl exec` standard input into a memory-backed volume (`/run/stage-credentials`), which the command's shell reads and deletes before your script starts. They never appear in a pod spec, a Kubernetes Secret or a kubectl argument. The cluster identity needs no extra permission. This path is verified against a fake `kubectl` only, not a real cluster.
+
+**Env stores.** An `env` store reads the controller's own environment. Its `prefix` goes in front of each variable name, and a credential's variable is derived: `<prefix><ID>` for a token, `<prefix><ID>_<FIELD>` for others (`artifactory` as `basic` under `CI_` reads `CICD_CRED_CI_ARTIFACTORY_USERNAME` and `..._PASSWORD`). `refs` can name a different variable; the prefix still applies. A **pipelines** env store must set a prefix and can only read variables that start with `CICD_CRED_`, whatever the prefix, ids and refs say, so a store can never be pointed at `CICD_MASTER_KEY`, a cloud credential or anything else on the host. To expose an existing variable such as `ARTIFACTORY_TOKEN`, re-export it as `CICD_CRED_<prefix>...`. An **internal** env store reads `<prefix><name>` as written; with no prefix it needs `refs` for every field. A builtin store's `key.env` may not be inside `CICD_CRED_`.
 
 **Set values** with `secret set <store>/<id>[/<field>]`, which writes to that store's encrypted file (`credentials-<store>.json`, AES-GCM) from a hidden prompt, or from standard input when piped (`echo -n "$TOKEN" | cicd -w <workspace> secret set team/artifactory-publish/password`), never from the command line. The field may be left out for a token. The command reads the control repo's local checkout as it is, so only declared credentials in `builtin` stores can be set. `secret list` shows which fields have a value and when each credential was last used, never the values; `secret delete` removes one.
 

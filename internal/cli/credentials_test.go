@@ -79,7 +79,7 @@ func TestStageCredentialsComeFromAStoreTheRepoNames(t *testing.T) {
 	}}
 	live := liveCredentials(workspace, settings, env, nil)
 	got, err := live.StageEnv(credentials.Consumer{Repo: "https://example.test/acme/tool"}, []string{"team/pub"})
-	if err != nil || got["PUB_TOKEN"] != "stage-secret" {
+	if err != nil || got["PUB"] != "stage-secret" {
 		t.Fatalf("StageEnv = %v, %v", got, err)
 	}
 	if _, err := live.StageEnv(credentials.Consumer{Repo: "https://example.test/acme/other"}, []string{"team/pub"}); err == nil {

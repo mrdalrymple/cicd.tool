@@ -19,8 +19,8 @@ func secretSettings() fakeSettings {
 			"artifactory": {Type: credentials.TypeBasic},
 			"pub":         {Type: credentials.TypeToken},
 		}),
-		{Name: "vars", Type: credentials.StoreEnv, Use: credentials.UsePipelines, Credentials: map[string]credentials.Credential{
-			"deploy": {Type: credentials.TypeToken, Refs: map[string]string{"token": "DEPLOY_TOKEN"}},
+		{Name: "vars", Type: credentials.StoreEnv, Use: credentials.UsePipelines, Prefix: "CI_", Credentials: map[string]credentials.Credential{
+			"deploy": {Type: credentials.TypeToken},
 		}},
 	}}}
 }

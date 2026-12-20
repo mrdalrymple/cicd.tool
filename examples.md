@@ -120,7 +120,7 @@ stages:
     container: { dockerfile: Dockerfile }
     credentials: [team/artifactory-publish]   # injected into this stage only
     steps:
-      - ./publish.sh                           # reads $ARTIFACTORY_PUBLISH_USERNAME and $ARTIFACTORY_PUBLISH_PASSWORD
+      - ./publish.sh                           # reads $ARTIFACTORY_PUBLISH_USERNAME and $ARTIFACTORY_PUBLISH_PASSWORD (a token credential is just $<ID>)
 ```
 
 ```yaml
@@ -140,12 +140,13 @@ credential_stores:
     credentials:
       artifactory-publish:
         type: basic
-        env: {username: ARTIFACTORY_USER}   # optional; the default is <ID>_<FIELD>
+        env: {username: ARTIFACTORY_USER}   # optional; the default is <ID>_<FIELD> (just <ID> for a token)
   vars:
     type: env                    # read from the controller's environment
     use: pipelines
+    prefix: CI_                  # required here; deploy-token reads CICD_CRED_CI_DEPLOY_TOKEN
     credentials:
-      deploy-token: {type: token, refs: {token: DEPLOY_TOKEN}}
+      deploy-token: {type: token}
 
 internal_credentials:
   webhook_secret: {store: internal, credential: webhook-secret}

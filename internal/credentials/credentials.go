@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"app/internal/product"
 )
 
 // SecretProvider is the boundary to a secret store. ref is provider-specific:
@@ -107,8 +109,10 @@ type KeyConfig struct {
 type Credential struct {
 	ID   string `yaml:"-"`
 	Type Type   `yaml:"type"`
-	// Refs maps a field to its key inside the store. The env store needs one
-	// per field (the variable name); the built-in store derives "<id>/<field>".
+	// Refs maps a field to its key inside the store. The built-in store derives
+	// "<id>/<field>". An env store derives the variable from its prefix and the
+	// id; a ref names the variable instead (the prefix and namespace still
+	// apply), and an internal env store with no prefix needs one per field.
 	Refs map[string]string `yaml:"refs,omitempty"`
 	// Env overrides the environment variable a stage receives for a field.
 	Env map[string]string `yaml:"env,omitempty"`
@@ -116,10 +120,15 @@ type Credential struct {
 
 // StoreDefinition is a credential store as declared in the control repo.
 type StoreDefinition struct {
-	Name        string                `yaml:"-"`
-	Type        string                `yaml:"type"`
-	Use         Use                   `yaml:"use"`
-	Key         *KeyConfig            `yaml:"key,omitempty"`
+	Name string     `yaml:"-"`
+	Type string     `yaml:"type"`
+	Use  Use        `yaml:"use"`
+	Key  *KeyConfig `yaml:"key,omitempty"`
+	// Prefix (env stores) starts the name of every variable the store reads.
+	// A pipelines store reads only inside the product's credential namespace,
+	// so its prefix is required and the variable is
+	// <namespace><prefix><name>; an internal store reads <prefix><name>.
+	Prefix      string                `yaml:"prefix,omitempty"`
 	Credentials map[string]Credential `yaml:"credentials,omitempty"`
 }
 
@@ -138,12 +147,18 @@ func (s StoreDefinition) Validate() error {
 	if s.Use != UseInternal && s.Use != UsePipelines {
 		return fmt.Errorf("credential store %q: use must be %s or %s, not %q", s.Name, UseInternal, UsePipelines, s.Use)
 	}
+	if err := s.validatePrefix(); err != nil {
+		return err
+	}
 	if s.Key != nil {
 		if s.Type != StoreBuiltin {
 			return fmt.Errorf("credential store %q: key only applies to a %s store", s.Name, StoreBuiltin)
 		}
 		if s.Key.Env == "" && s.Key.File == "" {
 			return fmt.Errorf("credential store %q: key needs env or file", s.Name)
+		}
+		if strings.HasPrefix(s.Key.Env, product.EnvCredentialNamespace) {
+			return fmt.Errorf("credential store %q: key.env %s is inside %s*, which pipeline env stores may read; use another name", s.Name, s.Key.Env, product.EnvCredentialNamespace)
 		}
 	}
 	for id, c := range s.Credentials {
@@ -153,6 +168,37 @@ func (s StoreDefinition) Validate() error {
 		}
 	}
 	return nil
+}
+
+var envPrefix = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+func (s StoreDefinition) validatePrefix() error {
+	if s.Type != StoreEnv {
+		if s.Prefix != "" {
+			return fmt.Errorf("credential store %q: prefix only applies to an %s store", s.Name, StoreEnv)
+		}
+		return nil
+	}
+	if s.Prefix == "" && s.Use == UsePipelines {
+		return fmt.Errorf("credential store %q: a pipelines env store needs a prefix; it reads only %s<prefix>..., so a pipeline can never reach another variable", s.Name, product.EnvCredentialNamespace)
+	}
+	if s.Prefix != "" && !envPrefix.MatchString(s.Prefix) {
+		return fmt.Errorf("credential store %q: prefix %q may only use letters, numbers and underscores", s.Name, s.Prefix)
+	}
+	return nil
+}
+
+// envSource is the variable an env store reads for one field.
+func (s StoreDefinition) envSource(c Credential, field string) string {
+	name := c.Refs[field]
+	if name == "" {
+		name = c.defaultName(field)
+	}
+	namespace := ""
+	if s.Use == UsePipelines {
+		namespace = product.EnvCredentialNamespace
+	}
+	return namespace + s.Prefix + name
 }
 
 func (s StoreDefinition) validateCredential(c Credential) error {
@@ -180,8 +226,11 @@ func (s StoreDefinition) validateCredential(c Credential) error {
 	switch s.Type {
 	case StoreEnv:
 		for _, f := range fields {
-			if c.Refs[f] == "" {
-				return fmt.Errorf("credential %s/%s: an env store needs refs.%s, the variable that holds it", s.Name, c.ID, f)
+			if c.Refs[f] == "" && s.Prefix == "" {
+				return fmt.Errorf("credential %s/%s: an env store with no prefix needs refs.%s, the variable that holds it", s.Name, c.ID, f)
+			}
+			if source := s.envSource(c, f); !envName.MatchString(source) {
+				return fmt.Errorf("credential %s/%s: field %q would read the variable %q, which is not a valid environment variable name", s.Name, c.ID, f, source)
 			}
 		}
 	case StoreBuiltin:
@@ -201,17 +250,28 @@ func (s StoreDefinition) Declared(id string) (Credential, bool) {
 
 // RefFor is the key inside the store for one field of a credential.
 func (s StoreDefinition) RefFor(c Credential, field string) string {
-	if ref := c.Refs[field]; ref != "" {
-		return ref
+	if s.Type == StoreEnv {
+		return s.envSource(c, field)
 	}
 	return c.ID + "/" + field
 }
 
 // EnvName is the environment variable a field is injected as: the override, or
-// <ID>_<FIELD> with the id upper-cased and non-alphanumerics as underscores.
+// the default name.
 func (c Credential) EnvName(field string) string {
 	if name := c.Env[field]; name != "" {
 		return name
+	}
+	return c.defaultName(field)
+}
+
+// defaultName is the id upper-cased with non-alphanumerics as underscores,
+// followed by _<FIELD>; a token's only field adds nothing, so a token is just
+// <ID>. It names both the variable a stage receives and, under an env store's
+// prefix, the variable the store reads.
+func (c Credential) defaultName(field string) string {
+	if field == FieldToken {
+		return envSafe(c.ID)
 	}
 	return envSafe(c.ID) + "_" + strings.ToUpper(field)
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"app/internal/product"
 )
 
 type fakeProvider map[string]string
@@ -205,6 +207,92 @@ func TestEnvStoreReadsTheVariableTheCredentialNames(t *testing.T) {
 	}
 	if v, err := r.Internal("x", Ref{"e", "t"}, TypeToken); err != nil || v[FieldToken] != "tok" {
 		t.Fatalf("Internal = %v, %v", v, err)
+	}
+}
+
+func envStore(use Use, prefix string, creds map[string]Credential) StoreDefinition {
+	return StoreDefinition{Name: "e", Type: StoreEnv, Use: use, Prefix: prefix, Credentials: creds}
+}
+
+func TestEnvStorePrefixDerivesTheVariablesItReads(t *testing.T) {
+	creds := map[string]Credential{
+		"deploy-token": {Type: TypeToken},
+		"artifactory":  {Type: TypeBasic},
+		"legacy":       {Type: TypeToken, Refs: map[string]string{FieldToken: "OLD_KEY"}, Env: map[string]string{FieldToken: "DEPLOY_KEY"}},
+	}
+	ci := envStore(UsePipelines, "CI_", creds)
+	internal := envStore(UseInternal, "CTL_", creds)
+	for _, tc := range []struct {
+		store      StoreDefinition
+		id, field  string
+		wantSource string
+		wantInject string
+	}{
+		// A token is just the id, in the source and as it is injected.
+		{ci, "deploy-token", FieldToken, product.EnvCredentialNamespace + "CI_DEPLOY_TOKEN", "DEPLOY_TOKEN"},
+		{ci, "artifactory", "username", product.EnvCredentialNamespace + "CI_ARTIFACTORY_USERNAME", "ARTIFACTORY_USERNAME"},
+		// An explicit ref is prefixed too, and an env override only changes what the stage receives.
+		{ci, "legacy", FieldToken, product.EnvCredentialNamespace + "CI_OLD_KEY", "DEPLOY_KEY"},
+		// An internal store reads <prefix><name>, outside the namespace.
+		{internal, "deploy-token", FieldToken, "CTL_DEPLOY_TOKEN", "DEPLOY_TOKEN"},
+	} {
+		c, _ := tc.store.Declared(tc.id)
+		if got := tc.store.RefFor(c, tc.field); got != tc.wantSource {
+			t.Errorf("%s %s/%s reads %q, want %q", tc.store.Use, tc.id, tc.field, got, tc.wantSource)
+		}
+		if got := c.EnvName(tc.field); got != tc.wantInject {
+			t.Errorf("%s/%s is injected as %q, want %q", tc.id, tc.field, got, tc.wantInject)
+		}
+	}
+	if err := ci.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A pipelines env store can only read inside the credential namespace, whatever
+// its prefix, ids and refs say, so no spelling reaches the tool's own variables.
+func TestPipelineEnvStoreCannotReadOutsideTheCredentialNamespace(t *testing.T) {
+	attempts := map[string]StoreDefinition{
+		"short prefix plus a long id": envStore(UsePipelines, "C", map[string]Credential{"icd-master-key": {Type: TypeToken}}),
+		"the tool's prefix":           envStore(UsePipelines, product.EnvPrefix+"MASTER_", map[string]Credential{"key": {Type: TypeToken}}),
+		"a ref naming the key":        envStore(UsePipelines, product.EnvPrefix, map[string]Credential{"x": {Type: TypeToken, Refs: map[string]string{FieldToken: "MASTER_KEY"}}}),
+		"an unrelated variable":       envStore(UsePipelines, "AWS_", map[string]Credential{"x": {Type: TypeToken, Refs: map[string]string{FieldToken: "SECRET_ACCESS_KEY"}}}),
+	}
+	for name, store := range attempts {
+		if err := store.Validate(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for id, c := range store.Credentials {
+			c.ID = id
+			fields, _ := c.Type.Fields()
+			for _, field := range fields {
+				source := store.RefFor(c, field)
+				if !strings.HasPrefix(source, product.EnvCredentialNamespace) {
+					t.Errorf("%s: reads %q, outside %s", name, source, product.EnvCredentialNamespace)
+				}
+				if source == product.EnvMasterKey || source == product.EnvMasterKeyFile || source == product.EnvAuthToken {
+					t.Errorf("%s: reads %q", name, source)
+				}
+			}
+		}
+	}
+}
+
+func TestEnvStorePrefixValidation(t *testing.T) {
+	token := map[string]Credential{"t": {Type: TypeToken}}
+	for name, store := range map[string]StoreDefinition{
+		"pipelines store without a prefix": envStore(UsePipelines, "", token),
+		"a prefix with a bad character":    envStore(UseInternal, "A-", token),
+		"internal, no prefix, no ref":      envStore(UseInternal, "", token),
+		"a prefix on a builtin store":      {Name: "b", Type: StoreBuiltin, Use: UseInternal, Prefix: "X_"},
+		"builtin key inside the namespace": {Name: "b", Type: StoreBuiltin, Use: UseInternal, Key: &KeyConfig{Env: product.EnvCredentialNamespace + "KEY"}},
+	} {
+		if err := store.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := envStore(UseInternal, "", map[string]Credential{"t": {Type: TypeToken, Refs: map[string]string{FieldToken: "WHOLE_NAME"}}}).Validate(); err != nil {
+		t.Errorf("an internal store with explicit refs and no prefix: %v", err)
 	}
 }
 

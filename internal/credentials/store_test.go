@@ -131,7 +131,7 @@ func TestBuiltinStoreWorksThroughResolver(t *testing.T) {
 		t.Fatal(err)
 	}
 	env, err := r.StageEnv(Consumer{Repo: "r"}, []string{"team/tok"})
-	if err != nil || env["TOK_TOKEN"] != "built-in-value" {
+	if err != nil || env["TOK"] != "built-in-value" {
 		t.Fatalf("StageEnv = %v, %v", env, err)
 	}
 }
