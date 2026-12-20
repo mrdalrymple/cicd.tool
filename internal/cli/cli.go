@@ -47,6 +47,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runBuild(args[1:], workspace, out, lookup)
 	case "package":
 		return runPackage(args[1:], workspace, out, lookup)
+	case "secret":
+		return runSecret(args[1:], workspace, in, out, lookup)
 	case "runs":
 		return runRuns(args[1:], workspace, in, out, lookup)
 	case "setup":
@@ -728,6 +730,7 @@ func printUsage(out io.Writer) {
   `+product.Name+` -w <workspace> run <repository-url> <ref>
   `+product.Name+` -w <workspace> runs [run-id]
   `+product.Name+` -w <workspace> package <list|label|transfer>
+  `+product.Name+` -w <workspace> secret <set|delete|list>
   `+product.Name+` -w <workspace> serve [components...] [flags]
 
 Every command that uses a workspace takes it as -w/--workspace <path>, or from
@@ -742,6 +745,7 @@ Commands:
   run          Build a branch, tag, HEAD, or commit of a repository in local Docker
   runs         List, delete, or clear completed run history and stored artifacts
   package      List published packages, label them, or transfer ownership
+  secret       Set, delete or list credential values in the encrypted workspace store
   serve        Start all services or the selected components; use '`+product.Name+` serve --help' for details`)
 }
 

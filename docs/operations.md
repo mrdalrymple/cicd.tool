@@ -13,6 +13,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 - [Web UI](#web-ui)
 - [Docker contexts](#docker-contexts)
 - [Packages](#packages)
+- [Credentials](#credentials)
 - [Build-history cleanup](#build-history-cleanup)
 - [Operational information](#operational-information)
 - [API reference](#api-reference)
@@ -342,6 +343,14 @@ package_storage:
 `max_conversions` limits how many of these zips one `packages` process compresses at the same moment, each using about one core; the rest wait their turn. It protects the website and other work on the machine at the cost of slower downloads during a rush. A download on a slow connection does not count while it is sending. Sending a stored archive or cached zip is not limited, and neither is downloading a single file.
 
 The first repository to publish a name owns it, so `transfer` is needed after a repository is renamed or moved. There is no command to remove packages yet.
+
+## Credentials
+
+Only the encrypted store and the `secret` command exist so far. Control-repo credential definitions, stage injection, the webhook and Git migration, and audit are not built yet; the design is in [requirements.md](../requirements.md).
+
+`secret set <name>[/<field>]` stores a value in the workspace's encrypted store (`credentials.json`, AES-GCM). It reads the value from a hidden prompt, or from standard input when piped (`echo -n "$TOKEN" | cicd -w <workspace> secret set artifactory/password`), and never from the command line. `secret list` shows which references have a value, never the values; `secret delete` removes one.
+
+**Master key.** The key comes from `CICD_MASTER_KEY` (base64, 32 bytes), else from the file named by `CICD_MASTER_KEY_FILE`, else from `master.key` in the workspace. The first `secret set` creates `master.key` when no key and no store exist; reading never creates one. If the store exists and no key can be found, the command fails and says the values cannot be recovered; it never generates a new key over an existing store. Back up the key separately from the workspace, and keep `credentials.json` and `master.key` out of Git. Go's file mode does not restrict access on Windows, so rely on the workspace directory's ACLs there. `secret rotate-key` is not built yet.
 
 ## Build-history cleanup
 
