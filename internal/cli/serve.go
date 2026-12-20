@@ -139,7 +139,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	var repositoryGit *source.Git
 	var queue *pipelineValidatingQueue
 	if store != nil {
-		repositoryGit = &source.Git{Root: filepath.Join(workspace, "repositories")}
+		repositoryGit = newGit(workspace, credentialSettings, lookup, store, out)
 		queue = &pipelineValidatingQueue{Store: store, validator: repositoryGit}
 	}
 	duplicateWarningOutput := out
@@ -148,7 +148,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 	if store != nil && needsControlRepo {
 		if err := refreshConfiguredRepositories(
-			context.Background(), controlRepository, store, workspace, duplicateWarningOutput,
+			context.Background(), controlRepository, store, repositoryGit, duplicateWarningOutput,
 		); err != nil {
 			return err
 		}
@@ -410,7 +410,7 @@ func serveMux(
 			Secret: options.webhookSecret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
 			ControlRepo: controlRepository,
 			OnControlRepoSync: func(ctx context.Context) error {
-				return refreshConfiguredRepositories(ctx, controlRepository, store, workspace, out)
+				return refreshConfiguredRepositories(ctx, controlRepository, store, repositoryGit, out)
 			},
 		}
 	}
@@ -552,7 +552,7 @@ func runWorkerService(
 	service := &build.Service{
 		Workspace: workspace,
 		Store:     store,
-		Git:       &source.Git{Root: filepath.Join(workspace, "repositories")},
+		Git:       newGit(workspace, images, lookup, store, out),
 		Docker:    newExecutionBackend(cfg, func() { fmt.Fprintln(out, "[worker] Docker daemon is unavailable; attempting to start it.") }),
 		Images:    images,
 		Policies:  images,

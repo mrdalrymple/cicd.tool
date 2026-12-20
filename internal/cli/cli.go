@@ -23,7 +23,6 @@ import (
 	"app/internal/packagestore"
 	"app/internal/pipeline"
 	"app/internal/product"
-	"app/internal/source"
 )
 
 func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -146,7 +145,7 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 		store.Close()
 		return err
 	}
-	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace, out); err != nil {
+	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, newGit(workspace, controlRepository, lookup, store, out), out); err != nil {
 		store.Close()
 		return err
 	}
@@ -245,9 +244,14 @@ func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.Lo
 		}
 		return nil
 	case "add", "refresh":
+		// A nil *Repository must not become a non-nil interface.
+		var settings credentialDefiner
+		if controlRepository != nil {
+			settings = controlRepository
+		}
 		service := build.Service{
 			Store: store,
-			Git:   &source.Git{Root: filepath.Join(workspace, "repositories")},
+			Git:   newGit(workspace, settings, lookup, store, out),
 		}
 		repo, err := service.RefreshRepository(context.Background(), repositoryURL)
 		if err != nil {
@@ -292,7 +296,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		return err
 	}
 	defer store.Close()
-	git := &source.Git{Root: filepath.Join(workspace, "repositories")}
+	git := newGit(workspace, images, lookup, store, out)
 	service := build.Service{
 		Images:    images,
 		Policies:  images,
@@ -498,7 +502,7 @@ func refreshConfiguredRepositories(
 	ctx context.Context,
 	controlRepository *controlrepo.Repository,
 	store *localdata.Store,
-	workspace string,
+	git build.RepositoryGit,
 	out io.Writer,
 ) error {
 	registrations, err := controlRepository.Repositories(ctx)
@@ -518,10 +522,7 @@ func refreshConfiguredRepositories(
 	if err := store.PruneRepositories(ctx, repositoryURLs); err != nil {
 		return fmt.Errorf("prune repositories removed from control repo: %w", err)
 	}
-	service := build.Service{
-		Store: store,
-		Git:   &source.Git{Root: filepath.Join(workspace, "repositories")},
-	}
+	service := build.Service{Store: store, Git: git}
 	for _, registration := range registrations {
 		if _, err := service.RefreshRepository(ctx, registration.URL); err != nil {
 			return fmt.Errorf("refresh control-repo target %q: %w", registration.URL, err)

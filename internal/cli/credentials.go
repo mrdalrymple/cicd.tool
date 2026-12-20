@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"app/internal/config"
 	"app/internal/credentials"
 	"app/internal/localdata"
 	"app/internal/product"
+	"app/internal/source"
 )
 
 // The webhook secret is a token credential named webhook-secret. A control
@@ -94,4 +96,54 @@ func pruneCredentialAudit(ctx context.Context, store *localdata.Store, cfg confi
 			pruned.Changes, pruned.Resolves, pruned.UsageRollups)
 	}
 	return nil
+}
+
+// The Git read credential is an optional credential named git-read. When the
+// control repo defines it, the controller uses it for every clone and fetch of
+// a repository over HTTP(S). When it does not, Git is left to the host's own
+// configuration, as before; that is the documented behavior, not a fallback
+// for a failed lookup.
+const (
+	gitReadCredential = "git-read"
+	gitReadRole       = "git-read"
+	// gitTokenUser is the username sent with a token credential; hosting
+	// services accept any non-empty name beside a token.
+	gitTokenUser = "x-access-token"
+)
+
+// gitAuthorization resolves the git-read credential for source.Git.
+func gitAuthorization(live credentials.Live) func(string) (string, string, bool, error) {
+	return func(string) (string, string, bool, error) {
+		defs, err := live.Definitions()
+		if err != nil {
+			return "", "", false, err
+		}
+		for _, def := range defs {
+			if def.Name != gitReadCredential {
+				continue
+			}
+			if def.Type != credentials.TypeToken && def.Type != credentials.TypeBasic {
+				return "", "", false, fmt.Errorf("credential %q is a %s credential; the Git read credential must be a token or basic credential", gitReadCredential, def.Type)
+			}
+			values, err := live.Internal(gitReadRole, gitReadCredential, def.Type)
+			if err != nil {
+				return "", "", false, err
+			}
+			if def.Type == credentials.TypeToken {
+				return gitTokenUser, values[credentials.FieldToken], true, nil
+			}
+			return values[credentials.FieldUsername], values[credentials.FieldPassword], true, nil
+		}
+		return "", "", false, nil
+	}
+}
+
+// newGit builds the Git adapter with the control repo's Git read credential,
+// if any. settings may be nil.
+func newGit(workspace string, settings credentialDefiner, lookup config.LookupEnv, store *localdata.Store, out io.Writer) *source.Git {
+	live := liveCredentials(workspace, settings, lookup, auditRecorder(store, out))
+	return &source.Git{
+		Root:          filepath.Join(workspace, "repositories"),
+		Authorization: gitAuthorization(live),
+	}
 }

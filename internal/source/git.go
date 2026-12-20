@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,10 @@ import (
 type Git struct {
 	Root       string
 	Executable string
+	// Authorization supplies HTTP credentials for a repository's remote, or
+	// ok=false when none are configured, in which case Git uses whatever the
+	// host gives it. It is only asked for commands that talk to the remote.
+	Authorization func(repositoryURL string) (username, password string, ok bool, err error)
 }
 
 var mirrorLocks sync.Map
@@ -40,7 +46,7 @@ func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Reposito
 		return build.Repository{}, fmt.Errorf("create Git cache directory: %w", err)
 	}
 	if _, err := os.Stat(mirror); os.IsNotExist(err) {
-		if output, cloneErr := g.command(ctx, "clone", "--mirror", "--quiet", repositoryURL, mirror); cloneErr != nil {
+		if output, cloneErr := g.remote(ctx, repositoryURL, "clone", "--mirror", "--quiet", repositoryURL, mirror); cloneErr != nil {
 			return build.Repository{}, fmt.Errorf("clone repository: %w: %s", cloneErr, strings.TrimSpace(string(output)))
 		}
 	} else if err != nil {
@@ -53,7 +59,7 @@ func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Reposito
 		if strings.TrimSpace(string(remote)) != strings.TrimSpace(repositoryURL) {
 			return build.Repository{}, fmt.Errorf("Git mirror origin does not match repository URL")
 		}
-		if output, fetchErr := g.command(ctx, "--git-dir", mirror, "fetch", "--prune", "origin"); fetchErr != nil {
+		if output, fetchErr := g.remote(ctx, repositoryURL, "--git-dir", mirror, "fetch", "--prune", "origin"); fetchErr != nil {
 			return build.Repository{}, fmt.Errorf("fetch repository refs: %w: %s", fetchErr, strings.TrimSpace(string(output)))
 		}
 	}
@@ -64,7 +70,7 @@ func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Reposito
 		return build.Repository{}, fmt.Errorf("inspect repository branches: %w: %s", err, strings.TrimSpace(string(refs)))
 	}
 	// The mirror's own HEAD is fixed at clone time, so ask the remote.
-	head, err := g.command(ctx, "--git-dir", mirror, "ls-remote", "--symref", "origin", "HEAD")
+	head, err := g.remote(ctx, repositoryURL, "--git-dir", mirror, "ls-remote", "--symref", "origin", "HEAD")
 	if err != nil {
 		return build.Repository{}, fmt.Errorf("inspect repository default branch: %w: %s", err, strings.TrimSpace(string(head)))
 	}
@@ -136,7 +142,7 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 	if _, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err == nil {
 		return nil
 	}
-	if output, err := g.command(ctx, "--git-dir", mirror, "fetch", "--no-tags", "origin", commit); err != nil {
+	if output, err := g.remote(ctx, repositoryURL, "--git-dir", mirror, "fetch", "--no-tags", "origin", commit); err != nil {
 		return fmt.Errorf("fetch event commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
 	}
 	if output, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err != nil {
@@ -305,9 +311,73 @@ func isSCPRemote(raw string) bool {
 }
 
 func (g *Git) command(ctx context.Context, args ...string) ([]byte, error) {
+	return g.run(ctx, nil, args...)
+}
+
+func (g *Git) run(ctx context.Context, env []string, args ...string) ([]byte, error) {
 	executable := g.Executable
 	if executable == "" {
 		executable = "git"
 	}
-	return exec.CommandContext(ctx, executable, args...).CombinedOutput()
+	command := exec.CommandContext(ctx, executable, args...)
+	if env != nil {
+		command.Env = env
+	}
+	return command.CombinedOutput()
+}
+
+// remote runs a Git command that talks to the repository's remote, giving it
+// the configured credential when there is one.
+func (g *Git) remote(ctx context.Context, repositoryURL string, args ...string) ([]byte, error) {
+	if g.Authorization == nil {
+		return g.run(ctx, nil, args...)
+	}
+	username, password, ok, err := g.Authorization(repositoryURL)
+	if err != nil {
+		return nil, fmt.Errorf("read credential for %s: %w", repositoryURL, err)
+	}
+	if !ok {
+		return g.run(ctx, nil, args...)
+	}
+	env, applied, err := authorizedEnvironment(os.Environ(), repositoryURL, username, password)
+	if err != nil {
+		return nil, err
+	}
+	if !applied {
+		return g.run(ctx, nil, args...)
+	}
+	return g.run(ctx, env, args...)
+}
+
+// authorizedEnvironment adds an Authorization header for the repository's host
+// as Git configuration in the environment, so the secret is in no argument
+// list, URL or config file. The header is scoped to the host's URL: Git sends
+// it nowhere else. Only http(s) remotes take it; others (ssh) return applied
+// false and keep using their own keys.
+func authorizedEnvironment(environ []string, repositoryURL, username, password string) (env []string, applied bool, err error) {
+	parsed, err := url.Parse(strings.TrimSpace(repositoryURL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, false, nil
+	}
+	if username == "" || password == "" {
+		return nil, false, fmt.Errorf("the Git read credential needs a username and a secret")
+	}
+	count := 0
+	env = make([]string, 0, len(environ)+3)
+	for _, entry := range environ {
+		if value, ok := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); ok {
+			if count, err = strconv.Atoi(value); err != nil || count < 0 {
+				return nil, false, fmt.Errorf("GIT_CONFIG_COUNT is %q, which is not a count", value)
+			}
+			continue
+		}
+		env = append(env, entry)
+	}
+	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+password))
+	env = append(env,
+		fmt.Sprintf("GIT_CONFIG_KEY_%d=http.%s://%s/.extraHeader", count, parsed.Scheme, parsed.Host),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", count, header),
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1),
+	)
+	return env, true, nil
 }

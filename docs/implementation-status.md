@@ -45,4 +45,6 @@ Also built: a read-only Credentials tab (`/credentials`, `/api/credentials`) in 
 
 Kubernetes injection is built for Linux pods: values travel over `kubectl exec` standard input into a memory-backed volume that the command's shell reads and deletes, with no Secret object. It is tested against a fake `kubectl` and a real local `sh` (quoting round-trip), not against a real cluster. Windows pods refuse credentials.
 
-Not built: file-type injection; remote worker agents; the CyberArk provider; `secret rotate-key`; and moving the Git read credential, which still comes from the host's Git credential helpers. Credential values for the `env` provider are read from the controller's process environment. Names, YAML keys and the CLI are provisional, like the rest of the pipeline syntax.
+The Git read credential is built: a control-repo credential named `git-read` (token or basic) is used for the controller's clone, fetch and `ls-remote` of target repositories over HTTP(S), through `GIT_CONFIG_*` environment variables, and is checked against real `git` and a local HTTP server. Without the definition, Git uses the host's own configuration as before.
+
+Not built: file-type injection; remote worker agents; the CyberArk provider; `secret rotate-key`; and applying the Git read credential to the control repo's own checkout and to SSH remotes. Credential values for the `env` provider are read from the controller's process environment. Names, YAML keys and the CLI are provisional, like the rest of the pipeline syntax.

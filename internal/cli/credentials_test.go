@@ -54,3 +54,31 @@ func TestStageCredentialsComeFromBuiltinStoreOnlyForAllowedRepos(t *testing.T) {
 		t.Fatal("a repository outside the allowed list received the credential")
 	}
 }
+
+func TestGitReadCredentialComesFromTheControlRepo(t *testing.T) {
+	workspace := t.TempDir()
+	env := testEnv(map[string]string{"GIT_PAT": "pat-value"})
+	ask := func(defs fakeDefiner) (string, string, bool, error) {
+		return gitAuthorization(liveCredentials(workspace, defs, env, nil))("https://git.example.com/acme/tool")
+	}
+	if _, _, ok, err := ask(nil); ok || err != nil {
+		t.Fatalf("no definition: ok = %v, %v; Git should be left to the host", ok, err)
+	}
+	user, secret, ok, err := ask(fakeDefiner{{Name: "git-read", Type: credentials.TypeToken, Provider: credentials.ProviderEnv,
+		Refs: map[string]string{"token": "GIT_PAT"}}})
+	if err != nil || !ok || user != gitTokenUser || secret != "pat-value" {
+		t.Fatalf("token = %q %q %v %v", user, secret, ok, err)
+	}
+	user, secret, ok, err = ask(fakeDefiner{{Name: "git-read", Type: credentials.TypeBasic, Provider: credentials.ProviderEnv,
+		Refs: map[string]string{"username": "GIT_PAT", "password": "GIT_PAT"}}})
+	if err != nil || !ok || user != "pat-value" || secret != "pat-value" {
+		t.Fatalf("basic = %q %q %v %v", user, secret, ok, err)
+	}
+	if _, _, _, err := ask(fakeDefiner{{Name: "git-read", Type: credentials.TypeFile, Provider: credentials.ProviderBuiltin}}); err == nil {
+		t.Error("a file credential was accepted as the Git read credential")
+	}
+	if _, _, _, err := ask(fakeDefiner{{Name: "git-read", Type: credentials.TypeToken, Provider: credentials.ProviderEnv,
+		Refs: map[string]string{"token": "UNSET_VAR"}}}); err == nil || !strings.Contains(err.Error(), "UNSET_VAR") {
+		t.Errorf("an unset source should be an error naming it, got %v", err)
+	}
+}
