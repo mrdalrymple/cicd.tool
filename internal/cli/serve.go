@@ -560,6 +560,7 @@ func runWorkerService(
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 		// Credentials are resolved from the control repo only for stages that ask.
 		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
+		Registry:    registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup

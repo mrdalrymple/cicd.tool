@@ -553,6 +553,10 @@ type fakeDocker struct {
 	image         string
 	labels        map[string]string
 	tags          []string
+	pushed        []string
+	logins        []*RegistryLogin
+	pushOutput    string
+	pushErr       error
 	readinessErr  error
 	// envSeen holds the environment of each ExecEnv call.
 	envSeen []map[string]string
@@ -577,6 +581,12 @@ func (d *fakeDocker) ImageExists(_ context.Context, image string) (bool, error) 
 func (d *fakeDocker) Tag(_ context.Context, _, reference string) error {
 	d.tags = append(d.tags, reference)
 	return nil
+}
+
+func (d *fakeDocker) Push(_ context.Context, image string, login *RegistryLogin) (string, error) {
+	d.pushed = append(d.pushed, image)
+	d.logins = append(d.logins, login)
+	return d.pushOutput, d.pushErr
 }
 
 func (d *fakeDocker) Build(_ context.Context, _, _, _ string, labels map[string]string) (string, error) {

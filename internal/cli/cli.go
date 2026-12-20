@@ -308,6 +308,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 		// Credentials are resolved from the control repo only for stages that ask.
 		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
+		Registry:    registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
 	}
 	if !isFullCommitSHA(commit) {
 		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)

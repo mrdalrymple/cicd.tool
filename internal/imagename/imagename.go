@@ -273,3 +273,23 @@ func normalize(value string) string {
 	})
 	return strings.Trim(value, "._-")
 }
+
+// Push says where built images are sent, when the control repo asks for it.
+type Push struct {
+	// Registry is the host named at the start of the image prefix.
+	Registry string
+	// Credential names the basic credential that logs in to it; empty means
+	// the registry needs none beyond what the host's Docker already has.
+	Credential string
+}
+
+// RegistryHost returns the registry host a prefix names. It must be written
+// out: a prefix like "acme/ci" would send images to Docker Hub by default, and
+// nothing here pushes anywhere the control repo did not name.
+func RegistryHost(prefix string) (string, error) {
+	first, rest, nested := strings.Cut(prefix, "/")
+	if !nested || rest == "" || !isHost(first) {
+		return "", fmt.Errorf("images.prefix %q does not start with a registry host (for example registry.example.com/acme); pushing needs one, and Docker Hub must be written docker.io/<namespace>", prefix)
+	}
+	return first, nil
+}

@@ -147,3 +147,18 @@ func newGit(workspace string, settings credentialDefiner, lookup config.LookupEn
 		Authorization: gitAuthorization(live),
 	}
 }
+
+// The registry login is the basic credential the control repo's images.push
+// names. Only pushing uses it, and the controller resolves it: the engine is
+// handed the result for one push.
+const registryPushRole = "image-push"
+
+type registryLogins struct{ live credentials.Live }
+
+func (r registryLogins) RegistryLogin(_ context.Context, credential string) (string, string, error) {
+	values, err := r.live.Internal(registryPushRole, credential, credentials.TypeBasic)
+	if err != nil {
+		return "", "", err
+	}
+	return values[credentials.FieldUsername], values[credentials.FieldPassword], nil
+}

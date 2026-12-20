@@ -183,6 +183,10 @@ func (d *DockerCLI) Tag(ctx context.Context, image, reference string) error {
 	return d.ForPlatform("").Tag(ctx, image, reference)
 }
 
+func (d *DockerCLI) Push(ctx context.Context, image string, login *build.RegistryLogin) (string, error) {
+	return d.ForPlatform("").Push(ctx, image, login)
+}
+
 func (d *DockerCLI) Start(ctx context.Context, image, source, inbox string) (string, error) {
 	return d.ForPlatform("").Start(ctx, image, source, inbox)
 }

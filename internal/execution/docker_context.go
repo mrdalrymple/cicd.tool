@@ -2,12 +2,14 @@ package execution
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -96,6 +98,67 @@ func (d dockerPlatform) Tag(ctx context.Context, image, reference string) error 
 		return fmt.Errorf("docker image tag: %w", err)
 	}
 	return nil
+}
+
+// Push sends an image to the registry its reference names. Without a login it
+// uses the host's own Docker configuration. With one, the login lives only in a
+// private temporary Docker config directory for this push, so it never reaches
+// the user's ~/.docker/config.json, a command line or a credential helper; the
+// engine is then addressed by its host, because contexts live in the config
+// directory that was replaced.
+func (d dockerPlatform) Push(ctx context.Context, image string, login *build.RegistryLogin) (_ string, err error) {
+	if login == nil {
+		output, err := d.cli.runForPlatform(ctx, d.platform, "push", image)
+		if err != nil {
+			return string(output), fmt.Errorf("docker push: %w", err)
+		}
+		return string(output), nil
+	}
+	if login.Server == "" || login.Username == "" || login.Password == "" {
+		return "", fmt.Errorf("a registry login needs a server, a username and a password")
+	}
+	targetOS, err := dockerPlatformOS(d.platform)
+	if err != nil {
+		return "", err
+	}
+	engine, err := d.cli.contextForPlatform(ctx, targetOS)
+	if err != nil {
+		return "", err
+	}
+	config, err := os.MkdirTemp("", product.Name+"-docker-")
+	if err != nil {
+		return "", fmt.Errorf("create a private Docker config directory: %w", err)
+	}
+	defer func() {
+		if removeErr := os.RemoveAll(config); removeErr != nil && err == nil {
+			err = fmt.Errorf("remove the temporary Docker config directory %s, which holds a registry login: %w", config, removeErr)
+		}
+	}()
+	// This is the file `docker login` writes when no credential helper is set.
+	document, err := json.Marshal(map[string]any{"auths": map[string]any{
+		registryAuthKey(login.Server): map[string]string{"auth": base64.StdEncoding.EncodeToString([]byte(login.Username + ":" + login.Password))},
+	}})
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(config, "config.json"), document, 0o600); err != nil {
+		return "", fmt.Errorf("write the temporary Docker config: %w", err)
+	}
+	output, runErr := d.cli.runEnv(ctx, nil, "--config", config, "--host", engine.host, "push", image)
+	if runErr != nil {
+		return string(output), fmt.Errorf("docker push: %w", runErr)
+	}
+	return string(output), nil
+}
+
+// registryAuthKey is the name Docker files a login under: the host, except for
+// Docker Hub, which it files under its index URL.
+func registryAuthKey(server string) string {
+	switch strings.ToLower(server) {
+	case "docker.io", "index.docker.io", "registry-1.docker.io":
+		return "https://index.docker.io/v1/"
+	}
+	return server
 }
 
 // Start mounts the host directories into the container, which is why only

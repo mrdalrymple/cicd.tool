@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -80,5 +81,21 @@ func TestGitReadCredentialComesFromTheControlRepo(t *testing.T) {
 	if _, _, _, err := ask(fakeDefiner{{Name: "git-read", Type: credentials.TypeToken, Provider: credentials.ProviderEnv,
 		Refs: map[string]string{"token": "UNSET_VAR"}}}); err == nil || !strings.Contains(err.Error(), "UNSET_VAR") {
 		t.Errorf("an unset source should be an error naming it, got %v", err)
+	}
+}
+
+func TestRegistryLoginNeedsABasicCredential(t *testing.T) {
+	env := testEnv(map[string]string{"REG_USER": "robot", "REG_PASS": "pw"})
+	login := func(def credentials.Definition) (string, string, error) {
+		return registryLogins{liveCredentials(t.TempDir(), fakeDefiner{def}, env, nil)}.RegistryLogin(context.Background(), def.Name)
+	}
+	user, pass, err := login(credentials.Definition{Name: "reg", Type: credentials.TypeBasic, Provider: credentials.ProviderEnv,
+		Refs: map[string]string{"username": "REG_USER", "password": "REG_PASS"}})
+	if err != nil || user != "robot" || pass != "pw" {
+		t.Fatalf("login = %q %q %v", user, pass, err)
+	}
+	if _, _, err := login(credentials.Definition{Name: "reg", Type: credentials.TypeToken, Provider: credentials.ProviderEnv,
+		Refs: map[string]string{"token": "REG_PASS"}}); err == nil {
+		t.Error("a token credential was accepted as a registry login")
 	}
 }

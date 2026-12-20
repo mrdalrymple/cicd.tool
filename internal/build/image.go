@@ -63,6 +63,7 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 		}
 		detail = "Image not found; built " + image + "."
 	}
+	references := []string{image}
 	if isDefaultBranchHead(repo, commit) {
 		latest, err := location.Latest(name, stage.Platform)
 		if err != nil {
@@ -72,8 +73,58 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 			return "", detail, fmt.Errorf("tag container image %s: %w", latest, err)
 		}
 		detail += " Tagged " + latest + "."
+		references = append(references, latest)
+	}
+	pushed, err := s.pushImages(ctx, docker, references, stageRun)
+	detail += pushed
+	if err != nil {
+		return "", detail, err
 	}
 	return image, detail, nil
+}
+
+// pushImages sends the references to the registry the control repo names, and
+// does nothing when it names none: pushing is opt-in and has no default
+// destination. A reused image is pushed again, which a registry that already
+// has its layers answers cheaply, so a registry that lost it or was added
+// later gets it too. The returned text describes what was pushed.
+func (s *Service) pushImages(ctx context.Context, docker ImageBuilder, references []string, stageRun *StageRun) (string, error) {
+	publishing, ok := s.Images.(ImagePublishing)
+	if !ok {
+		return "", nil
+	}
+	push, enabled, err := publishing.ImagePush(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read image push settings: %w", err)
+	}
+	if !enabled {
+		return "", nil
+	}
+	var login *RegistryLogin
+	if push.Credential != "" {
+		if s.Registry == nil {
+			return "", fmt.Errorf("images.push.credential %q is set, but this service cannot resolve credentials", push.Credential)
+		}
+		username, password, err := s.Registry.RegistryLogin(ctx, push.Credential)
+		if err != nil {
+			return "", fmt.Errorf("log in to %s: %w", push.Registry, err)
+		}
+		login = &RegistryLogin{Server: push.Registry, Username: username, Password: password}
+	}
+	secrets := map[string]string{}
+	if login != nil {
+		secrets["password"] = login.Password
+	}
+	var detail string
+	for _, reference := range references {
+		output, err := docker.Push(ctx, reference, login)
+		stageRun.appendLog("container_setup", maskValues(output, secrets))
+		if err != nil {
+			return detail, maskedError{message: fmt.Sprintf("push container image %s: %s", reference, maskValues(err.Error(), secrets)), err: err}
+		}
+		detail += " Pushed " + reference + "."
+	}
+	return detail, nil
 }
 
 func isDefaultBranchHead(repo Repository, commit string) bool {

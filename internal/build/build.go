@@ -228,6 +228,29 @@ type ImageBuilder interface {
 	Build(ctx context.Context, contextDir, dockerfile, image string, labels map[string]string) (string, error)
 	// Tag adds another reference to an image, moving it if it already exists.
 	Tag(ctx context.Context, image, reference string) error
+	// Push sends an image to the registry its reference names, logging in with
+	// the given credential when there is one, and returns the command output.
+	// It is only called when the control repo asks for pushing: a local engine
+	// already holds what it built, so without that nothing is pushed.
+	Push(ctx context.Context, image string, login *RegistryLogin) (string, error)
+}
+
+// RegistryLogin is a username and password for one registry host. It exists
+// only for the duration of a push.
+type RegistryLogin struct {
+	Server, Username, Password string
+}
+
+// ImagePublishing says whether, and where, built images are pushed. An ImageNamer
+// that does not implement it never pushes.
+type ImagePublishing interface {
+	ImagePush(ctx context.Context) (imagename.Push, bool, error)
+}
+
+// RegistryLogins resolves the credential a push logs in with. The controller
+// resolves it; the engine only receives the result.
+type RegistryLogins interface {
+	RegistryLogin(ctx context.Context, credential string) (username, password string, err error)
 }
 
 // StageRunner runs a stage in a container or pod (the agent).
@@ -300,6 +323,8 @@ type Service struct {
 	Git       RepositoryGit
 	Docker    Docker
 	Images    ImageNamer
+	// Registry is needed only to push to a registry that requires a login.
+	Registry  RegistryLogins
 	Artifacts ArtifactStore
 	Packages  PackageStore
 	// Policies is optional; without it packages are stored as loose files.

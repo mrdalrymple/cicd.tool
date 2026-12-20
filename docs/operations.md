@@ -96,6 +96,19 @@ repositories:
     image_path: tools/greet
 ```
 
+Images stay in the local Docker engine unless the control repo asks for them to be pushed, which a Kubernetes cluster needs because its nodes pull from a registry. The destination is the registry host that `images.prefix` starts with; there is no default, and a prefix without a host is an error when pushing is on (write Docker Hub as `docker.io/<namespace>`):
+
+```yaml
+images:
+  prefix: registry.example.com/acme/ci
+  push:
+    credential: registry-push   # optional: a basic credential; omit for a registry that needs no login
+credentials:
+  registry-push: {type: basic, provider: builtin}   # then: secret set registry-push/username, registry-push/password
+```
+
+Each build pushes the stage image, and the `latest-<os>-<arch>` tag when a default-branch build moves it. A push failure fails the stage. The login is written to a private temporary Docker config directory for the one push and deleted, so it never reaches `~/.docker/config.json`, a command line or the build log. With no `credential`, the push uses whatever `docker login` the host already has. For a local test registry, `docker run -d -p 5000:5000 registry:2` with `prefix: localhost:5000/ci` and `push: {}` works for the Docker backend. A Kubernetes cluster must also be able to reach the registry, which is a cluster setting this tool does not change.
+
 ```yaml
 # .cicd/pipeline.yaml in the target repo
 stages:

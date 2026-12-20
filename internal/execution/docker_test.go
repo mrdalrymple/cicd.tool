@@ -2,16 +2,19 @@ package execution
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"app/internal/build"
 	"app/internal/config"
 	"app/internal/product"
 )
@@ -585,5 +588,77 @@ func TestExecEnvPassesOnlyVariableNamesOnTheCommandLine(t *testing.T) {
 		ExecEnv(context.Context, string, string, map[string]string) (string, error)
 	}).ExecEnv(context.Background(), "box", "x", map[string]string{"A=B": "v"}); err == nil {
 		t.Fatal("a variable name containing = was accepted")
+	}
+}
+
+func TestPushLogsInThroughAPrivateConfigAndNeverTheCommandLine(t *testing.T) {
+	var push []string
+	var config string
+	docker := &DockerCLI{
+		goos:     "linux",
+		Contexts: map[string]string{"linux": "linux-engine"},
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			switch {
+			case args[0] == "context":
+				return []byte(`[{"Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]`), nil
+			case slices.Contains(args, "push"):
+				push = args
+				data, err := os.ReadFile(filepath.Join(args[1], "config.json"))
+				if err != nil {
+					return nil, err
+				}
+				config = string(data)
+				return []byte("pushed"), nil
+			}
+			return []byte("linux"), nil
+		},
+	}
+	login := &build.RegistryLogin{Server: "registry.example.com", Username: "robot", Password: "pw-12345"}
+	if _, err := docker.ForPlatform("linux/amd64").Push(context.Background(), "registry.example.com/acme/app:tag", login); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(push, " ")
+	if strings.Contains(line, "pw-12345") || strings.Contains(line, "robot") {
+		t.Fatalf("a login is on the command line: %q", line)
+	}
+	if push[0] != "--config" || push[2] != "--host" || push[3] != "unix:///var/run/docker.sock" || !strings.HasSuffix(line, "push registry.example.com/acme/app:tag") {
+		t.Fatalf("docker push arguments = %q", line)
+	}
+	want := base64.StdEncoding.EncodeToString([]byte("robot:pw-12345"))
+	if !strings.Contains(config, `"registry.example.com":{"auth":"`+want+`"}`) {
+		t.Errorf("config.json = %s", config)
+	}
+	if _, err := os.Stat(push[1]); !os.IsNotExist(err) {
+		t.Errorf("the temporary Docker config %s, which holds the login, was not removed (%v)", push[1], err)
+	}
+}
+
+func TestPushWithoutALoginUsesTheHostsDockerAndHubIsKeyedByItsIndex(t *testing.T) {
+	var push []string
+	docker := &DockerCLI{
+		goos:     "linux",
+		Contexts: map[string]string{"linux": "linux-engine"},
+		runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			switch {
+			case args[0] == "context":
+				return []byte(`[{"Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]`), nil
+			case slices.Contains(args, "push"):
+				push = args
+				return nil, nil
+			}
+			return []byte("linux"), nil
+		},
+	}
+	if _, err := docker.ForPlatform("linux/amd64").Push(context.Background(), "localhost:5000/app:tag", nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(push, " "), "--config") || !strings.Contains(strings.Join(push, " "), "--context linux-engine") {
+		t.Errorf("an anonymous push should use the configured context and the host's config: %v", push)
+	}
+	if registryAuthKey("docker.io") != "https://index.docker.io/v1/" || registryAuthKey("ghcr.io") != "ghcr.io" {
+		t.Error("registry auth keys are wrong")
+	}
+	if _, err := docker.ForPlatform("linux/amd64").Push(context.Background(), "x", &build.RegistryLogin{Server: "r"}); err == nil {
+		t.Error("an incomplete login was accepted")
 	}
 }

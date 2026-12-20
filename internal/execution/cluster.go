@@ -79,6 +79,10 @@ func (c *Cluster) ExecEnv(ctx context.Context, pod, command string, env map[stri
 	return c.ForPlatform("").(build.EnvExecer).ExecEnv(ctx, pod, command, env)
 }
 
+func (c *Cluster) Push(ctx context.Context, image string, login *build.RegistryLogin) (string, error) {
+	return c.ForPlatform("").Push(ctx, image, login)
+}
+
 func (c *Cluster) Start(ctx context.Context, image, source, inbox string) (string, error) {
 	return c.ForPlatform("").Start(ctx, image, source, inbox)
 }

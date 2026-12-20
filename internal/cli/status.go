@@ -122,7 +122,7 @@ Images a stage builds for itself are a separate use case and are not covered.`)
 		return nil
 	}
 	fmt.Fprintln(out, "Agent images are built with the local Docker engine. The cluster does not build them, and it has to pull")
-	fmt.Fprintln(out, "them from a registry: pushing the images there is not implemented yet.")
+	fmt.Fprintln(out, "them from a registry: set images.push in the control repo, with an images.prefix that names the registry, to have builds push them.")
 	fmt.Fprintln(out)
 	return reportDocker(out, dockersetup.DefaultPort, workspace, cfg, configError)
 }
@@ -246,7 +246,7 @@ func reportKubernetes(out io.Writer, workspace string, cfg config.Config) error 
 	if status.Ready {
 		fmt.Fprintln(out, "  kubernetes  READY: stages can be created as pods in this namespace")
 		fmt.Fprintln(out, "              note: images are built by the local Docker engine and pulled by the cluster, which needs a registry;")
-		fmt.Fprintln(out, "              pushing is not implemented yet, so see `"+product.Name+" status agent-builder`")
+		fmt.Fprintln(out, "              builds push them only when the control repo sets images.push; see `"+product.Name+" status agent-builder`")
 		return nil
 	}
 	fmt.Fprintf(out, "  kubernetes  NOT READY: %s\n              fix: %s\n", status.Problem, status.Fix)

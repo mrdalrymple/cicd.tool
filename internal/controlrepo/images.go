@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"app/internal/credentials"
 	"app/internal/imagename"
 )
 
@@ -14,6 +15,35 @@ type Images struct {
 	Prefix string `yaml:"prefix,omitempty"`
 	// Layout is nested, flat, or single; empty chooses by the prefix.
 	Layout string `yaml:"layout,omitempty"`
+	// Push turns on pushing built images to the registry the prefix names. It
+	// is absent by default, and nothing is pushed without it.
+	Push *ImagePush `yaml:"push,omitempty"`
+}
+
+// ImagePush configures pushing images.
+type ImagePush struct {
+	// Credential names a basic credential defined in this control repo, used
+	// to log in to the registry. Empty means no login beyond the host's own.
+	Credential string `yaml:"credential,omitempty"`
+}
+
+// ImagePush returns where images are pushed, and false when the control repo
+// does not ask for pushing.
+func (r *Repository) ImagePush(_ context.Context) (imagename.Push, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	registry, err := readRegistry(filepath.Join(r.path, RegistryPath))
+	if err != nil {
+		return imagename.Push{}, false, err
+	}
+	if registry.Images.Push == nil {
+		return imagename.Push{}, false, nil
+	}
+	host, err := imagename.RegistryHost(registry.Images.Prefix)
+	if err != nil {
+		return imagename.Push{}, false, err
+	}
+	return imagename.Push{Registry: host, Credential: registry.Images.Push.Credential}, true, nil
 }
 
 func (i Images) resolve() (string, imagename.Layout, error) {
@@ -83,6 +113,20 @@ func validateImageConfig(registry Registry) error {
 	_, layout, err := registry.Images.resolve()
 	if err != nil {
 		return err
+	}
+	if push := registry.Images.Push; push != nil {
+		if _, err := imagename.RegistryHost(registry.Images.Prefix); err != nil {
+			return fmt.Errorf("images.push: %w", err)
+		}
+		if name := push.Credential; name != "" {
+			definition, ok := registry.Credentials[name]
+			if !ok {
+				return fmt.Errorf("images.push.credential %q is not defined under credentials", name)
+			}
+			if definition.Type != credentials.TypeBasic {
+				return fmt.Errorf("images.push.credential %q is a %s credential; a registry login needs a basic credential (username and password)", name, definition.Type)
+			}
+		}
 	}
 	for _, registration := range registry.Repositories {
 		if registration.ImagePath == "" {

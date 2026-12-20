@@ -47,4 +47,6 @@ Kubernetes injection is built for Linux pods: values travel over `kubectl exec` 
 
 The Git read credential is built: a control-repo credential named `git-read` (token or basic) is used for the controller's clone, fetch and `ls-remote` of target repositories over HTTP(S), through `GIT_CONFIG_*` environment variables, and is checked against real `git` and a local HTTP server. Without the definition, Git uses the host's own configuration as before.
 
+Image push is built and off by default: the control repo's `images.push` (with an `images.prefix` that names a registry host, and an optional `basic` credential) makes each build push its stage image and moving `latest` tag. The login goes through a private temporary Docker config directory. It is tested with a fake Docker, not against a real registry or cluster. Not built: pull secrets for the cluster's own pulls from a private registry.
+
 Not built: file-type injection; remote worker agents; the CyberArk provider; `secret rotate-key`; and applying the Git read credential to the control repo's own checkout and to SSH remotes. Credential values for the `env` provider are read from the controller's process environment. Names, YAML keys and the CLI are provisional, like the rest of the pipeline syntax.
