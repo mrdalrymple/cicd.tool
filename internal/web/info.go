@@ -32,6 +32,8 @@ type InfoHandler struct {
 	DiagnosticsToken string
 	BasePath         string
 	ShowNavigation   bool
+	// ShowCredentials adds the credentials tab, when this server serves it.
+	ShowCredentials bool
 }
 
 func (h InfoHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -55,7 +57,7 @@ func (h InfoHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request
 	case request.URL.Path == "/healthz" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 	case request.URL.Path == "/" && request.Method == http.MethodGet && servesUI:
-		serveInfoIndex(writer, h.BasePath+"/api/diagnostics", h.ShowNavigation)
+		serveInfoIndex(writer, h.BasePath+"/api/diagnostics", h.ShowNavigation, h.ShowCredentials)
 	case request.URL.Path == "/api/diagnostics" && request.Method == http.MethodGet &&
 		(servesAPI || component == InfoComponentUI):
 		h.diagnostics(writer, request)
@@ -104,7 +106,7 @@ func (h InfoHandler) diagnostics(writer http.ResponseWriter, request *http.Reque
 	}
 }
 
-func serveInfoIndex(writer http.ResponseWriter, diagnosticsPath string, showNavigation bool) {
+func serveInfoIndex(writer http.ResponseWriter, diagnosticsPath string, showNavigation, showCredentials bool) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(`<!doctype html>
@@ -119,7 +121,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 </style></head>
 <body>`))
 	if showNavigation {
-		writeNavigation(writer, "info", true)
+		writeNavigation(writer, "info", true, showCredentials)
 	}
 	_, _ = fmt.Fprintf(writer, `<main><h1>`+product.DisplayName+` instance information</h1>
 <p>Operational activity for this application instance. Build start times are shown in UTC.</p>

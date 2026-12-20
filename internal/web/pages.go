@@ -26,6 +26,9 @@ var runTemplate string
 //go:embed assets/packages.html
 var packagesTemplate string
 
+//go:embed assets/credentials.html
+var credentialsTemplate string
+
 //go:embed assets/app.js
 var scriptTemplate string
 
@@ -45,14 +48,15 @@ var productPlaceholders = strings.NewReplacer(
 )
 
 var (
-	indexPage      = productPlaceholders.Replace(indexTemplate)
-	repositoryPage = productPlaceholders.Replace(repositoryTemplate)
-	apiDocsPage    = productPlaceholders.Replace(apiDocsTemplate)
-	openAPISpec    = []byte(productPlaceholders.Replace(openAPITemplate))
-	runPage        = productPlaceholders.Replace(runTemplate)
-	packagesPage   = productPlaceholders.Replace(packagesTemplate)
-	sharedScript   = productPlaceholders.Replace(scriptTemplate)
-	sharedStyle    = productPlaceholders.Replace(styleTemplate)
+	indexPage       = productPlaceholders.Replace(indexTemplate)
+	repositoryPage  = productPlaceholders.Replace(repositoryTemplate)
+	apiDocsPage     = productPlaceholders.Replace(apiDocsTemplate)
+	openAPISpec     = []byte(productPlaceholders.Replace(openAPITemplate))
+	runPage         = productPlaceholders.Replace(runTemplate)
+	packagesPage    = productPlaceholders.Replace(packagesTemplate)
+	credentialsPage = productPlaceholders.Replace(credentialsTemplate)
+	sharedScript    = productPlaceholders.Replace(scriptTemplate)
+	sharedStyle     = productPlaceholders.Replace(styleTemplate)
 )
 
 func (h Handler) serveIndex(writer http.ResponseWriter) {
@@ -110,7 +114,7 @@ func (h Handler) servePage(writer http.ResponseWriter, page, active string) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(head))
-	writeNavigation(writer, active, h.ShowInfo)
+	h.writeNavigation(writer, active)
 	_, _ = writer.Write([]byte(tail))
 }
 
@@ -122,11 +126,20 @@ func navigationLink(writer http.ResponseWriter, href, label string, current bool
 	_, _ = writer.Write([]byte(">" + label + "</a>\n"))
 }
 
-func writeNavigation(writer http.ResponseWriter, active string, showInfo bool) {
+func (h Handler) writeNavigation(writer http.ResponseWriter, active string) {
+	writeNavigation(writer, active, h.ShowInfo, h.Credentials != nil)
+}
+
+// writeNavigation writes the tab bar. The credentials tab only appears on a
+// server that serves that page.
+func writeNavigation(writer http.ResponseWriter, active string, showInfo, showCredentials bool) {
 	_, _ = writer.Write([]byte(`<nav class="serve-tabs" aria-label="Primary navigation">
 `))
 	navigationLink(writer, "/", "Builds", active == "builds")
 	navigationLink(writer, "/packages", "Packages", active == "packages")
+	if showCredentials {
+		navigationLink(writer, "/credentials", "Credentials", active == "credentials")
+	}
 	navigationLink(writer, "/api/docs", "API", active == "api")
 	if showInfo {
 		navigationLink(writer, "/info/", "Instance info", active == "info")

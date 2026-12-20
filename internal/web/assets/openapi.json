@@ -181,6 +181,17 @@
         }
       }
     },
+    "/api/credentials": {
+      "get": {
+        "tags": ["Credentials"], "summary": "List credentials and recent activity", "operationId": "listCredentials", "x-used-by-ui": true,
+        "description": "Read-only. Each credential has its type, provider, allowed repositories or pipelines, and fields with the provider reference, the environment variable a stage receives, and whether a value exists (set, not set, unknown). Values are never returned; they are set with the command line. Events are the newest recorded uses and changes. Only served by a server that runs the ui component.",
+        "responses": {
+          "200": {"description": "Credentials and events.", "content": {"application/json": {"schema": {"type": "object", "properties": {"credentials": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "type": {"type": "string"}, "provider": {"type": "string"}, "allowed": {"type": "array", "items": {"type": "string"}}, "last_used": {"type": "string", "format": "date-time"}, "fields": {"type": "array", "items": {"type": "object", "properties": {"field": {"type": "string"}, "reference": {"type": "string"}, "env": {"type": "string"}, "state": {"type": "string", "enum": ["set", "not set", "unknown"]}, "detail": {"type": "string"}}}}}}}, "events": {"type": "array", "items": {"type": "object", "properties": {"occurred_at": {"type": "string", "format": "date-time"}, "credential": {"type": "string"}, "consumer": {"type": "string"}, "outcome": {"type": "string"}, "detail": {"type": "string"}}}}}}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/api/packages": {
       "get": {
         "tags": ["Packages"], "summary": "List packages", "operationId": "listPackages", "x-used-by-ui": true,

@@ -365,9 +365,17 @@ func serveMux(
 		}
 		return handler
 	}
+	credentialsShown := options.components["ui"]
 	var uiHandler, packagesHandler http.Handler
 	if options.components["ui"] {
-		uiHandler = pages()
+		handler := pages()
+		// A nil pointer in the interface would not compare equal to nil.
+		var settings credentialDefiner
+		if controlRepository != nil {
+			settings = controlRepository
+		}
+		handler.Credentials = newCredentialPage(workspace, settings, store, lookup)
+		uiHandler = handler
 	}
 	if options.components["packages"] {
 		handler := pages()
@@ -391,8 +399,9 @@ func serveMux(
 		infoHandler = web.InfoHandler{
 			Component: options.infoComponent, Operations: reporter, QueueLimit: queueLimit(cfg),
 			AuthToken: authToken, DiagnosticsURL: options.apiURL, DiagnosticsToken: apiToken,
-			BasePath:       "/info",
-			ShowNavigation: options.components["ui"] && options.infoComponent != web.InfoComponentAPI,
+			BasePath:        "/info",
+			ShowNavigation:  options.components["ui"] && options.infoComponent != web.InfoComponentAPI,
+			ShowCredentials: credentialsShown,
 		}
 	}
 	var webhookHandler http.Handler

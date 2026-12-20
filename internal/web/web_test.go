@@ -568,21 +568,22 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 	for name, page := range map[string]string{
 		"builds": indexPage, "repository": repositoryPage, "api": apiDocsPage, "run": runPage, "packages": packagesPage,
+		"credentials": credentialsPage,
 	} {
 		if strings.Contains(page, "max-width:1") || strings.Contains(page, "margin:2rem auto") {
 			t.Errorf("%s page sets its own body width; use the shared layout in writeNavigation", name)
 		}
 	}
-	for _, path := range []string{"/", "/api/docs", "/runs/run-1", "/packages"} {
+	for _, path := range []string{"/", "/api/docs", "/runs/run-1", "/packages", "/credentials"} {
 		response := httptest.NewRecorder()
-		Handler{Store: testStore{}, Packages: packagestore.Local{Root: t.TempDir()}}.ServeHTTP(response,
+		Handler{Store: testStore{}, Packages: packagestore.Local{Root: t.TempDir()}, Credentials: fakeCredentials{}}.ServeHTTP(response,
 			httptest.NewRequest(http.MethodGet, path, nil))
 		if !strings.Contains(response.Body.String(), "body{max-width:1250px") {
 			t.Errorf("%s does not include the shared layout", path)
 		}
 	}
 	response := httptest.NewRecorder()
-	serveInfoIndex(response, "/api/diagnostics", true)
+	serveInfoIndex(response, "/api/diagnostics", true, false)
 	body := response.Body.String()
 	if strings.Count(body, "max-width:1250px") != 1 {
 		t.Error("info page should get its width only from the shared layout")

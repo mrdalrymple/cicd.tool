@@ -369,6 +369,8 @@ credentials:
 
 **Master key.** The key comes from `CICD_MASTER_KEY` (base64, 32 bytes), else from the file named by `CICD_MASTER_KEY_FILE`, else from `master.key` in the workspace. The first `secret set` creates `master.key` when no key and no store exist; reading never creates one. If the store exists and no key can be found, the command fails and says the values cannot be recovered; it never generates a new key over an existing store. Back up the key separately from the workspace, and keep `credentials.json` and `master.key` out of Git. Go's file mode does not restrict access on Windows, so rely on the workspace directory's ACLs there. `secret rotate-key` is not built yet.
 
+**Web UI.** The read-only **Credentials** tab (on the `ui` component) shows each credential, whether each field has a value, when it was last used and the recent audit events. It cannot set, change or reveal a value; use `secret set`. The `env` provider's state is checked against the web server's own environment, so a variable set only for another component reads as `not set` there.
+
 **Webhook secret.** It is the credential `webhook-secret`. Define it in the control repo to use any provider; without a definition it is read from `CICD_WEBHOOK_SECRET`, as before. The startup warning or error names what was consulted.
 
 **Audit.** Each resolve, `set` and `delete`, denial and failure is recorded in `data.db` with the credential name, who asked and the outcome, never a value. Because the database is a rebuildable cache, the trail is operational and not tamper-proof. Retention is set in `config.yaml` and applied at startup and when `serve` starts:

@@ -35,25 +35,29 @@ func liveCredentials(workspace string, settings credentialDefiner, lookup config
 			credentials.ProviderEnv:     credentials.Environment{Lookup: lookup},
 			credentials.ProviderBuiltin: builtinStore(workspace, lookup),
 		},
-		Definitions: func() ([]credentials.Definition, error) {
-			var defs []credentials.Definition
-			if settings != nil {
-				var err error
-				if defs, err = settings.CredentialDefinitions(); err != nil {
-					return nil, err
-				}
-			}
-			for _, def := range defs {
-				if def.Name == webhookSecretCredential {
-					return defs, nil
-				}
-			}
-			return append(defs, credentials.Definition{
-				Name: webhookSecretCredential, Type: credentials.TypeToken, Provider: credentials.ProviderEnv,
-				Refs: map[string]string{credentials.FieldToken: product.EnvWebhookSecret},
-			}), nil
-		},
+		Definitions: func() ([]credentials.Definition, error) { return definitionsWithDefaults(settings) },
 	}
+}
+
+// definitionsWithDefaults is the control repo's credentials plus the default
+// webhook secret when the control repo does not define one.
+func definitionsWithDefaults(settings credentialDefiner) ([]credentials.Definition, error) {
+	var defs []credentials.Definition
+	if settings != nil {
+		var err error
+		if defs, err = settings.CredentialDefinitions(); err != nil {
+			return nil, err
+		}
+	}
+	for _, def := range defs {
+		if def.Name == webhookSecretCredential {
+			return defs, nil
+		}
+	}
+	return append(defs, credentials.Definition{
+		Name: webhookSecretCredential, Type: credentials.TypeToken, Provider: credentials.ProviderEnv,
+		Refs: map[string]string{credentials.FieldToken: product.EnvWebhookSecret},
+	}), nil
 }
 
 // webhookSecret resolves the webhook secret for the controller.

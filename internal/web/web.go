@@ -62,6 +62,8 @@ type Handler struct {
 	Policies PackagePolicies
 	// Conversions bounds the zips made for downloads at once; nil does not.
 	Conversions *packagestore.Limiter
+	// Credentials is optional; without it the credentials page is not found.
+	Credentials Credentials
 }
 
 // commitURL returns "" when there is no link; linkError says if that is
@@ -126,6 +128,14 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	case (request.URL.Path == "/api/packages" || strings.HasPrefix(request.URL.Path, "/api/packages/")) &&
 		request.Method == http.MethodGet:
 		h.packageAPI(writer, request)
+	case request.URL.Path == "/credentials" && request.Method == http.MethodGet:
+		if h.Credentials == nil {
+			credentialsElsewhere(writer)
+			return
+		}
+		h.servePage(writer, credentialsPage, "credentials")
+	case request.URL.Path == "/api/credentials" && request.Method == http.MethodGet:
+		h.credentialsAPI(writer, request)
 	case strings.HasPrefix(request.URL.Path, "/assets/") && request.Method == http.MethodGet:
 		serveAsset(writer, request)
 	case strings.HasPrefix(request.URL.Path, "/repositories/") && request.Method == http.MethodGet:
