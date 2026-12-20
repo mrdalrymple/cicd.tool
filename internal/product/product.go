@@ -32,11 +32,15 @@ const (
 
 // Environment variables.
 const (
-	EnvWorkspace            = EnvPrefix + "WORKSPACE"
-	EnvControlRepo          = EnvPrefix + "CONTROL_REPO"
-	EnvBaseURL              = EnvPrefix + "BASE_URL"
-	EnvAuthToken            = EnvPrefix + "AUTH_TOKEN"
-	EnvWebhookSecret        = EnvPrefix + "WEBHOOK_SECRET"
+	EnvWorkspace     = EnvPrefix + "WORKSPACE"
+	EnvControlRepo   = EnvPrefix + "CONTROL_REPO"
+	EnvBaseURL       = EnvPrefix + "BASE_URL"
+	EnvAuthToken     = EnvPrefix + "AUTH_TOKEN"
+	EnvWebhookSecret = EnvPrefix + "WEBHOOK_SECRET"
+	// EnvMasterKey holds the base64 key that encrypts the built-in credential
+	// store. EnvMasterKeyFile names a file holding it instead.
+	EnvMasterKey            = EnvPrefix + "MASTER_KEY"
+	EnvMasterKeyFile        = EnvPrefix + "MASTER_KEY_FILE"
 	EnvDatabaseURL          = EnvPrefix + "DATABASE_URL"
 	EnvArtifactBackend      = EnvPrefix + "ARTIFACT_BACKEND"
 	EnvPackageStore         = EnvPrefix + "PACKAGE_STORE"
