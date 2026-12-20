@@ -380,6 +380,8 @@ func serveMux(
 	if options.components["packages"] {
 		handler := pages()
 		handler.Packages = packagestore.Local{Root: cfg.PackageStoreDir()}
+		// The page itself is on the UI handler; this only keeps the tab bar the same.
+		handler.ShowCredentials = credentialsShown
 		handler.Conversions = &packagestore.Limiter{}
 		if controlRepository != nil {
 			handler.Policies = controlRepository

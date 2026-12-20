@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"app/internal/packagestore"
 	"time"
 )
 
@@ -47,6 +49,25 @@ func TestCredentialsAPIListsDefinitionsAndEvents(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("response lacks %s: %s", want, body)
 		}
+	}
+}
+
+// The packages server is a separate handler from the UI, but the tab bar must
+// not lose a tab when the user moves between them.
+func TestTabBarKeepsTheCredentialsTabOnAServerThatOnlyLinksToIt(t *testing.T) {
+	handler := Handler{Store: testStore{}, Packages: packagestore.Local{Root: t.TempDir()}, ShowCredentials: true}
+	for _, path := range []string{"/", "/packages", "/api/docs"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if !strings.Contains(response.Body.String(), `href="/credentials"`) {
+			t.Errorf("%s lacks the credentials tab", path)
+		}
+	}
+	// The tab is only a link: this server still has no credentials page.
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/credentials", nil))
+	if response.Code != http.StatusNotFound {
+		t.Errorf("/api/credentials = %d, want 404 without a credentials source", response.Code)
 	}
 }
 

@@ -64,6 +64,11 @@ type Handler struct {
 	Conversions *packagestore.Limiter
 	// Credentials is optional; without it the credentials page is not found.
 	Credentials Credentials
+	// ShowCredentials adds the credentials tab to a server that does not serve
+	// the page itself, such as the packages server beside the UI, so the tab
+	// bar looks the same on every page. A server with Credentials shows it
+	// regardless.
+	ShowCredentials bool
 }
 
 // commitURL returns "" when there is no link; linkError says if that is

@@ -127,7 +127,7 @@ func navigationLink(writer http.ResponseWriter, href, label string, current bool
 }
 
 func (h Handler) writeNavigation(writer http.ResponseWriter, active string) {
-	writeNavigation(writer, active, h.ShowInfo, h.Credentials != nil)
+	writeNavigation(writer, active, h.ShowInfo, h.Credentials != nil || h.ShowCredentials)
 }
 
 // writeNavigation writes the tab bar. The credentials tab only appears on a
