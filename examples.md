@@ -134,7 +134,7 @@ credentials:
     env: {username: ARTIFACTORY_USER}    # optional; the default is <NAME>_<FIELD>
 ```
 
-A stage that lists a credential its repository may not use fails during container setup, before an image is built or any step runs. On the Kubernetes backend a stage that requests credentials fails, because injection there is not built. Credential values are masked in stage output on a best-effort basis and never enter the build identity.
+A stage that lists a credential its repository may not use fails during container setup, before an image is built or any step runs. On the Kubernetes backend a Linux stage pod receives them too; a Windows pod fails the stage. Credential values are masked in stage output on a best-effort basis and never enter the build identity.
 
 This is not a finalized pipeline contract. Expressions such as `${{ build.version }}` are not yet evaluated, and package labels containing them are rejected. Kubernetes and hosted execution are not part of this local Docker runner.
 

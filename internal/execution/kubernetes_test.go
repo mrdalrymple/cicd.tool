@@ -144,6 +144,17 @@ func (f *fakeCluster) exec(in io.Reader, stdout, stderr io.Writer, rest []string
 				return nil
 			})
 		}
+		if file, ok := strings.CutPrefix(script, "umask 077; cat > "); ok {
+			content, err := io.ReadAll(in)
+			if err != nil {
+				return err
+			}
+			target := f.podPath(file)
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(target, content, 0o600)
+		}
 		if f.execHook != nil {
 			out, err := f.execHook(script)
 			io.WriteString(stdout, out)
@@ -623,5 +634,94 @@ func TestKubernetesInboxIsCopiedOnceBeforeTheFirstCommand(t *testing.T) {
 func TestKubernetesExecOfAnUnknownPodIsAnError(t *testing.T) {
 	if _, err := newFakeCluster(t).kubernetes().ForPlatform("linux/amd64").Exec(context.Background(), "nope", "true"); err == nil {
 		t.Fatal("running a command in a pod this program did not start was accepted")
+	}
+}
+
+func TestKubernetesExecEnvKeepsValuesOutOfEveryCommandLine(t *testing.T) {
+	cluster := newFakeCluster(t)
+	runner := cluster.kubernetes().ForPlatform("linux/amd64").(interface {
+		ExecEnv(context.Context, string, string, map[string]string) (string, error)
+		Start(context.Context, string, string, string) (string, error)
+	})
+	pod, err := runner.Start(context.Background(), "registry.example/app:tag", hostDirectory(t, nil), hostDirectory(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "tok'en-with-a-quote"
+	var seen string
+	cluster.execHook = func(script string) (string, error) {
+		seen = script
+		// The credentials are in the pod's memory volume when the command's shell starts.
+		written, err := os.ReadFile(cluster.podPath(credentialsDir + "/env"))
+		if err != nil || !strings.Contains(string(written), "export ART_TOKEN='tok'\\''en-with-a-quote'") {
+			t.Errorf("credential file = %q, %v", written, err)
+		}
+		return "ok", nil
+	}
+	if _, err := runner.ExecEnv(context.Background(), pod, "make publish", map[string]string{"ART_TOKEN": secret}); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range cluster.calls {
+		if strings.Contains(strings.Join(call, " "), "tok'en") || strings.Contains(strings.Join(call, " "), "en-with-a-quote") {
+			t.Errorf("a kubectl command line contains the value: %v", call)
+		}
+	}
+	for _, manifest := range cluster.manifests {
+		if encoded, _ := json.Marshal(manifest); strings.Contains(string(encoded), "en-with-a-quote") {
+			t.Error("the pod manifest contains the value")
+		}
+	}
+	file := credentialsDir + "/env"
+	if !strings.HasPrefix(seen, ". "+file+"\nrm -f "+file+"\n") || !strings.HasSuffix(seen, "make publish") {
+		t.Errorf("the command script should load the variables, delete the file, then run the stage's command: %q", seen)
+	}
+}
+
+func TestKubernetesPodsOnlyGetTheCredentialVolumeOnLinux(t *testing.T) {
+	cluster := newFakeCluster(t)
+	linux := cluster.kubernetes().ForPlatform("linux/amd64").(kubernetesPlatform).podManifest("p", "img", "linux")
+	windows := cluster.kubernetes().ForPlatform("windows/amd64").(kubernetesPlatform).podManifest("p", "img", "windows")
+	has := func(manifest map[string]any) bool {
+		encoded, _ := json.Marshal(manifest)
+		return strings.Contains(string(encoded), `"medium":"Memory"`) && strings.Contains(string(encoded), credentialsDir)
+	}
+	if !has(linux) {
+		t.Error("a Linux stage pod needs the memory-backed credentials volume")
+	}
+	if has(windows) {
+		t.Error("a Windows stage pod must not get a Linux mount path")
+	}
+	if _, err := cluster.kubernetes().ForPlatform("windows/amd64").(kubernetesPlatform).ExecEnv(
+		context.Background(), "pod", "dir", map[string]string{"A": "b"}); err == nil || !strings.Contains(err.Error(), "Windows") {
+		t.Errorf("a Windows pod should refuse credentials clearly, got %v", err)
+	}
+}
+
+func TestCredentialScriptQuotesAnyValueForTheShell(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh on this machine")
+	}
+	values := map[string]string{
+		"PLAIN": "abc", "QUOTE": `it's "quoted"`, "DOLLAR": "$HOME `id` $(id)", "MULTI": "line1\nline2", "SLASH": `a\b\`, "EMPTYISH": " ",
+	}
+	script, err := credentialScript(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "env")
+	if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range values {
+		out, err := exec.Command(sh, "-c", `. "$1"; printf %s "$`+name+`"`, "sh", filepath.ToSlash(file)).CombinedOutput()
+		if err != nil || string(out) != want {
+			t.Errorf("%s read back as %q (%v), want %q", name, out, err, want)
+		}
+	}
+	for _, bad := range []map[string]string{{"A B": "x"}, {"1A": "x"}, {"A=B": "x"}, {"OK": "a\x00b"}} {
+		if _, err := credentialScript(bad); err == nil {
+			t.Errorf("credentialScript accepted %v", bad)
+		}
 	}
 }

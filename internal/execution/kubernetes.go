@@ -10,7 +10,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +67,9 @@ const (
 	podComponentLabel = "app.kubernetes.io/component"
 	podComponentStage = "stage"
 	stageContainer    = "stage"
+	// credentialsDir is a memory-backed volume in a Linux stage pod. A stage's
+	// credentials are written there for the length of one command.
+	credentialsDir = "/run/stage-credentials"
 )
 
 type kubernetesPlatform struct {
@@ -242,6 +247,18 @@ func (p kubernetesPlatform) podManifest(name, image, targetOS string) map[string
 	if parsed, err := ParsePlatform(p.platform); err == nil {
 		selector["kubernetes.io/arch"] = parsed.Arch
 	}
+	mounts := []map[string]string{
+		{"name": "workspace", "mountPath": workspace},
+		{"name": "inbox", "mountPath": inbox},
+	}
+	volumes := []map[string]any{
+		{"name": "workspace", "emptyDir": map[string]any{}},
+		{"name": "inbox", "emptyDir": map[string]any{}},
+	}
+	if targetOS != "windows" {
+		mounts = append(mounts, map[string]string{"name": "credentials", "mountPath": credentialsDir})
+		volumes = append(volumes, map[string]any{"name": "credentials", "emptyDir": map[string]any{"medium": "Memory"}})
+	}
 	return map[string]any{
 		"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": name, "labels": map[string]string{
@@ -258,15 +275,9 @@ func (p kubernetesPlatform) podManifest(name, image, targetOS string) map[string
 					{"name": "GIT_CONFIG_KEY_0", "value": "safe.directory"},
 					{"name": "GIT_CONFIG_VALUE_0", "value": "*"},
 				},
-				"volumeMounts": []map[string]string{
-					{"name": "workspace", "mountPath": workspace},
-					{"name": "inbox", "mountPath": inbox},
-				},
+				"volumeMounts": mounts,
 			}},
-			"volumes": []map[string]any{
-				{"name": "workspace", "emptyDir": map[string]any{}},
-				{"name": "inbox", "emptyDir": map[string]any{}},
-			},
+			"volumes": volumes,
 		},
 	}
 }
@@ -369,9 +380,46 @@ func (p kubernetesPlatform) copyIn(ctx context.Context, pod, from, to string) er
 }
 
 func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string) (string, error) {
+	return p.ExecEnv(ctx, pod, command, nil)
+}
+
+var envVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// credentialScript turns variables into `export` lines. Each value is single
+// quoted, so the shell reads it back as written.
+func credentialScript(env map[string]string) (string, error) {
+	names := make([]string, 0, len(env))
+	for name := range env {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var script strings.Builder
+	for _, name := range names {
+		if !envVariable.MatchString(name) {
+			return "", fmt.Errorf("invalid environment variable name %q", name)
+		}
+		if strings.ContainsRune(env[name], 0) {
+			return "", fmt.Errorf("the value of %s contains a NUL byte, which an environment variable cannot hold", name)
+		}
+		script.WriteString("export " + name + "='" + strings.ReplaceAll(env[name], "'", `'\''`) + "'\n")
+	}
+	return script.String(), nil
+}
+
+// ExecEnv runs the command with environment variables set, which kubectl exec
+// cannot do and a running pod's environment cannot change. The values travel on
+// kubectl's standard input into a file in a memory-backed volume, which the
+// command's own shell reads and deletes before the stage's script starts. So a
+// value is in no kubectl argument, pod spec or cluster object, only in the
+// pod's memory, and the file lasts for the moment between the two calls.
+// Linux pods only: this has not been written for a Windows pod.
+func (p kubernetesPlatform) ExecEnv(ctx context.Context, pod, command string, env map[string]string) (string, error) {
 	targetOS, err := p.targetOS()
 	if err != nil {
 		return "", err
+	}
+	if len(env) > 0 && targetOS == "windows" {
+		return "", fmt.Errorf("stage pod %s runs Windows, and giving a Windows pod a stage's credentials is not implemented", pod)
 	}
 	if err := p.copyInbox(ctx, pod); err != nil {
 		return "", err
@@ -381,7 +429,22 @@ func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string) (stri
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
 			"Set-Location '"+dockerWorkspacePath(p.platform)+"'\n"+command)
 	} else {
-		args = append(args, "sh", "-ec", "cd "+dockerWorkspacePath(p.platform)+"\n"+command)
+		script := "cd " + dockerWorkspacePath(p.platform) + "\n" + command
+		if len(env) > 0 {
+			file := credentialsDir + "/env"
+			exports, err := credentialScript(env)
+			if err != nil {
+				return "", err
+			}
+			var stderr bytes.Buffer
+			err = p.k.run(ctx, strings.NewReader(exports), io.Discard, &stderr,
+				"exec", "-i", pod, "-c", stageContainer, "--", "sh", "-c", "umask 077; cat > "+file)
+			if err != nil {
+				return "", fmt.Errorf("give stage pod %s its credentials: %w", pod, withStderr(err, stderr.String()))
+			}
+			script = ". " + file + "\nrm -f " + file + "\n" + script
+		}
+		args = append(args, "sh", "-ec", script)
 	}
 	// One buffer for both streams keeps the stage's output in the order it was written.
 	var output bytes.Buffer

@@ -65,6 +65,20 @@ func (c *Cluster) Tag(ctx context.Context, image, reference string) error {
 	return c.ForPlatform("").Tag(ctx, image, reference)
 }
 
+// ExecEnv runs a command in a pod with environment variables set, when the pod
+// runner can; it is how a stage in a cluster receives its credentials.
+func (p clusterPlatform) ExecEnv(ctx context.Context, pod, command string, env map[string]string) (string, error) {
+	runner, ok := p.StageRunner.(build.EnvExecer)
+	if !ok {
+		return "", fmt.Errorf("this execution backend cannot give a stage its credentials yet")
+	}
+	return runner.ExecEnv(ctx, pod, command, env)
+}
+
+func (c *Cluster) ExecEnv(ctx context.Context, pod, command string, env map[string]string) (string, error) {
+	return c.ForPlatform("").(build.EnvExecer).ExecEnv(ctx, pod, command, env)
+}
+
 func (c *Cluster) Start(ctx context.Context, image, source, inbox string) (string, error) {
 	return c.ForPlatform("").Start(ctx, image, source, inbox)
 }

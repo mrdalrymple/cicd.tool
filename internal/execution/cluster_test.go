@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -46,5 +47,26 @@ func TestClusterReadinessChecksTheImageBuilderFirst(t *testing.T) {
 	}
 	if len(fake.calls) != 0 {
 		t.Errorf("the cluster was contacted (%d calls) although the image builder was not ready", len(fake.calls))
+	}
+}
+
+// The build service asks the platform runner for build.EnvExecer, so the
+// cluster wrapper must pass it through or credentials would never reach a pod.
+func TestClusterGivesAPodItsCredentials(t *testing.T) {
+	fake := newFakeCluster(t)
+	cluster := &Cluster{Images: stubDockers{stubDocker{calls: &[]string{}}}, Pods: fake.kubernetes()}
+	runner, ok := cluster.ForPlatform("linux/amd64").(build.EnvExecer)
+	if !ok {
+		t.Fatal("the cluster platform cannot give a stage its credentials")
+	}
+	pod, err := cluster.ForPlatform("linux/amd64").Start(context.Background(), "img:tag", hostDirectory(t, nil), hostDirectory(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.ExecEnv(context.Background(), pod, "true", map[string]string{"A": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(fake.podPath(credentialsDir + "/env")); err != nil || string(got) != "export A='b'\n" {
+		t.Errorf("credential file = %q, %v", got, err)
 	}
 }
