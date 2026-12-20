@@ -284,3 +284,38 @@ func (r *Resolver) Names() []string {
 	sort.Strings(names)
 	return names
 }
+
+// Live resolves against the definitions as they are now. Definitions come from
+// the control repo, which changes while the program runs, so each call reads
+// them again instead of holding a resolver built at startup.
+type Live struct {
+	Providers   map[string]SecretProvider
+	Definitions func() ([]Definition, error)
+	Recorder    Recorder
+}
+
+func (l Live) resolver() (*Resolver, error) {
+	defs, err := l.Definitions()
+	if err != nil {
+		return nil, fmt.Errorf("read credential definitions: %w", err)
+	}
+	return NewResolver(l.Providers, defs, l.Recorder)
+}
+
+// StageEnv is Resolver.StageEnv over the current definitions.
+func (l Live) StageEnv(c Consumer, names []string) (map[string]string, error) {
+	r, err := l.resolver()
+	if err != nil {
+		return nil, err
+	}
+	return r.StageEnv(c, names)
+}
+
+// Internal is Resolver.Internal over the current definitions.
+func (l Live) Internal(role, name string, want Type) (map[string]string, error) {
+	r, err := l.resolver()
+	if err != nil {
+		return nil, err
+	}
+	return r.Internal(role, name, want)
+}

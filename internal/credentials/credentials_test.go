@@ -144,3 +144,22 @@ func TestEnvProviderRequiresExplicitRefs(t *testing.T) {
 		t.Fatal("env credential without a reference resolved")
 	}
 }
+
+func TestLiveRereadsDefinitionsOnEveryCall(t *testing.T) {
+	defs := []Definition{}
+	live := Live{
+		Providers:   map[string]SecretProvider{"fake": fakeProvider{"webhook/token": "v1"}},
+		Definitions: func() ([]Definition, error) { return defs, nil },
+	}
+	if _, err := live.Internal("webhook", "webhook", TypeToken); err == nil {
+		t.Fatal("resolved a credential that is not defined yet")
+	}
+	defs = []Definition{{Name: "webhook", Type: TypeToken, Provider: "fake"}}
+	if v, err := live.Internal("webhook", "webhook", TypeToken); err != nil || v[FieldToken] != "v1" {
+		t.Fatalf("after the control repo changed: %v, %v", v, err)
+	}
+	live.Definitions = func() ([]Definition, error) { return nil, fmt.Errorf("unreadable") }
+	if _, err := live.StageEnv(Consumer{Repo: "r"}, []string{"webhook"}); err == nil || !strings.Contains(err.Error(), "unreadable") {
+		t.Fatalf("definition read failure = %v", err)
+	}
+}
