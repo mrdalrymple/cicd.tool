@@ -1,0 +1,36 @@
+# Example repositories.yaml for a control repo, with every setting.
+# All settings except `repositories` are optional; omit any you don't need.
+# See ../operations.md for what each one does.
+
+# Image naming (see "Image names" in operations.md).
+images:
+  # Start of every image path. Always write docker.io/ for Docker Hub.
+  prefix: ghcr.io/acme/ci
+  # nested (default; flat for Docker Hub), flat, or single.
+  layout: nested
+
+# Commit links in the web UI. GitHub works without this; add a pattern for
+# other hosts, or to replace the GitHub format.
+source_links:
+  - host: git.example.com   # host name only, without scheme or port
+    commit: "https://git.example.com/{path}/-/commit/{sha}"   # {sha} required
+
+# How package files are stored and downloaded (see "Storage and downloads").
+package_storage:
+  max_conversions: 4        # default: a quarter of the cores
+  default:
+    method: zip             # none (default), zip, or tar.zst
+    level: 6                # zip 1-9, tar.zst 1-22; omit for the method's own
+    download: raw           # raw (default), zip, or zip-cached
+  overrides:                # the first match wins; unset fields keep the default
+    - match: "namespace/*"  # "*" does not cross "/"
+      method: tar.zst
+      level: 3
+      download: zip-cached
+
+# Target repositories the tool tracks.
+repositories:
+  - url: https://github.com/owner/repo
+    # Replaces owner/repo in image names. No "_" or "--".
+    image_path: tools/greet
+  - url: https://git.example.com/team/service

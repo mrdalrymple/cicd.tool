@@ -46,6 +46,7 @@ repositories:
 
 - **Sync:** external changes are fast-forwarded into the local checkout at startup and when its GitHub push webhook arrives. Configured target repositories are then refreshed into the local cache.
 - **Duplicates:** entries that resolve to the same remote (for example, with and without a trailing `.git`) produce a warning and are refreshed once.
+- **Full example:** [`examples/repositories.yaml`](examples/repositories.yaml) shows every setting the file supports.
 - **Removal:** repositories removed from `repositories.yaml` leave the local repository list and polling snapshots on the next sync. Build history is retained. A future cleanup could add a grace period, an archive state, and a UI for reviewing and deleting archived repositories.
 - **`repo add`:** a development convenience. It adds the URL to `repositories.yaml`, commits the change, and pushes it to the control repo's remote. Configure Git credentials and a commit identity for that checkout. A failed push is reported and the local commit is kept.
 - **First startup:** choose a local control-repo location. If it is not a Git checkout, the CLI asks for its remote URL and clones it there. Setting `CICD_CONTROL_REPO` chooses the location non-interactively; a remote is still required when the location is not a checkout.
