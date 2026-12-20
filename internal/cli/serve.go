@@ -45,6 +45,8 @@ type serveOptions struct {
 }
 
 func runServeComponents(args []string, workspaceFlag string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	live := newLiveLine(out)
+	out = live
 	options, err := parseServeOptions(args)
 	if errors.Is(err, flag.ErrHelp) {
 		printServeUsage(out)
@@ -195,7 +197,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			Log:         out,
 		}
 		runners = append(runners, func(ctx context.Context) error {
-			return runPollService(ctx, &poller, options.pollInterval, out)
+			return runPollService(ctx, &poller, options.pollInterval, out, live.Status)
 		})
 	}
 	if options.components["worker"] {
@@ -517,7 +519,13 @@ func runServeRunners(runners []func(context.Context) error) error {
 	return runErr
 }
 
-func runPollService(ctx context.Context, poller *polling.Poller, interval time.Duration, out io.Writer) error {
+func runPollService(
+	ctx context.Context,
+	poller *polling.Poller,
+	interval time.Duration,
+	out io.Writer,
+	status func(string),
+) error {
 	fmt.Fprintf(out, "[poll] Git polling service: checking all branches every %s (up to %d repositories concurrently).\n",
 		interval, polling.DefaultConcurrency)
 	ticker := time.NewTicker(interval)
@@ -527,11 +535,13 @@ func runPollService(ctx context.Context, poller *polling.Poller, interval time.D
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		fmt.Fprintf(out, "[poll] Polling complete: checked %d repositories; queued %d builds.\n",
-			stats.Repositories, stats.BuildsQueued)
+		// Errors are written as ordinary lines first so the refreshing
+		// status line stays below them and they are never overwritten.
 		if err != nil {
 			fmt.Fprintf(out, "[poll] Polling errors: %v\n", err)
 		}
+		status(fmt.Sprintf("[poll] %s Polling complete: checked %d repositories; queued %d builds.",
+			time.Now().Format("15:04:05"), stats.Repositories, stats.BuildsQueued))
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
