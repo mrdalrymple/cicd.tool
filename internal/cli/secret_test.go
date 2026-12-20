@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,5 +54,32 @@ func TestSecretRejectsEmptyValueAndBadReference(t *testing.T) {
 	}
 	if _, err := runSecretCmd(t, ws, "x", "bogus"); err == nil {
 		t.Fatal("unknown subcommand accepted")
+	}
+}
+
+func TestSecretSetAndDeleteRecordChangeEventsWithoutTheValue(t *testing.T) {
+	ws := t.TempDir()
+	if _, err := runSecretCmd(t, ws, "never-in-audit\n", "set", "pub/token"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runSecretCmd(t, ws, "", "delete", "pub/token"); err != nil {
+		t.Fatal(err)
+	}
+	db, _, err := openStore(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	events, err := db.CredentialEvents(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[1].Credential != "pub" || events[1].Outcome != "set" || events[0].Outcome != "deleted" {
+		t.Fatalf("events = %+v", events)
+	}
+	for _, event := range events {
+		if strings.Contains(fmt.Sprintf("%+v", event), "never-in-audit") {
+			t.Fatalf("an audit event holds the value: %+v", event)
+		}
 	}
 }

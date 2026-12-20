@@ -104,22 +104,6 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 	}
 
-	var credentialSettings credentialDefiner
-	if controlRepository != nil {
-		credentialSettings = controlRepository
-	}
-	absWorkspace, err := filepath.Abs(workspacePath)
-	if err != nil {
-		return fmt.Errorf("resolve workspace path: %w", err)
-	}
-	liveCreds := liveCredentials(absWorkspace, credentialSettings, lookup)
-	webhookSkipped, webhookReason, err := configureServeWebhook(options, func() (string, error) {
-		return webhookSecret(liveCreds)
-	})
-	if err != nil {
-		return err
-	}
-
 	infoNeedsStore := options.components["info"] && options.infoComponent != web.InfoComponentUI
 	needsStore := options.components["ui"] || options.components["packages"] || options.components["webhook"] ||
 		options.components["poll"] || options.components["worker"] || infoNeedsStore
@@ -132,7 +116,26 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 		defer store.Close()
 		indexPackages(context.Background(), cfg, store, out)
+		if err := pruneCredentialAudit(context.Background(), store, cfg, out); err != nil {
+			return err
+		}
 	}
+	var credentialSettings credentialDefiner
+	if controlRepository != nil {
+		credentialSettings = controlRepository
+	}
+	absWorkspace, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return fmt.Errorf("resolve workspace path: %w", err)
+	}
+	liveCreds := liveCredentials(absWorkspace, credentialSettings, lookup, auditRecorder(store, out))
+	webhookSkipped, webhookReason, err := configureServeWebhook(options, func() (string, error) {
+		return webhookSecret(liveCreds)
+	})
+	if err != nil {
+		return err
+	}
+
 	var repositoryGit *source.Git
 	var queue *pipelineValidatingQueue
 	if store != nil {
@@ -547,7 +550,7 @@ func runWorkerService(
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 		// Credentials are resolved from the control repo only for stages that ask.
-		Credentials: liveCredentials(workspace, images, lookup),
+		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup

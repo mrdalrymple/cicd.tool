@@ -1,8 +1,14 @@
 package cli
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"time"
+
 	"app/internal/config"
 	"app/internal/credentials"
+	"app/internal/localdata"
 	"app/internal/product"
 )
 
@@ -22,8 +28,9 @@ type credentialDefiner interface {
 
 // liveCredentials builds the resolver the controller uses. settings may be
 // nil when no control repo is open; only the default definitions exist then.
-func liveCredentials(workspace string, settings credentialDefiner, lookup config.LookupEnv) credentials.Live {
+func liveCredentials(workspace string, settings credentialDefiner, lookup config.LookupEnv, recorder credentials.Recorder) credentials.Live {
 	return credentials.Live{
+		Recorder: recorder,
 		Providers: map[string]credentials.SecretProvider{
 			credentials.ProviderEnv:     credentials.Environment{Lookup: lookup},
 			credentials.ProviderBuiltin: builtinStore(workspace, lookup),
@@ -56,4 +63,31 @@ func webhookSecret(live credentials.Live) (string, error) {
 		return "", err
 	}
 	return values[credentials.FieldToken], nil
+}
+
+// auditRecorder stores credential events in the database. It returns nil when
+// there is no database, and reports a failed write instead of dropping it.
+func auditRecorder(store *localdata.Store, out io.Writer) credentials.Recorder {
+	if store == nil {
+		return nil
+	}
+	return localdata.CredentialRecorder{Store: store, OnError: func(err error) {
+		fmt.Fprintf(out, "[credentials] Warning: audit event was not recorded: %v\n", err)
+	}}
+}
+
+// pruneCredentialAudit applies the configured audit retention.
+func pruneCredentialAudit(ctx context.Context, store *localdata.Store, cfg config.Config, out io.Writer) error {
+	r := cfg.CredentialAudit.Retention()
+	pruned, err := store.PruneCredentialAudit(ctx, time.Now(), localdata.AuditRetention{
+		ChangeDays: r.ChangeDays, ResolveDays: r.ResolveDays, MaxResolveRows: r.MaxResolveRows,
+	})
+	if err != nil {
+		return err
+	}
+	if pruned.Changes+pruned.Resolves+pruned.UsageRollups > 0 {
+		fmt.Fprintf(out, "Credential audit pruned: %d change events, %d resolves rolled up, %d old rollups.\n",
+			pruned.Changes, pruned.Resolves, pruned.UsageRollups)
+	}
+	return nil
 }

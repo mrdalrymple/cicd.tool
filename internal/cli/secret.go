@@ -1,17 +1,20 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/term"
 
 	"app/internal/config"
 	"app/internal/credentials"
+	"app/internal/localdata"
 	"app/internal/product"
 )
 
@@ -82,7 +85,7 @@ func runSecret(args []string, workspaceArg string, in io.Reader, out io.Writer, 
 			return err
 		}
 		fmt.Fprintf(out, "Stored %s.\n", ref)
-		return nil
+		return recordSecretChange(workspace, ref, localdata.OutcomeSet)
 	case "delete":
 		if len(args) != 2 {
 			return errors.New("usage: secret delete <name>[/<field>]")
@@ -95,7 +98,7 @@ func runSecret(args []string, workspaceArg string, in io.Reader, out io.Writer, 
 			return err
 		}
 		fmt.Fprintf(out, "Deleted %s.\n", ref)
-		return nil
+		return recordSecretChange(workspace, ref, localdata.OutcomeDeleted)
 	case "list":
 		if len(args) != 1 {
 			return errors.New("usage: secret list")
@@ -107,8 +110,17 @@ func runSecret(args []string, workspaceArg string, in io.Reader, out io.Writer, 
 		if len(refs) == 0 {
 			fmt.Fprintln(out, "No credential values are set.")
 		}
+		used, err := credentialLastUsed(workspace)
+		if err != nil {
+			return err
+		}
 		for _, ref := range refs {
-			fmt.Fprintf(out, "%s  set\n", ref)
+			name, _, _ := strings.Cut(ref, "/")
+			if at, ok := used[name]; ok {
+				fmt.Fprintf(out, "%s  set, last used %s\n", ref, at.Format("2006-01-02 15:04 UTC"))
+			} else {
+				fmt.Fprintf(out, "%s  set, never used\n", ref)
+			}
 		}
 		return nil
 	}
@@ -138,4 +150,34 @@ func readSecretValue(in io.Reader, out io.Writer, ref string) (string, error) {
 		return "", errors.New("no value was provided")
 	}
 	return value, nil
+}
+
+// recordSecretChange writes the audit event for a set or delete. The value is
+// already stored, so a failure here says so rather than hiding it.
+func recordSecretChange(workspace, ref, outcome string) error {
+	db, _, err := openStore(workspace)
+	if err != nil {
+		return fmt.Errorf("the change was made but its audit event was not recorded: %w", err)
+	}
+	defer db.Close()
+	name, field, _ := strings.Cut(ref, "/")
+	event := credentials.Event{Credential: name, Outcome: outcome, Detail: "field " + field, Consumer: credentials.Consumer{Role: "cli"}}
+	if err := db.RecordCredentialEvent(context.Background(), event); err != nil {
+		return fmt.Errorf("the change was made but its audit event was not recorded: %w", err)
+	}
+	return nil
+}
+
+// credentialLastUsed reads when each credential was last resolved. A
+// workspace with no database yet has no usage.
+func credentialLastUsed(workspace string) (map[string]time.Time, error) {
+	if _, err := os.Stat(filepath.Join(workspace, localdata.DatabaseFile)); os.IsNotExist(err) {
+		return nil, nil
+	}
+	db, _, err := openStore(workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	return db.CredentialLastUsed(context.Background())
 }

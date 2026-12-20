@@ -118,7 +118,7 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 		t.Fatal("no component selection should use default-all behavior")
 	}
 	resolveWith := func(values map[string]string) func() (string, error) {
-		live := liveCredentials(t.TempDir(), nil, testEnv(values))
+		live := liveCredentials(t.TempDir(), nil, testEnv(values), nil)
 		return func() (string, error) { return webhookSecret(live) }
 	}
 	skipped, reason, err := configureServeWebhook(all, resolveWith(nil))

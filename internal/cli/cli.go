@@ -142,6 +142,10 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 		return err
 	}
 	indexPackages(context.Background(), cfg, store, out)
+	if err := pruneCredentialAudit(context.Background(), store, cfg, out); err != nil {
+		store.Close()
+		return err
+	}
 	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, workspace, out); err != nil {
 		store.Close()
 		return err
@@ -299,7 +303,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 		// Credentials are resolved from the control repo only for stages that ask.
-		Credentials: liveCredentials(workspace, images, lookup),
+		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
 	}
 	if !isFullCommitSHA(commit) {
 		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)

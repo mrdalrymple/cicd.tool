@@ -98,6 +98,18 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			package TEXT NOT NULL, label TEXT NOT NULL, entry TEXT NOT NULL,
 			PRIMARY KEY (package, label)
 		)`,
+		// Credential audit. Events never hold a value. The database is a
+		// rebuildable cache, so this trail is operational, not tamper-proof.
+		`CREATE TABLE IF NOT EXISTS credential_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, occurred_at TEXT NOT NULL,
+			credential TEXT NOT NULL, consumer TEXT NOT NULL, outcome TEXT NOT NULL, detail TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS credential_usage (
+			day TEXT NOT NULL, credential TEXT NOT NULL, resolves INTEGER NOT NULL,
+			last_consumer TEXT NOT NULL, last_used_at TEXT NOT NULL,
+			PRIMARY KEY (day, credential)
+		)`,
+		`CREATE INDEX IF NOT EXISTS credential_events_kind_time ON credential_events(kind, occurred_at)`,
 		`CREATE INDEX IF NOT EXISTS run_packages_digest ON run_packages(package,digest,commit_sha)`,
 		`CREATE INDEX IF NOT EXISTS runs_repository_started ON runs(repository_id, started_at)`,
 		`CREATE INDEX IF NOT EXISTS runs_started_julianday ON runs(julianday(started_at))`,
