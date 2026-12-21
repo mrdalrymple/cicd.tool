@@ -222,6 +222,9 @@ stages:
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.HasPrefix(run.EffectiveIdentity, "sha256:") || store.runs[run.ID].EffectiveIdentity != run.EffectiveIdentity {
+		t.Fatalf("run identity = %q, recorded %q", run.EffectiveIdentity, store.runs[run.ID].EffectiveIdentity)
+	}
 	if len(store.used) != 1 || store.used[0].Role != PackageConsumed || store.used[0].Selector != "1.0" ||
 		store.used[0].RunID != run.ID || store.used[0].Commit != commit || store.used[0].Digest == "" {
 		t.Fatalf("consumed records = %#v", store.used)

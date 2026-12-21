@@ -439,6 +439,9 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		if errors.Is(prepareErr, ErrDependencyUnavailable) {
 			return Run{}, errors.Join(prepareErr, prepared.remove())
 		}
+		if prepareErr == nil {
+			run.EffectiveIdentity, prepareErr = NewManifest(repo.ID, run.Commit, prepared.dependencies).Fingerprint()
+		}
 	}
 	if err := s.Store.SaveRun(ctx, run); err != nil {
 		return Run{}, errors.Join(fmt.Errorf("record run: %w", err), prepared.remove())
