@@ -104,7 +104,8 @@ async function loadBuilds(sha) {
       heading.textContent = build.run.Status + ' build - ' + build.run.ID;
       const metadata = document.createElement('p');
       metadata.className = 'metadata';
-      metadata.textContent = 'Trigger: ' + build.run.Trigger + ' | Attempts: ' + build.run.Attempts +
+      metadata.textContent = (build.run.Version ? 'Version: ' + build.run.Version + ' | ' : '') +
+        'Trigger: ' + build.run.Trigger + ' | Attempts: ' + build.run.Attempts +
         ' | Started: ' + new Date(build.run.StartedAt).toLocaleString() +
         (build.run.FinishedAt ? ' | Finished: ' + new Date(build.run.FinishedAt).toLocaleString() : '');
       card.append(heading, metadata);

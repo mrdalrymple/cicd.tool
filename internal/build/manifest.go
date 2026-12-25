@@ -12,7 +12,7 @@ import (
 
 // ManifestVersion identifies the manifest layout. It is part of every
 // fingerprint, so a layout change never makes an old and a new identity collide.
-const ManifestVersion = 1
+const ManifestVersion = 2
 
 // Manifest is the immutable set of inputs that decide what a build does and
 // produces. Two builds with equal manifests are the same build.
@@ -22,10 +22,15 @@ const ManifestVersion = 1
 // revision is not an input either: control-repo changes never alter what a
 // target pipeline does, so they stay out of the identity.
 type Manifest struct {
-	Version    int                  `json:"version"`
-	Repository string               `json:"repository"`
-	Commit     string               `json:"commit"`
-	Packages   []ManifestDependency `json:"packages,omitempty"`
+	Version    int    `json:"version"`
+	Repository string `json:"repository"`
+	Commit     string `json:"commit"`
+	// BuildVersion is the numeric version given to the build's steps, or ""
+	// when the commit has no version file. It follows from the commit, so it
+	// never makes one commit two builds; it is here because it is an input
+	// the steps see.
+	BuildVersion string               `json:"build_version,omitempty"`
+	Packages     []ManifestDependency `json:"packages,omitempty"`
 }
 
 // ManifestDependency is one package placed in a build's inbox, as resolved.
@@ -39,8 +44,8 @@ type ManifestDependency struct {
 }
 
 // NewManifest assembles the manifest of a run from its resolved inputs.
-func NewManifest(repository, commit string, dependencies map[string]packagestore.Entry) Manifest {
-	manifest := Manifest{Version: ManifestVersion, Repository: repository, Commit: commit}
+func NewManifest(repository, commit, buildVersion string, dependencies map[string]packagestore.Entry) Manifest {
+	manifest := Manifest{Version: ManifestVersion, Repository: repository, Commit: commit, BuildVersion: buildVersion}
 	for _, alias := range sortedKeys(dependencies) {
 		entry := dependencies[alias]
 		manifest.Packages = append(manifest.Packages, ManifestDependency{Alias: alias, Package: entry.Package, Digest: entry.Digest})

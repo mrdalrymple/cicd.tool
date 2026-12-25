@@ -270,3 +270,27 @@ func TestLoadReadsStageCredentialsAsStoreAndIDAndRejectsBadOnes(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadReadsVersioningFile(t *testing.T) {
+	const stages = "stages:\n  build:\n    container: {dockerfile: Dockerfile}\n"
+	spec, _, err := Load(strings.NewReader("versioning:\n  file: build/VERSION\n" + stages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.VersionFile != "build/VERSION" {
+		t.Fatalf("VersionFile = %q", spec.VersionFile)
+	}
+	spec, _, err = Load(strings.NewReader(stages))
+	if err != nil || spec.VersionFile != "" {
+		t.Fatalf("without versioning: VersionFile = %q, %v", spec.VersionFile, err)
+	}
+	for input, want := range map[string]string{
+		"versioning: {}\n":                 "versioning.file",
+		"versioning: {file: ../VERSION}\n": "must not escape",
+		"versioning: {path: VERSION}\n":    "not found",
+	} {
+		if _, _, err := Load(strings.NewReader(input + stages)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Load(%q) error = %v, want %q", input, err, want)
+		}
+	}
+}

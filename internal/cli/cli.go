@@ -373,6 +373,9 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 	}
 	for _, run := range runs {
 		fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", run.ID, run.Repository, run.Commit, run.Status, run.Trigger)
+		if run.Version != "" {
+			fmt.Fprintf(out, "  version: %s\n", run.Version)
+		}
 		stages, err := store.Stages(context.Background(), run.ID)
 		if err != nil {
 			return err

@@ -22,8 +22,14 @@ type document struct {
 	Dependencies yaml.Node        `yaml:"dependencies"`
 	Stages       map[string]stage `yaml:"stages"`
 	Packages     yaml.Node        `yaml:"packages"`
+	Versioning   *versioning      `yaml:"versioning"`
 	// Artifacts is only read to explain that packages: replaced it.
 	Artifacts yaml.Node `yaml:"artifacts"`
+}
+
+// versioning says where the target repository keeps its version file.
+type versioning struct {
+	File string `yaml:"file"`
 }
 
 type stage struct {
@@ -42,6 +48,9 @@ type Pipeline struct {
 	// Dependencies are packages it consumes, keyed by the name a stage inbox
 	// uses as "dependency.<name>".
 	Dependencies map[string]Dependency
+	// VersionFile is the version file the pipeline names under
+	// versioning.file, or "" when it names none and the default applies.
+	VersionFile string
 }
 
 type Stage struct {
@@ -95,6 +104,9 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 		return nil, nil, err
 	}
 	result := &Pipeline{Stages: make(map[string]Stage, len(doc.Stages))}
+	if doc.Versioning != nil {
+		result.VersionFile = doc.Versioning.File
+	}
 	if result.Dependencies, err = parseDependencies(doc.Dependencies); err != nil {
 		return nil, nil, err
 	}
@@ -392,6 +404,11 @@ func validateDocument(doc document) ([]string, error) {
 	declaredDependencies, err := parseDependencies(doc.Dependencies)
 	if err != nil {
 		return nil, err
+	}
+	if doc.Versioning != nil {
+		if err := validatePipelinePath(doc.Versioning.File); err != nil {
+			return nil, fmt.Errorf("versioning.file: %w", err)
+		}
 	}
 
 	if _, err := parsePackages(doc.Packages, doc.Stages); err != nil {

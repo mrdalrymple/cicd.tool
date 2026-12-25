@@ -107,9 +107,9 @@ Collected output is stored per phase on the stage row: image build output, inbox
 
 ## Version resolution
 
-Designed, not built; the decisions are in [requirements.md](../requirements.md) under "Versioning, signing, promotion and storage policies".
+Built; the decisions are in [requirements.md](../requirements.md) under "Versioning, signing, promotion and storage policies".
 
-The orchestrator resolves the version before any stage runs, from the commit alone: it reads the target repo's version file (major, minor, hotfix) at the commit and applies the repository's versioning type from the control repo. The built-in type appends the version height, the number of commits since the version file last changed, computed through the Git adapter from the local mirror. The resolver is a pure function of the commit's tree and ancestry: it never reads the branch, tags, the clock or the database, so the result can always be recomputed and a commit has one version on every branch. It returns several forms (numeric and full, names open), which are exposed to steps as expressions and recorded in the input manifest (`internal/build/manifest.go`).
+The orchestrator resolves the version before any stage runs, from the commit alone: it reads the target repo's version file (major, minor, hotfix) at the commit and applies the repository's versioning type from the control repo (only the built-in type exists). The built-in type appends the version height, computed through the Git adapter (`Git.BuildVersion`) from the local mirror: it walks the first-parent line with one `git cat-file --batch` process, reads each commit's version the way a build would (its pipeline's `versioning.file`, or the default), and counts commits until the version differs. The pure counting lives in `internal/version`, tested with fakes. The resolver is a pure function of the commit's tree and ancestry: it never reads the branch, tags, the clock or the database, so the result can always be recomputed and a commit has one version on every branch. It returns several forms (numeric and full, names open), which are exposed to steps as expressions and recorded in the input manifest (`internal/build/manifest.go`).
 
 ## Signing, promotion and storage policies
 
@@ -121,7 +121,7 @@ Designed, not built. Each piece fits an existing boundary:
 - **Package store:** Each version's manifest records its signing profile and, for a promotion, the package it was promoted from. Labels are kept per profile. A production version label is locked when it is set by a promotion; label commands must refuse to move a locked label except by re-promotion.
 - **Storage policies:** A storage policy selects a package store and a retention. Because placement is not a build input, a policy change never changes an identity. When ref refresh finds that a commit is now reachable from a branch with a more durable policy, a placement job moves or copies its packages and extends their retention; if they are gone, it queues a build. Retention removes packages through the same path as the planned explicit removal command, so labels and consumers see one removal behavior.
 
-Suggested build order: the version file, resolver and `build.version` expressions first; then the profile recorded on publishes, with per-profile labels; then signing stages and the signer contract; then promotion with partial replay; then storage policies, which depend on the remote store design (requirements open question 5).
+Suggested build order now that versioning is built: first the profile recorded on publishes, with per-profile labels; then signing stages and the signer contract; then promotion with partial replay; then storage policies, which depend on the remote store design (requirements open question 5).
 
 ## Container image building
 

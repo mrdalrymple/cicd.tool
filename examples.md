@@ -4,14 +4,21 @@ This is the working example for the proposed target-repository pipeline format. 
 
 The proposed file location is `.cicd/pipeline.yaml`.
 
-The target repo states only its intended version; the control repo decides how it becomes the full version. Nothing here is built, and every file name and key below is provisional (see "Versioning, signing, promotion and storage policies" in [requirements.md](requirements.md)).
+The target repo states only its intended version, in `.cicd/version`; the control repo decides how it becomes the full version (see "Versioning, signing, promotion and storage policies" in [requirements.md](requirements.md)). This part is built; the key names are provisional.
 
 ```text
-# Target repo: the version file (name and format provisional)
+# Target repo: .cicd/version
 1.4.12
 ```
 
-With the built-in versioning type, the orchestrator appends the number of commits since this file last changed. At a commit seven commits later the build's version is `1.4.12.7`, and its full form is unique, such as `1.4.12.7+3f2a1bc`. The result depends only on the commit, so the same commit has the same version on every branch.
+The pipeline may keep the file elsewhere, for example after reorganizing the code:
+
+```yaml
+versioning:
+  file: build/VERSION
+```
+
+With the built-in versioning type, the orchestrator appends the height: the commits along the first-parent line since the version last changed, `.0` on the commit that changes it. Seven commits later the build's version is `1.4.12.7`, and its full form, `${{ build.version_full }}`, is unique, such as `1.4.12.7+3f2a1bc04d9e`. The result depends only on the commit, so the same commit has the same version on every branch.
 
 ```yaml
 dependencies:
@@ -52,7 +59,7 @@ stages:
 
 packages:
   acme/mytool:
-    version: "1.0.0"   # required by today's runner; dropped once versioning is built
+    # no version: the package takes the build's version, 1.4.12.7
     files:
       - from: build/mytool*
         to: raw_binaries/
@@ -72,7 +79,7 @@ packages:
 - A declared package dependency can be bound to a stage inbox alias. The runner materializes the resolved package and exposes its location through `${{ inbox.shared-library }}`; the consumer does not need to know the package registry URL or local workspace path.
 - The worker resolves dependencies before any stage runs and records the requested selector, resolved digest and producing commit; the consuming stage's inbox log shows them. A dependency that cannot be resolved blocks the job.
 - The orchestrator resolves `build.version` before any stage runs, from the version file and the commit only, using the versioning type the control repo selects. The resolved version is part of the build identity, along with all resolved non-secret parameters and input package digests; changing any of them creates a distinct build identity. Because the version follows from the commit, it never makes one commit two builds.
-- A package's version is the build's version. Today's runner still needs `version` written in each package and does not evaluate `${{ build.version }}`; both change when versioning is built.
+- A package's version is the build's version, so `packages:` does not set one; a package that does fails validation in a versioned repository. A repository with no version file has no `build.version`; its packages may still set `version`, and a step that uses `${{ build.version }}` fails validation.
 - A version label moves to the newest publish, and only a build of the default branch's head moves it. Every successful build still publishes, reachable by `commit:` or `sha256:`. The store records the producing repository, commit, run, files, and digest.
 - The package name is independent of the source repository URL. The first repository to publish a name owns it until `package transfer` changes the owner.
 - The stages run in dependency order. Independent stages have no implied ordering and may be scheduled according to available capacity.
@@ -232,7 +239,7 @@ repositories:
 
 A stage that lists a credential from a store its repository does not name (or an internal store) fails during container setup, before an image is built or any step runs. On the Kubernetes backend a Linux stage pod receives them too; a Windows pod fails the stage. Credential values are masked in stage output on a best-effort basis and never enter the build identity.
 
-This is not a finalized pipeline contract. Expressions such as `${{ build.version }}` are not yet evaluated, and package labels containing them are rejected. Kubernetes and hosted execution are not part of this local Docker runner.
+This is not a finalized pipeline contract. Steps may use `${{ inbox.<alias> }}`, `${{ build.version }}` and `${{ build.version_full }}`; package labels containing expressions are rejected. Kubernetes and hosted execution are not part of this local Docker runner.
 
 Remote package stores and publisher authorization remain open; versioning, signing, promotion and storage policies are designed but not built. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
 

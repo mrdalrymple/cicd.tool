@@ -497,6 +497,7 @@ func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
 	if err := store.SaveRun(context.Background(), build.Run{
 		ID: "run-1", Repository: "github:42", Commit: strings.Repeat("a", 40),
 		Status: "succeeded", Trigger: "manual", StartedAt: now, FinishedAt: now,
+		Version: "1.4.12.7",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +515,7 @@ func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
 	if err := Run([]string{"-w", workspace, "runs"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"run-1", "succeeded", "build", "digest"} {
+	for _, expected := range []string{"run-1", "succeeded", "build", "digest", "version: 1.4.12.7"} {
 		if !strings.Contains(output.String(), expected) {
 			t.Errorf("runs output %q does not include %q", output.String(), expected)
 		}

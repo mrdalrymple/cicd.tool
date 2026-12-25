@@ -327,6 +327,24 @@ cicd -w <workspace> package label <name>@<selector> <label>        # add or move
 cicd -w <workspace> package transfer <name> <repository-url>       # let another repository publish it
 ```
 
+### Versions
+
+To version a repository, commit a file `.cicd/version` holding its intended version, such as `1.4.12`. To keep it elsewhere, name it in the pipeline:
+
+```yaml
+versioning:
+  file: build/VERSION
+```
+
+Each build's version adds a build number: the commits along the first-parent line since the version last changed, starting at `.0` on the commit that changes it. So the seventh commit after a bump to `1.4.12` builds as `1.4.12.7`. The number follows the version's value, so moving the file (and updating `versioning.file` in the same commit) or reformatting it does not restart the count; changing the version does. A commit has the same version on every branch, but two branches can reach the same number, so steps that need a unique string should use the full form, which adds 12 digits of the commit:
+
+```yaml
+steps:
+  - ./build.sh --version "${{ build.version }}" --informational "${{ build.version_full }}"
+```
+
+Every package the build publishes takes its version, so leave `version` out of `packages:`; a package that still sets it fails validation. The version is shown on the build page, in `cicd runs`, and is part of the build's identity. A repository without a version file builds as before, with packages labelled by their own `version`.
+
 ### Storage and downloads
 
 The control repo's `repositories.yaml` sets how package files are stored and downloaded, to trade compute against storage space. Without it, files are stored loose.

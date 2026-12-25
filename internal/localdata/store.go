@@ -125,6 +125,7 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 	for _, migration := range []string{
 		`ALTER TABLE runs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE runs ADD COLUMN effective_identity TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN build_version TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE stage_runs ADD COLUMN phases_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,
@@ -267,13 +268,13 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 		run.Attempts = 1
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runs
-		(id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity)
-		VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+		(id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
 		finished_at=excluded.finished_at,error=excluded.error,attempts=excluded.attempts,
-		effective_identity=excluded.effective_identity`,
+		effective_identity=excluded.effective_identity,build_version=excluded.build_version`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
 		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
-		run.Attempts, run.EffectiveIdentity)
+		run.Attempts, run.EffectiveIdentity, run.Version)
 	if err != nil {
 		return fmt.Errorf("save run %q: %w", run.ID, err)
 	}
@@ -305,7 +306,7 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 }
 
 func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
-	query := `SELECT id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity FROM runs`
+	query := `SELECT id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version FROM runs`
 	args := []any{}
 	if id != "" {
 		query += ` WHERE id=?`
@@ -321,7 +322,7 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 	for rows.Next() {
 		var run build.Run
 		var started, finished string
-		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger, &started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity); err != nil {
+		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger, &started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version); err != nil {
 			return nil, err
 		}
 		if run.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
@@ -339,7 +340,7 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 
 func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) ([]build.Run, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,repository_id,commit_sha,status,trigger_source,
-		started_at,finished_at,error,attempts,effective_identity FROM runs
+		started_at,finished_at,error,attempts,effective_identity,build_version FROM runs
 		WHERE repository_id=? AND commit_sha=? ORDER BY started_at DESC`, repositoryID, commit)
 	if err != nil {
 		return nil, fmt.Errorf("list builds for repository %q commit %q: %w", repositoryID, commit, err)
@@ -350,7 +351,7 @@ func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) 
 		var run build.Run
 		var started, finished string
 		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
-			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity); err != nil {
+			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version); err != nil {
 			return nil, fmt.Errorf("read build for commit %q: %w", commit, err)
 		}
 		if run.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {

@@ -34,7 +34,8 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 	if err != nil || len(loaded.Branches) != 1 || loaded.Branches[0].Head != "abc123" {
 		t.Fatalf("loaded repository=%#v err=%v", loaded, err)
 	}
-	run := build.Run{ID: "run-1", Repository: repo.ID, Commit: "abc123", Status: "succeeded", Trigger: "manual", StartedAt: time.Now()}
+	run := build.Run{ID: "run-1", Repository: repo.ID, Commit: "abc123", Status: "succeeded", Trigger: "manual", StartedAt: time.Now(),
+		EffectiveIdentity: "sha256:1", Version: "1.4.12.7"}
 	if err := store.SaveRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitRuns, err := store.RunsForCommit(ctx, repo.ID, run.Commit)
-	if err != nil || len(commitRuns) != 1 || commitRuns[0].ID != run.ID {
+	if err != nil || len(commitRuns) != 1 || commitRuns[0].ID != run.ID || commitRuns[0].Version != run.Version {
 		t.Fatalf("builds for repository commit = %#v err=%v; want only run-1", commitRuns, err)
 	}
 	phases := []build.StagePhaseRun{
@@ -63,7 +64,8 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs, err := store.Runs(ctx, run.ID)
-	if err != nil || len(runs) != 1 || runs[0].Status != "succeeded" {
+	if err != nil || len(runs) != 1 || runs[0].Status != "succeeded" ||
+		runs[0].EffectiveIdentity != run.EffectiveIdentity || runs[0].Version != run.Version {
 		t.Fatalf("runs=%#v err=%v", runs, err)
 	}
 	stages, err := store.Stages(ctx, run.ID)

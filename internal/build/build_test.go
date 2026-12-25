@@ -17,6 +17,7 @@ import (
 	"app/internal/artifact"
 	"app/internal/packagestore"
 	"app/internal/product"
+	"app/internal/version"
 )
 
 func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) {
@@ -480,6 +481,17 @@ type fakeGit struct {
 	spec       string
 	// movedHead, when set, is the default branch's head after the first refresh.
 	movedHead string
+	// files are written into every checkout, by repository-relative path.
+	files map[string]string
+	// version is what BuildVersion returns.
+	version version.Build
+}
+
+func (g *fakeGit) BuildVersion(_ context.Context, _, commit string) (version.Build, error) {
+	g.operations = append(g.operations, "version")
+	resolved := g.version
+	resolved.Commit = commit
+	return resolved, nil
 }
 
 func (g *fakeGit) Refresh(_ context.Context, repositoryURL string) (Repository, error) {
@@ -540,6 +552,15 @@ packages:
 `
 	if g.spec != "" {
 		spec = g.spec
+	}
+	for name, content := range g.files {
+		file := filepath.Join(destination, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			return err
+		}
 	}
 	return os.WriteFile(filepath.Join(destination, product.RepoDir, "pipeline.yaml"), []byte(spec), 0o600)
 }
@@ -738,5 +759,115 @@ func TestAppendLogKeepsTheEndAndMarksTruncation(t *testing.T) {
 	if len(log) > maxPhaseLog || !strings.HasPrefix(log, "[earlier output truncated]\n") ||
 		!strings.HasSuffix(log, "last line\n") {
 		t.Fatalf("log length %d, head %q, tail %q", len(log), log[:40], log[len(log)-20:])
+	}
+}
+
+func TestBuildVersionReachesStepsIdentityAndLabels(t *testing.T) {
+	workspace := t.TempDir()
+	commit := strings.Repeat("a", 40)
+	repo := Repository{ID: "git:1", URL: "https://example.com/acme/tool", FullName: "acme/tool", DefaultBranch: "main",
+		Branches: []Branch{{Name: "main", Head: commit}}}
+	store := &memoryStore{repo: repo}
+	packages := packagestore.Local{Root: t.TempDir()}
+	git := &fakeGit{
+		repo:    repo,
+		files:   map[string]string{version.DefaultFile: "1.4.12\n"},
+		version: version.Build{Number: version.Number{Major: 1, Minor: 4, Hotfix: 12}, Height: 7},
+		spec: `stages:
+  build:
+    container: {dockerfile: build/Dockerfile}
+    steps: [build]
+    outbox: [app.bin]
+  stamp:
+    container: {dockerfile: build/Dockerfile}
+    steps: ["stamp ${{ build.version }} ${{ build.version_full }}"]
+packages:
+  acme/tool:
+    files: [{from: build/app.bin, to: /}]
+`,
+	}
+	service := Service{
+		Images: fakeImages{}, Workspace: workspace, Store: store, Docker: &fakeDocker{}, Git: git,
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packages,
+	}
+	run, err := service.Trigger(context.Background(), repo.URL, commit, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Version != "1.4.12.7" || store.runs[run.ID].Version != "1.4.12.7" {
+		t.Fatalf("run version = %q, recorded %q", run.Version, store.runs[run.ID].Version)
+	}
+	if got := store.stages["stamp"].Logs["stage_run"]; !strings.Contains(got, "$ stamp 1.4.12.7 1.4.12.7+aaaaaaaaaaaa") {
+		t.Fatalf("stage log = %q", got)
+	}
+	want, err := NewManifest(repo.ID, commit, "1.4.12.7", nil).Fingerprint()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.EffectiveIdentity != want {
+		t.Fatalf("identity = %s, want the fingerprint with the version, %s", run.EffectiveIdentity, want)
+	}
+	if _, err := packages.Resolve(context.Background(), "acme/tool", "1.4.12.7"); err != nil {
+		t.Fatalf("the default branch head did not move the build version's label: %v", err)
+	}
+	if !slices.Contains(git.operations, "version") {
+		t.Fatalf("Git operations = %v, want the version worked out", git.operations)
+	}
+}
+
+func TestLoadPipelineChecksVersioning(t *testing.T) {
+	const stage = "stages:\n  build:\n    container: {dockerfile: Dockerfile}\n"
+	checkout := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		root := t.TempDir()
+		files["Dockerfile"] = "FROM scratch\n"
+		for name, content := range files {
+			file := filepath.Join(root, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	for name, test := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"a named file that is missing": {
+			files: map[string]string{product.PipelineFile: "versioning: {file: VERSION}\n" + stage},
+			want:  `versioning.file "VERSION" does not exist`,
+		},
+		"a version that does not parse": {
+			files: map[string]string{product.PipelineFile: stage, version.DefaultFile: "1.4\n"},
+			want:  "must be major.minor.hotfix",
+		},
+		"a package version beside a version file": {
+			files: map[string]string{version.DefaultFile: "1.0.0\n", product.PipelineFile: stage +
+				"    outbox: [app]\npackages:\n  acme/app:\n    version: \"2.0\"\n    files: [{from: build/app}]\n"},
+			want: `package "acme/app" sets version`,
+		},
+		"a step that uses the version without a version file": {
+			files: map[string]string{product.PipelineFile: stage + "    steps: [\"make VERSION=${{ build.version }}\"]\n"},
+			want:  "has no version file",
+		},
+	} {
+		_, _, err := LoadPipeline(checkout(t, test.files))
+		var validation *PipelineValidationError
+		if !errors.As(err, &validation) || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: error = %v, want a validation error containing %q", name, err, test.want)
+		}
+	}
+	for name, files := range map[string]map[string]string{
+		"no version file":  {product.PipelineFile: stage},
+		"the default file": {product.PipelineFile: stage, version.DefaultFile: "1.0.0\n"},
+		"a named file":     {product.PipelineFile: "versioning: {file: build/VERSION}\n" + stage, "build/VERSION": "1.0.0"},
+	} {
+		if _, _, err := LoadPipeline(checkout(t, files)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

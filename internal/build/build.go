@@ -17,6 +17,7 @@ import (
 	"app/internal/imagename"
 	"app/internal/packagestore"
 	"app/internal/pipeline"
+	"app/internal/version"
 )
 
 var ErrQueueFull = errors.New("build queue is full")
@@ -135,6 +136,9 @@ type Run struct {
 	Error             string
 	Attempts          int
 	EffectiveIdentity string
+	// Version is the build's numeric version, such as "1.4.12.7", or "" when
+	// the commit has no version file.
+	Version string
 }
 
 type StageRun struct {
@@ -218,6 +222,9 @@ type RepositoryGit interface {
 	Refresh(context.Context, string) (Repository, error)
 	EnsureCommit(context.Context, string, string) error
 	Checkout(context.Context, string, string, string) error
+	// BuildVersion works out the version of a commit that has a version file,
+	// counting the height from the repository's history.
+	BuildVersion(ctx context.Context, repositoryURL, commit string) (version.Build, error)
 }
 
 // ImageBuilder makes the images that stages run in (the agent builder).
@@ -428,6 +435,9 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		}
 	}
 	prepared, prepareErr := s.prepare(ctx, repo, run)
+	if prepared.version != nil {
+		run.Version = prepared.version.String()
+	}
 	if prepareErr == nil {
 		// Check every engine before recording the run, so an outage never
 		// leaves a failed build or half-run pipeline behind.
@@ -440,7 +450,7 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 			return Run{}, errors.Join(prepareErr, prepared.remove())
 		}
 		if prepareErr == nil {
-			run.EffectiveIdentity, prepareErr = NewManifest(repo.ID, run.Commit, prepared.dependencies).Fingerprint()
+			run.EffectiveIdentity, prepareErr = NewManifest(repo.ID, run.Commit, run.Version, prepared.dependencies).Fingerprint()
 		}
 	}
 	if err := s.Store.SaveRun(ctx, run); err != nil {
@@ -477,6 +487,8 @@ type preparedRun struct {
 	order    []string
 	// dependencies holds the resolved package of each declared dependency.
 	dependencies map[string]packagestore.Entry
+	// version is the build's version, or nil when the commit has no version file.
+	version *version.Build
 }
 
 func (p preparedRun) remove() error {
@@ -506,7 +518,19 @@ func (s *Service) prepare(ctx context.Context, repo Repository, run Run) (prepar
 		return prepared, fmt.Errorf("checkout source: %w", err)
 	}
 	prepared.spec, prepared.order, err = LoadPipeline(prepared.checkout)
-	return prepared, err
+	if err != nil {
+		return prepared, err
+	}
+	_, found, err := versionFile(prepared.checkout, prepared.spec)
+	if err != nil || !found {
+		return prepared, err
+	}
+	resolved, err := s.Git.BuildVersion(ctx, repo.URL, run.Commit)
+	if err != nil {
+		return prepared, fmt.Errorf("work out the build version: %w", err)
+	}
+	prepared.version = &resolved
+	return prepared, nil
 }
 
 func (s *Service) dockerForPlatform(platform string) Docker {
@@ -622,10 +646,25 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 			return fmt.Errorf("stage %q: %w", name, stageErr)
 		}
 	}
-	if err := s.publishPackages(ctx, root, repo, *run, spec.Packages, outputs); err != nil {
+	if err := s.publishPackages(ctx, root, repo, *run, packageVersions(spec.Packages, run.Version), outputs); err != nil {
 		return fmt.Errorf("artifact stashing: %w", err)
 	}
 	return nil
+}
+
+// packageVersions gives every package the build's version, when there is one.
+// Loading the pipeline has already refused a package that sets its own version
+// beside a version file.
+func packageVersions(packages map[string]pipeline.Package, buildVersion string) map[string]pipeline.Package {
+	if buildVersion == "" {
+		return packages
+	}
+	versioned := make(map[string]pipeline.Package, len(packages))
+	for name, declared := range packages {
+		declared.Version = buildVersion
+		versioned[name] = declared
+	}
+	return versioned
 }
 
 // publishPackages collects every declared package before publishing any, then
@@ -875,6 +914,10 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 			commands[i] = command
 			for alias := range stage.Inbox {
 				commands[i] = strings.ReplaceAll(commands[i], "${{ inbox."+alias+" }}", stageInboxPath(stage.Platform, alias))
+			}
+			if prepared.version != nil {
+				commands[i] = strings.ReplaceAll(commands[i], "${{ build.version }}", prepared.version.String())
+				commands[i] = strings.ReplaceAll(commands[i], "${{ build.version_full }}", prepared.version.Full())
 			}
 		}
 		for _, command := range commands {

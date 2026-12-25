@@ -295,7 +295,8 @@ function buildCard(build, linkToPage) {
   const source = element('p', 'metadata', 'Commit ');
   source.append(commitReference(build.run.Commit, build.commit_url));
   const times = timing(build.run.StartedAt, build.run.FinishedAt);
-  const metadata = element('p', 'metadata', 'Trigger: ' + build.run.Trigger +
+  const metadata = element('p', 'metadata', (build.run.Version ? 'Version: ' + build.run.Version + ' | ' : '') +
+    'Trigger: ' + build.run.Trigger +
     ' | Attempts: ' + build.run.Attempts + (times ? ' | ' + times : ''));
   card.append(heading, source, metadata);
   if (build.link_error) card.append(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
