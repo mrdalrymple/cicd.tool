@@ -319,7 +319,7 @@ Kubernetes, Windows physical-worker dispatch, hosted database and storage integr
 
 Everything a pipeline declares under `packages:` is published to the package store once all stages succeed, and other repositories consume it through `dependencies:` (see [examples.md](../examples.md)). The store is `<workspace>/packages`. To share it between workspaces, set `package_store` in the workspace `config.yaml`, or `CICD_PACKAGE_STORE`, to another directory.
 
-A dependency's `version` is a label, `commit:<sha or unique prefix>`, or `sha256:<digest>`. A build of the default branch's head moves the pipeline's `version` label; other builds publish without moving it. A build whose dependency is not published is listed as blocked until you retry or dismiss it.
+A dependency's `version` is a label, `commit:<sha or unique prefix>`, or `sha256:<digest>`. A build of the default branch's head moves the version label (the build's version, or the package's own `version` in a repository without a version file); other builds publish without moving it. A build whose dependency is not published is listed as blocked until you retry or dismiss it.
 
 ```text
 cicd -w <workspace> package list [name]                            # digests, commits and labels
