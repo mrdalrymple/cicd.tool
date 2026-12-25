@@ -88,3 +88,47 @@ func TestBuildVersionCountsFirstParentCommitsSinceTheVersionChanged(t *testing.T
 		}
 	}
 }
+
+func TestBuildVersionStopsAtACommitWhoseNamedFileIsMissing(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	working := filepath.Join(root, "working")
+	runGit(t, "", "init", "--bare", "-b", "main", remote)
+	runGit(t, "", "init", "-b", "main", working)
+	runGit(t, working, "config", "user.email", "test@example.com")
+	runGit(t, working, "config", "user.name", "Test")
+	write := func(name, content string) {
+		t.Helper()
+		file := filepath.Join(working, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The pipeline names a path with a space before the file exists, as an
+	// earlier commit's pipeline may; Git echoes the request in its reply.
+	write(product.PipelineFile, "versioning:\n  file: build/my version.txt\nstages:\n  build:\n    container: {dockerfile: Dockerfile}\n")
+	runGit(t, working, "add", "-A")
+	runGit(t, working, "commit", "-m", "name the file first")
+	write("build/my version.txt", "2.0.0\n")
+	runGit(t, working, "add", "-A")
+	runGit(t, working, "commit", "-m", "add the file")
+	runGit(t, working, "commit", "--allow-empty", "-m", "later")
+	head := strings.TrimSpace(runGit(t, working, "rev-parse", "HEAD"))
+	runGit(t, working, "remote", "add", "origin", remote)
+	runGit(t, working, "push", "-q", "origin", "main")
+
+	git := &Git{Root: filepath.Join(root, "cache")}
+	if _, err := git.Refresh(context.Background(), remote); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := git.BuildVersion(context.Background(), remote, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resolved.String(); got != "2.0.0.1" {
+		t.Fatalf("version = %s, want 2.0.0.1", got)
+	}
+}

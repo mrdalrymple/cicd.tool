@@ -102,10 +102,12 @@ func (r *objectReader) file(commit, name string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s at %s: %w", name, commit, err)
 	}
-	fields := strings.Fields(header)
-	if len(fields) == 2 && fields[1] == "missing" {
+	// A missing object's reply repeats the request, which may hold spaces, so
+	// test how it ends before splitting it.
+	if reply := strings.TrimRight(header, "\r\n"); strings.HasSuffix(reply, " missing") || strings.HasSuffix(reply, " ambiguous") {
 		return nil, false, nil
 	}
+	fields := strings.Fields(header)
 	if len(fields) != 3 {
 		return nil, false, fmt.Errorf("read %s at %s: unexpected reply %q", name, commit, strings.TrimSpace(header))
 	}
