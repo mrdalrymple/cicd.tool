@@ -4,26 +4,14 @@ This is the working example for the proposed target-repository pipeline format. 
 
 The proposed file location is `.cicd/pipeline.yaml`.
 
-The target pipeline consumes a version resolved by the control-repo workflow orchestrator; it does not define the branch/tag versioning algorithm itself:
+The target repo states only its intended version; the control repo decides how it becomes the full version. Nothing here is built, and every file name and key below is provisional (see "Versioning, signing, promotion and storage policies" in [requirements.md](requirements.md)).
 
-```yaml
-# Schematic control-repo workflow configuration; exact syntax is undecided.
-workflows:
-  target-build:
-    version:
-      function: release-version
-
-functions:
-  release-version:
-    # Pseudocode illustrating policy, not proposed executable syntax.
-    when:
-      - ref.is_release_tag: return ref.tag
-      - ref.branch == "main": return "candidate-" + commit.short_sha
-      - ref.branch == "engineering": return "engineering-" + commit.short_sha
-      - otherwise: return "dev-" + commit.short_sha
+```text
+# Target repo: the version file (name and format provisional)
+1.4.12
 ```
 
-The orchestrator resolves this function from the immutable trigger context before scheduling the target pipeline and passes its result as `build.version`. These branch rules and labels are illustrative only.
+With the built-in versioning type, the orchestrator appends the number of commits since this file last changed. At a commit seven commits later the build's version is `1.4.12.7`, and its full form is unique, such as `1.4.12.7+3f2a1bc`. The result depends only on the commit, so the same commit has the same version on every branch.
 
 ```yaml
 dependencies:
@@ -64,7 +52,7 @@ stages:
 
 packages:
   acme/mytool:
-    version: "1.0.0"
+    version: "1.0.0"   # required by today's runner; dropped once versioning is built
     files:
       - from: build/mytool*
         to: raw_binaries/
@@ -83,9 +71,8 @@ packages:
 - `dependencies` names a package and a selector, not a Git URL. `version` is a label (`2.4.1`), `commit:<sha or unique prefix>`, or `sha256:<digest>`.
 - A declared package dependency can be bound to a stage inbox alias. The runner materializes the resolved package and exposes its location through `${{ inbox.shared-library }}`; the consumer does not need to know the package registry URL or local workspace path.
 - The worker resolves dependencies before any stage runs and records the requested selector, resolved digest and producing commit; the consuming stage's inbox log shows them. A dependency that cannot be resolved blocks the job.
-- If `build.version` is injected into the build command or binary, its resolved value is a build input and contributes to effective build identity. More generally, identity includes all resolved non-secret parameters and input package digests; changing any of them creates a distinct build identity. A version used only as package metadata need not change the compiled build identity, though it remains recorded as package metadata.
-- The control-repo workflow orchestrator supplies `build.version` using a configurable versioning function/policy evaluated before execution. The target pipeline consumes that value; branch/tag-to-version rules belong to the control repo.
-- Version generation should be deterministic for the same immutable trigger context and policy revision. If a version function uses mutable data such as the current time, that resolved value must be captured as an explicit input.
+- The orchestrator resolves `build.version` before any stage runs, from the version file and the commit only, using the versioning type the control repo selects. The resolved version is part of the build identity, along with all resolved non-secret parameters and input package digests; changing any of them creates a distinct build identity. Because the version follows from the commit, it never makes one commit two builds.
+- A package's version is the build's version. Today's runner still needs `version` written in each package and does not evaluate `${{ build.version }}`; both change when versioning is built.
 - A version label moves to the newest publish, and only a build of the default branch's head moves it. Every successful build still publishes, reachable by `commit:` or `sha256:`. The store records the producing repository, commit, run, files, and digest.
 - The package name is independent of the source repository URL. The first repository to publish a name owns it until `package transfer` changes the owner.
 - The stages run in dependency order. Independent stages have no implied ordering and may be scheduled according to available capacity.
@@ -94,6 +81,85 @@ packages:
 - Container platform selection (OS and architecture) is independent of the controller's host OS. A stage may declare it explicitly; otherwise the system may infer it only when the Dockerfile and resolved base-image metadata identify one platform. Ambiguity should be an error, not a guess. The selected builder and execution backend must support the resolved platform.
 
 The image-builder backend and image cache policy, execution backend (including Kubernetes/agent resources), package-registry mapping, artifact destination, credentials, and storage policies are configured outside this target pipeline. Image naming needs no configuration: a stage may set `container.name` to replace the Dockerfile-derived last segment of the image name, while the prefix and repository path are control-repo settings (see [requirements.md](requirements.md)).
+
+## Signing, promotion and storage policies (designed, not built)
+
+Signing is a stage of its own. It names no certificate, tool or profile; the control repo decides those. The unsigned files stay available as the `from` stage's outputs, so the same pipeline can publish both:
+
+```yaml
+stages:
+  build:
+    container: { dockerfile: build/Dockerfile }
+    steps:
+      - ./build.sh --version "${{ build.version }}"
+    outbox: [mytool.exe, mytool.pdb]
+
+  sign-binaries:
+    sign:
+      from: build
+      files: ["*.exe"]        # passes on mytool.pdb unchanged
+
+  installer:
+    container: { dockerfile: build/Dockerfile }
+    inbox:
+      binaries: sign-binaries # the signed executable and the pdb
+    steps:
+      - ./build-installer.sh --binaries "${{ inbox.binaries }}"
+    outbox: [mytool-setup.msi]
+
+  sign-installer:
+    sign:
+      from: installer
+      files: ["*.msi"]
+
+packages:
+  acme/mytool:                # its version is the build's version
+    files:
+      - from: sign-installer/mytool-setup.msi
+      - from: build/mytool.pdb      # unsigned, from the stage that made it
+        to: symbols/
+```
+
+The control repo defines the signing profiles, which promotions exist, and the storage policies:
+
+```yaml
+# Control repo (sketch; every key provisional)
+signing:
+  default_profile: preprod
+  profiles:
+    preprod:
+      signer: { image: registry.example.com/signers/authenticode:3 }
+      credentials: [signing/preprod-cert]
+      certificate: certs/preprod.cer     # public part only
+    production:
+      signer: { dockerfile: signers/hsm-client/Dockerfile }
+      credentials: [signing/hsm-token]
+      certificate: certs/production.cer
+  promotions:
+    production:
+      profile: production
+      eligible: { reachable_from: [main, "release/*"] }
+      who: [release-managers]
+
+storage_policies:
+  scratch: { store: artifactory-dev, retention: 14d }
+  durable: { store: artifactory-main, retention: never }
+
+repositories:
+  - url: https://github.com/acme/mytool
+    storage:
+      default: scratch
+      branches:
+        main: durable
+        "release/*": durable
+```
+
+- A signing stage passes on everything it receives from `from` and signs the files matching `files`. The tool runs the profile's signer container, not a build step, so the signing credentials never reach repository code. The control repo may override the patterns.
+- Every ordinary build signs with the default profile. The profile's certificate fingerprint and signer image digest are part of the build identity, so a renewed certificate makes a new build.
+- Promoting a build (for example `promote <run> production`, command provisional) reuses `build`'s stored outputs without compiling, signs them with the production profile, runs `installer` again on the production-signed executable, and signs the installer. It publishes `acme/mytool` with the same version under the production profile and locks that version's label. Dependencies are swapped for their production packages; if one was never promoted, the promotion stops and names it.
+- Each published version records its profile. A consumer's `version: "1.4.12.7"` or `commit:` selector resolves in the consuming build's own profile, so ordinary builds get preprod packages and promotions get production ones; `sha256:` is exact.
+- Builds of feature branches are stored under `scratch`. When a commit reaches `main` or a release branch, its packages move to `durable` without a rebuild, or are built again if `scratch` has already removed them.
+- Whether the control repo may define further job types like `sign`, which a target pipeline would use the same way, is open (requirements question 20). A pipeline using a type its control repo does not define would fail validation with a hint that the control repo must define it.
 
 ## Phase 2 executable subset
 
@@ -168,6 +234,6 @@ A stage that lists a credential from a store its repository does not name (or an
 
 This is not a finalized pipeline contract. Expressions such as `${{ build.version }}` are not yet evaluated, and package labels containing them are rejected. Kubernetes and hosted execution are not part of this local Docker runner.
 
-Remote package stores, publisher authorization, and version-function configuration remain open. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
+Remote package stores and publisher authorization remain open; versioning, signing, promotion and storage policies are designed but not built. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
 
 The CLI validator checks stage inbox references, dependency ordering, and the `packages` and `dependencies` blocks. The parser's acceptance of this example is not confirmation of the provisional YAML syntax as a permanent interface.
