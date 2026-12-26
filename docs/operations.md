@@ -329,7 +329,7 @@ cicd -w <workspace> package transfer <name> <repository-url>       # let another
 
 ### Versions
 
-To version a repository, commit a file `.cicd/version` holding its intended version, such as `1.4.12`. To keep it elsewhere, name it in the pipeline:
+To version a repository, commit a file `VERSION` at the repository root holding its intended version, such as `1.4.12`. To keep it elsewhere, name it in the pipeline:
 
 ```yaml
 versioning:

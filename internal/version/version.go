@@ -15,13 +15,12 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
-
-	"app/internal/product"
 )
 
 // DefaultFile is where the version file is looked for when the pipeline does
-// not name one.
-const DefaultFile = product.RepoDir + "/version"
+// not name one: a plain VERSION file at the repository root, a common
+// convention that is not tied to this tool.
+const DefaultFile = "VERSION"
 
 // commitDigits is how much of the commit the full form carries. It is fixed,
 // not Git's variable abbreviation, so the full form never changes as the

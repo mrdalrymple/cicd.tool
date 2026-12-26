@@ -4,10 +4,10 @@ This is the working example for the proposed target-repository pipeline format. 
 
 The proposed file location is `.cicd/pipeline.yaml`.
 
-The target repo states only its intended version, in `.cicd/version`; the control repo decides how it becomes the full version (see "Versioning, signing, promotion and storage policies" in [requirements.md](requirements.md)). This part is built; the key names are provisional.
+The target repo states only its intended version, in a `VERSION` file at the repository root; the control repo decides how it becomes the full version (see "Versioning, signing, promotion and storage policies" in [requirements.md](requirements.md)). This part is built; the key names are provisional.
 
 ```text
-# Target repo: .cicd/version
+# Target repo: VERSION
 1.4.12
 ```
 
