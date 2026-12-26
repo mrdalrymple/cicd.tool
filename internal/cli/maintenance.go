@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"app/internal/config"
+	"app/internal/controlrepo"
 	"app/internal/localdata"
 	"app/internal/product"
 )
@@ -21,6 +22,9 @@ type maintenance struct {
 	cfg   config.Config
 	out   io.Writer
 	now   func() time.Time
+	// reliability returns the effective reliability settings; nil uses the
+	// deployment's alone.
+	reliability func() config.ReliabilitySettings
 }
 
 // cleanupTask cleans up one kind of data and describes what it did.
@@ -33,6 +37,7 @@ func (m maintenance) tasks() []cleanupTask {
 	return []cleanupTask{
 		{config.CleanupBuildHistory, m.buildHistory},
 		{config.CleanupCredentialAudit, m.credentialAudit},
+		{config.CleanupReliability, m.reliabilitySummary},
 	}
 }
 
@@ -82,6 +87,25 @@ func (m maintenance) credentialAudit(ctx context.Context, now time.Time) (string
 		pruned.Changes, pruned.UsageRollups, pruned.Resolves), nil
 }
 
+// reliabilitySummary deletes days past the summary's retention. Switching the
+// summary off stops counting but keeps its data, which still ages out here.
+func (m maintenance) reliabilitySummary(ctx context.Context, now time.Time) (string, error) {
+	settings := m.cfg.EffectiveReliability(config.ReliabilityConfig{})
+	if m.reliability != nil {
+		settings = m.reliability()
+	}
+	days := settings.RetentionDays
+	if days.Value == 0 {
+		return fmt.Sprintf("kept forever (retention_days is never, from %s).", days.Source), nil
+	}
+	cutoff := now.UTC().AddDate(0, 0, -days.Value).Format(time.DateOnly)
+	removed, err := m.store.ClearReliability(ctx, cutoff, "")
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("removed %d rows of days before %s (kept %d days, from %s).", removed, cutoff, days.Value, days.Source), nil
+}
+
 // runMaintenanceService cleans up at once and then at each interval, until
 // the context ends. A failed cleanup is reported and tried again next time.
 func runMaintenanceService(ctx context.Context, m maintenance) error {
@@ -104,7 +128,8 @@ func printMaintenanceUsage(out io.Writer) {
   `+product.Name+` -w <workspace> maintenance run
 
 Clean up data past its retention once, then exit: build history
-(artifact_retention_days) and the credential audit (credential_audit). Kinds
+(artifact_retention_days), the credential audit (credential_audit) and the
+reliability summary (reliability.retention_days). Kinds
 listed in maintenance.external in config.yaml are skipped, for organizations
 that clean them up themselves. The exit status is non-zero if any kind failed.
 
@@ -136,5 +161,15 @@ func runMaintenance(args []string, workspaceArg string, out io.Writer, lookup co
 	if err != nil {
 		return err
 	}
-	return maintenance{store: store, cfg: cfg, out: out, now: time.Now}.runOnce(context.Background())
+	var control reliabilitySource
+	if cfg.ControlRepo != "" {
+		opened, err := controlrepo.Open(cfg.ControlRepo)
+		if err != nil {
+			return err
+		}
+		control = opened
+	}
+	return maintenance{store: store, cfg: cfg, out: out, now: time.Now,
+		reliability: reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"}),
+	}.runOnce(context.Background())
 }

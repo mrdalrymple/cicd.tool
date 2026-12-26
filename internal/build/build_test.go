@@ -760,7 +760,7 @@ func (s *memoryStore) Outcomes(_ context.Context, identity string) ([]Run, error
 	return built, nil
 }
 
-func (s *memoryStore) MarkPassedOnRetry(_ context.Context, identity, runID string) error {
+func (s *memoryStore) MarkPassedOnRetry(_ context.Context, identity, runID string, _ bool) error {
 	for id, run := range s.runs {
 		if id != runID && run.BaseIdentity == identity && run.Status == "failed" && run.ReusedRun == "" &&
 			run.PassedOnRetry == "" && run.Failure != nil && run.Failure.Kind == FailureBuild {
@@ -809,8 +809,14 @@ func (s *memoryStore) SaveStage(_ context.Context, stage StageRun) error {
 	return nil
 }
 func (*memoryStore) Runs(context.Context, string) ([]Run, error) { return nil, nil }
-func (*memoryStore) Stages(context.Context, string) ([]StageRun, error) {
-	return nil, nil
+func (s *memoryStore) Stages(_ context.Context, runID string) ([]StageRun, error) {
+	var stages []StageRun
+	for _, stage := range s.stages {
+		if stage.RunID == runID {
+			stages = append(stages, stage)
+		}
+	}
+	return stages, nil
 }
 func (*memoryStore) ClaimDelivery(context.Context, string) (bool, error) { return true, nil }
 

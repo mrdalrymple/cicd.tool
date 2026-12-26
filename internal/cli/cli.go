@@ -54,6 +54,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runRuns(args[1:], workspace, in, out, lookup)
 	case "maintenance":
 		return runMaintenance(args[1:], workspace, out, lookup)
+	case "reliability":
+		return runReliability(args[1:], workspace, in, out, lookup)
 	case "setup":
 		return runSetup(args[1:], workspace, in, out, lookup)
 	case "status":
@@ -319,6 +321,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		// Credentials are resolved from the control repo only for stages that ask.
 		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
 		Registry:    registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
+		Summary:     newSummaryRecorder(store, cfg, images, out, "[run]"),
 	}
 	if !isFullCommitSHA(commit) {
 		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)
@@ -634,6 +637,7 @@ type controlSettings interface {
 	build.ImageNamer
 	build.PackagePolicies
 	credentialDefiner
+	reliabilitySource
 }
 
 // buildSettings reads image naming and package storage settings from the
@@ -838,6 +842,7 @@ func printUsage(out io.Writer) {
   `+product.Name+` -w <workspace> package <list|label|transfer>
   `+product.Name+` -w <workspace> secret <set|delete|list>
   `+product.Name+` -w <workspace> maintenance run
+  `+product.Name+` -w <workspace> reliability clear [--before DATE] [--repository URL]
   `+product.Name+` -w <workspace> serve [components...] [flags]
 
 Every command that uses a workspace takes it as -w/--workspace <path>, or from
@@ -854,6 +859,7 @@ Commands:
   package      List published packages, label them, or transfer ownership
   secret       Set, delete or list credential values in the encrypted workspace store
   maintenance  Clean up data past its retention once (serve does it daily)
+  reliability  Delete days of the reliability summary of build failures
   serve        Start all services or the selected components; use '`+product.Name+` serve --help' for details`)
 }
 

@@ -65,3 +65,59 @@ func TestMaintenanceRunNeedsTheRunVerb(t *testing.T) {
 		t.Fatalf("help = %q, %v", out.String(), err)
 	}
 }
+
+func TestMaintenanceAgesOutTheReliabilitySummary(t *testing.T) {
+	store, _, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	for _, run := range []struct{ id, day string }{{"old", "2026-01-02"}, {"new", "2026-12-20"}} {
+		started, _ := time.Parse(time.DateOnly, run.day)
+		if err := store.SaveRun(ctx, build.Run{ID: run.id, Repository: "r", Commit: strings.Repeat("a", 40),
+			Status: "succeeded", Trigger: "manual", StartedAt: started, FinishedAt: started}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RecordRunSummary(ctx, build.RunSummary{RunID: run.id, At: started, Counts: []build.SummaryCount{
+			{Key: build.SummaryKey{Day: run.day, Repository: "https://example.com/a/b"}, Runs: 1}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	cleanup := maintenance{store: store, out: &out, now: func() time.Time { return now },
+		cfg: config.Config{Maintenance: config.MaintenanceConfig{External: []string{config.CleanupReliability}}}}
+	if err := cleanup.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if oldest, _ := store.OldestReliabilityDay(ctx); oldest != "2026-01-02" {
+		t.Fatalf("an external summary was cleaned up; oldest day %q\n%s", oldest, out.String())
+	}
+	cleanup.cfg.Maintenance.External = nil
+	if err := cleanup.runOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if oldest, _ := store.OldestReliabilityDay(ctx); oldest != "2026-12-20" ||
+		!strings.Contains(out.String(), "kept 180 days, from default") {
+		t.Fatalf("oldest day %q after cleanup, want 2026-12-20\n%s", oldest, out.String())
+	}
+}
+
+func TestReliabilityClearAsksFirstAndChecksTheDate(t *testing.T) {
+	workspace := t.TempDir()
+	var out bytes.Buffer
+	if err := Run([]string{"reliability", "clear", "--before", "June", "-w", workspace}, strings.NewReader(""), &out, nil); err == nil {
+		t.Fatal("a malformed date should fail")
+	}
+	out.Reset()
+	if err := Run([]string{"reliability", "clear", "--before=2026-06-30", "-w", workspace}, strings.NewReader("n\n"), &out, nil); err != nil ||
+		!strings.Contains(out.String(), "every day before 2026-06-30") || !strings.Contains(out.String(), "Nothing was deleted") {
+		t.Fatalf("output = %q, %v", out.String(), err)
+	}
+	out.Reset()
+	if err := Run([]string{"reliability", "clear", "--yes", "-w", workspace}, strings.NewReader(""), &out, nil); err != nil ||
+		!strings.Contains(out.String(), "Deleted 0 rows") {
+		t.Fatalf("output = %q, %v", out.String(), err)
+	}
+}

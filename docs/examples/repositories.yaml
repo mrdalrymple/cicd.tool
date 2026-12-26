@@ -15,6 +15,12 @@ source_links:
   - host: git.example.com   # host name only, without scheme or port
     commit: "https://git.example.com/{path}/-/commit/{sha}"   # {sha} required
 
+# The reliability summary of build failures (see "Reliability summary"). The
+# deployment's config.yaml decides; this can only narrow it.
+reliability:
+  enabled: true             # false switches it off for this control repo's builds
+  retention_days: 90        # at most the deployment's (default 180)
+
 # How package files are stored and downloaded (see "Storage and downloads").
 package_storage:
   max_conversions: 4        # may only lower the deployment's ceiling (default: a quarter of the cores)

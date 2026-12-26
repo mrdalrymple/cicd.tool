@@ -221,7 +221,19 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		})
 	}
 	if options.components["maintenance"] {
-		cleanup := maintenance{store: store, cfg: cfg, out: out, now: time.Now}
+		var control reliabilitySource
+		if controlRepository != nil {
+			control = controlRepository
+		} else if cfg.ControlRepo != "" {
+			// Maintenance needs only the control repo's narrowing of retention.
+			opened, err := controlrepo.Open(cfg.ControlRepo)
+			if err != nil {
+				return err
+			}
+			control = opened
+		}
+		cleanup := maintenance{store: store, cfg: cfg, out: out, now: time.Now,
+			reliability: reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"})}
 		runners = append(runners, func(ctx context.Context) error {
 			return runMaintenanceService(ctx, cleanup)
 		})
@@ -580,6 +592,7 @@ func runWorkerService(
 		// Credentials are resolved from the control repo only for stages that ask.
 		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
 		Registry:    registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
+		Summary:     newSummaryRecorder(store, cfg, images, out, "[worker]"),
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup

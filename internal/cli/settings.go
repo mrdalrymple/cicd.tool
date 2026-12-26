@@ -55,21 +55,32 @@ func (p narrowedPolicies) ConversionLimit() (int, error) {
 	return limit.Value, nil
 }
 
-// conversionSettings is what logEffectiveSettings needs from the control repo.
-type conversionSettings interface {
+// narrowableSettings is what logEffectiveSettings needs from the control repo.
+type narrowableSettings interface {
 	ConversionLimit() (int, error)
+	reliabilitySource
 }
 
 // logEffectiveSettings reports, at startup, the settings the control repo may
 // narrow: their effective values, where each came from, and any control-repo
 // value that was not used.
-func logEffectiveSettings(out io.Writer, cfg config.Config, control conversionSettings) error {
+func logEffectiveSettings(out io.Writer, cfg config.Config, control narrowableSettings) error {
 	requested := 0
+	var reliability config.ReliabilityConfig
 	if control != nil {
 		var err error
 		if requested, err = control.ConversionLimit(); err != nil {
 			return err
 		}
+		if reliability, err = control.ReliabilitySettings(); err != nil {
+			return err
+		}
+	}
+	summary := cfg.EffectiveReliability(reliability)
+	fmt.Fprintf(out, "[settings] reliability.enabled: %v (%s); reliability.retention_days: %s (%s)\n",
+		summary.Enabled.Value, summary.Enabled.Source, config.ShowDays(summary.RetentionDays.Value), summary.RetentionDays.Source)
+	for _, note := range summary.Notes() {
+		fmt.Fprintf(out, "[settings] Warning: %s\n", note)
 	}
 	conversions := cfg.EffectiveMaxConversions(requested, packagestore.DefaultConversions())
 	fmt.Fprintf(out, "[settings] %s: %d (%s)\n", config.SettingMaxConversions, conversions.Value, conversions.Source)

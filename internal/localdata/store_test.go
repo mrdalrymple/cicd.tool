@@ -495,7 +495,7 @@ func TestFailuresAreStoredAndLinkedToTheRunThatPassed(t *testing.T) {
 	}
 	save("flaky", build.FailureBuild, 0)
 	save("outage", build.FailureInfrastructure, 1)
-	if err := store.MarkPassedOnRetry(ctx, "sha256:1", "retry"); err != nil {
+	if err := store.MarkPassedOnRetry(ctx, "sha256:1", "retry", false); err != nil {
 		t.Fatal(err)
 	}
 	runs, err := store.Runs(ctx, "")
@@ -515,7 +515,7 @@ func TestFailuresAreStoredAndLinkedToTheRunThatPassed(t *testing.T) {
 		t.Fatal("an infrastructure failure was marked as passed on retry")
 	}
 	// A second pass does not move the link.
-	if err := store.MarkPassedOnRetry(ctx, "sha256:1", "later"); err != nil {
+	if err := store.MarkPassedOnRetry(ctx, "sha256:1", "later", false); err != nil {
 		t.Fatal(err)
 	}
 	if runs, _ := store.Runs(ctx, "flaky"); runs[0].PassedOnRetry != "retry" {

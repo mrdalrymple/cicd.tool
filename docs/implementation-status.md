@@ -74,3 +74,7 @@ Built (`internal/config/narrow.go`, `internal/cli/settings.go`): `config.Narrow`
 ## Data maintenance
 
 Built (`internal/cli/maintenance.go`, `internal/config/maintenance.go`): the `maintenance` serve component, cleaning up build history (`artifact_retention_days`) and the credential audit at start and every `maintenance.interval`; `maintenance run` for one pass; `maintenance.external` to leave kinds to an organization's own tooling. Startup no longer cleans up. Not built: the last cleanup on the instance information page.
+
+## Reliability summary
+
+Built (`internal/build/summary.go`, `internal/localdata/reliability.go`, `internal/cli/reliability.go`): daily counts per repository, stage and step of runs, failures by kind, and passes on retry, in `reliability_daily`; the `reliability` settings in `config.yaml` and, narrowing only, in the control repo; retention through the maintenance component; `reliability clear`; store queries for build failures by step and infrastructure failures by phase. Not built: the HTTP API and the Reliability tab over these queries.

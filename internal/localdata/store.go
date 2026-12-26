@@ -110,6 +110,18 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			last_consumer TEXT NOT NULL, last_used_at TEXT NOT NULL,
 			PRIMARY KEY (day, credential)
 		)`,
+		// The reliability summary: daily counts that outlive build history.
+		// A row with an empty kind counts what ran; any other counts failures.
+		`CREATE TABLE IF NOT EXISTS reliability_daily (
+			day TEXT NOT NULL, repository_key TEXT NOT NULL, stage TEXT NOT NULL,
+			kind TEXT NOT NULL, phase TEXT NOT NULL, step_key TEXT NOT NULL,
+			step_command TEXT NOT NULL DEFAULT '',
+			runs INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
+			passed_on_retry INTEGER NOT NULL DEFAULT 0,
+			last_run_id TEXT NOT NULL DEFAULT '', last_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (day, repository_key, stage, kind, phase, step_key)
+		) WITHOUT ROWID`,
+		`CREATE INDEX IF NOT EXISTS reliability_repository_day ON reliability_daily(repository_key, day)`,
 		`CREATE INDEX IF NOT EXISTS credential_events_kind_time ON credential_events(kind, occurred_at)`,
 		`CREATE INDEX IF NOT EXISTS run_packages_digest ON run_packages(package,digest,commit_sha)`,
 		`CREATE INDEX IF NOT EXISTS runs_repository_started ON runs(repository_id, started_at)`,
@@ -133,6 +145,9 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE runs ADD COLUMN failure_kind TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN failure_json TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN passed_on_retry TEXT NOT NULL DEFAULT ''`,
+		// summary_key is set once a run is in the reliability summary: the
+		// JSON key of its failure's row, or {} when it did not fail.
+		`ALTER TABLE runs ADD COLUMN summary_key TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
 		// An inline job is a build the run command performs itself. It holds the
 		// commit's slot like a worker's job, but no worker may ever take it.
@@ -388,13 +403,38 @@ func (s *Store) Outcomes(ctx context.Context, identity string) ([]build.Run, err
 
 // MarkPassedOnRetry records a successful run against the earlier build
 // failures of the same inputs that no run has passed yet.
-func (s *Store) MarkPassedOnRetry(ctx context.Context, identity, runID string) error {
-	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET passed_on_retry=?
-		WHERE status='failed' AND failure_kind=? AND reused_run='' AND passed_on_retry='' AND id<>?
-		AND `+sameInputs, runID, build.FailureBuild, runID, identity, identity); err != nil {
+func (s *Store) MarkPassedOnRetry(ctx context.Context, identity, runID string, countSummary bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return fmt.Errorf("link failures overturned by run %q: %w", runID, err)
 	}
-	return nil
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `UPDATE runs SET passed_on_retry=?
+		WHERE status='failed' AND failure_kind=? AND reused_run='' AND passed_on_retry='' AND id<>?
+		AND `+sameInputs+` RETURNING summary_key`, runID, build.FailureBuild, runID, identity, identity)
+	if err != nil {
+		return fmt.Errorf("link failures overturned by run %q: %w", runID, err)
+	}
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
+			return fmt.Errorf("link failures overturned by run %q: %w", runID, err)
+		}
+		keys = append(keys, key)
+	}
+	if err := errors.Join(rows.Close(), rows.Err()); err != nil {
+		return fmt.Errorf("link failures overturned by run %q: %w", runID, err)
+	}
+	if countSummary {
+		for _, key := range keys {
+			if err := addPassedOnRetry(ctx, tx, key); err != nil {
+				return fmt.Errorf("count failures overturned by run %q: %w", runID, err)
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 // runColumns are the columns of a run, in the order scanRuns reads them.

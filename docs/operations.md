@@ -392,6 +392,21 @@ cicd -w <workspace> run <repository-url> <ref> --rebuild "base image patched"
 
 On the build page, use **Build again anyway** on a commit whose newest counted build succeeded or failed in its own steps (a commit whose builds only failed in infrastructure keeps the ordinary **Build this commit**); the API takes `rebuild_reason` in `POST /api/builds`. Later ordinary triggers reuse the newest build, so after a rebuild they reuse the rebuild. After a `build` failure, the CLI prints the exact rebuild command for that commit, and the commit's page offers **Build again anyway**, asking why. Give the actual cause, such as "flaky test" or "download timed out": the reasons, with the failures marked passed on retry, show which steps depend on the outside world and how often that costs a rebuild.
 
+### Reliability summary
+
+Failure details live on each run and go when build history is deleted. So that the evidence for a flaky step outlasts that history, every run that actually ran (reuses and repeated failures did not) is also added to the reliability summary in `data.db`: one row per day (UTC), repository, stage and step, counting how often it ran, how often it failed, and how many of those failures a later build of the same inputs overturned. Infrastructure failures are counted by stage and phase. The summary holds no output and no secrets, and identifies a step by the pipeline's own text for it, before `${{ build.version }}` and inbox paths are filled in, so a step keeps its counts across builds and when steps are added before it. Steps of a Windows stage that fails are not counted one by one, because which step failed is not known there.
+
+A report page over it is not built yet. Settings:
+
+```yaml
+# config.yaml (the deployment's; see "Who owns which setting")
+reliability:
+  enabled: true        # false stops counting; the data is kept and still ages out
+  retention_days: 180  # or never
+```
+
+The control repo's `repositories.yaml` takes the same `reliability` section but can only narrow it: switch it off or keep it for less time. Clear days by hand with `cicd -w <workspace> reliability clear [--before YYYY-MM-DD] [--repository URL] [--yes]`; the `maintenance` component deletes days past `retention_days`.
+
 ### Storage and downloads
 
 The control repo's `repositories.yaml` sets how package files are stored and downloaded, to trade compute against storage space. Without it, files are stored loose.
@@ -501,6 +516,7 @@ Data past its retention is cleaned up only by the `maintenance` component, which
 | --- | --- | --- |
 | `build_history`: completed runs, their stages and stored outputs, webhook delivery IDs and finished queue jobs | `artifact_retention_days` | kept forever |
 | `credential_audit`: change events, routine resolves and their daily rollups | `credential_audit` (see [Credentials](#credentials)) | 365 / 30 days |
+| `reliability`: the daily counts of the [reliability summary](#reliability-summary) | `reliability.retention_days` | 180 days |
 
 For a larger deployment, run maintenance on its own instead: `serve maintenance` as a separate process with the same workspace, or `cicd -w <workspace> maintenance run` from a scheduler (cron, a Kubernetes CronJob), which cleans up once and exits non-zero if any kind failed. Then start the other processes with their components named, so they leave maintenance out. Running it in more than one place is harmless but redundant.
 
@@ -510,7 +526,7 @@ An organization that cleans up data with its own tooling can turn off any kind h
 # config.yaml
 maintenance:
   interval: 24h                     # a Go duration, at least 1m
-  external: [build_history]         # build_history, credential_audit
+  external: [build_history]         # build_history, credential_audit, reliability
 ```
 
 A kind listed in `external` is never deleted by this application; each run logs that it was skipped. What external tooling may delete from `<workspace>/data.db`:
@@ -519,8 +535,9 @@ A kind listed in `external` is never deleted by this application; each run logs 
 | --- | --- | --- |
 | `build_history` | `runs` with a non-empty `finished_at`, and the `stage_runs` and `run_packages` rows with the same `run_id`; `webhook_deliveries`; `build_queue` rows with status `succeeded`, `failed` or `cancelled` | `runs.started_at`, `webhook_deliveries.received_at`, `build_queue.finished_at` (RFC 3339 text) |
 | `credential_audit` | `credential_events`; `credential_usage` | `occurred_at`; `day` (`YYYY-MM-DD`) |
+| `reliability` | `reliability_daily` | `day` (`YYYY-MM-DD`) |
 
-Never delete a `runs` row without a `finished_at`, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them. Published packages live in the package store, not the database, and are not part of any kind.
+Never delete a `runs` row without a `finished_at`, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them; the reliability summary keeps its counts. Published packages live in the package store, not the database, and are not part of any kind.
 
 ### Deleting build history by hand
 

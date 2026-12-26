@@ -254,8 +254,10 @@ type Store interface {
 	// first.
 	Outcomes(ctx context.Context, identity string) ([]Run, error)
 	// MarkPassedOnRetry records a successful run against the earlier build
-	// failures of the same base identity that have no such run yet.
-	MarkPassedOnRetry(ctx context.Context, identity, runID string) error
+	// failures of the same base identity that have no such run yet. With
+	// countSummary, each of those failures that was added to the reliability
+	// summary has the pass added to its row too.
+	MarkPassedOnRetry(ctx context.Context, identity, runID string, countSummary bool) error
 	// RunPackages returns what a run consumed and published.
 	RunPackages(ctx context.Context, runID string) ([]RunPackage, error)
 }
@@ -392,7 +394,10 @@ type Service struct {
 	Policies PackagePolicies
 	// Credentials is optional; without it a stage that requests credentials fails.
 	Credentials StageCredentials
-	Now         func() time.Time
+	// Summary is optional; without it nothing is added to the reliability
+	// summary.
+	Summary SummaryRecorder
+	Now     func() time.Time
 }
 
 func (s *Service) CheckBuildReadiness(ctx context.Context) error {
@@ -539,13 +544,29 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		}
 		return run, fmt.Errorf("record final run state: %w", saveErr)
 	}
+	summarize := s.Summary != nil && s.Summary.Enabled()
+	if summarize {
+		s.summarize(ctx, repo, run, prepared.spec)
+	}
 	if err == nil && run.BaseIdentity != "" {
 		// Best effort: the build itself succeeded, and the link only feeds
 		// the analysis of failures a retry overturned. The database is a
 		// rebuildable cache, so a lost link is not worth failing the build.
-		_ = s.Store.MarkPassedOnRetry(ctx, run.BaseIdentity, run.ID)
+		_ = s.Store.MarkPassedOnRetry(ctx, run.BaseIdentity, run.ID, summarize)
 	}
 	return run, err
+}
+
+// summarize adds a run that ran to the reliability summary. Reuses and
+// repeated failures ran nothing, and are not added.
+func (s *Service) summarize(ctx context.Context, repo Repository, run Run, spec *pipeline.Pipeline) {
+	stages, err := s.Store.Stages(ctx, run.ID)
+	if err != nil {
+		// Counting the run without its stages would skew every rate.
+		s.Summary.NotRecorded(run.ID, fmt.Errorf("read its stages: %w", err))
+		return
+	}
+	s.Summary.RecordRunSummary(ctx, summarizeRun(repo.URL, run, spec, stages))
 }
 
 // ErrSameInputsFailed is returned by a trigger that found the same inputs had

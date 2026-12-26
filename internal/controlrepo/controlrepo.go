@@ -16,6 +16,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"app/internal/config"
 	"app/internal/credentials"
 	"app/internal/packagestore"
 	"app/internal/sourcelink"
@@ -51,7 +52,10 @@ type Registry struct {
 	CredentialStores map[string]credentials.StoreDefinition `yaml:"credential_stores,omitempty"`
 	// InternalCredentials names the credentials the controller's own flows use.
 	InternalCredentials InternalCredentials `yaml:"internal_credentials,omitempty"`
-	Repositories        []Registration      `yaml:"repositories"`
+	// Reliability may narrow the deployment's reliability summary settings:
+	// switch it off, or keep it for less time.
+	Reliability  config.ReliabilityConfig `yaml:"reliability,omitempty"`
+	Repositories []Registration           `yaml:"repositories"`
 }
 
 type Registration struct {
@@ -224,6 +228,16 @@ func (r *Repository) ConversionLimit() (int, error) {
 		return 0, err
 	}
 	return registry.PackageStorage.MaxConversions, nil
+}
+
+// ReliabilitySettings returns what the control repo asks of the reliability
+// summary; the deployment's settings decide how much of it applies.
+func (r *Repository) ReliabilitySettings() (config.ReliabilityConfig, error) {
+	registry, _, err := r.cachedRegistry()
+	if err != nil {
+		return config.ReliabilityConfig{}, err
+	}
+	return registry.Reliability, nil
 }
 
 // cachedRegistry reads the registry again only when the file changes. fresh
