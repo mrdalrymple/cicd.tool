@@ -13,9 +13,10 @@ const (
 	CleanupBuildHistory    = "build_history"
 	CleanupCredentialAudit = "credential_audit"
 	CleanupReliability     = "reliability"
+	CleanupOperational     = "operational"
 )
 
-var cleanupKinds = []string{CleanupBuildHistory, CleanupCredentialAudit, CleanupReliability}
+var cleanupKinds = []string{CleanupBuildHistory, CleanupCredentialAudit, CleanupReliability, CleanupOperational}
 
 // DefaultMaintenanceInterval is how often the maintenance component cleans up.
 const DefaultMaintenanceInterval = 24 * time.Hour

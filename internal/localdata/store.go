@@ -691,8 +691,7 @@ func (s *Store) RecentEvents(ctx context.Context, limit int) ([]build.Event, err
 }
 
 // PruneBefore deletes completed runs that started before cutoff, with their
-// stages, package records and stored outputs under artifactRoot, and the
-// webhook deliveries and finished queue jobs older than cutoff. Outputs are
+// stages, package records and stored outputs under artifactRoot. Outputs are
 // removed only for run IDs of the form this application writes.
 func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time, artifactRoot string) (int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE finished_at != '' AND started_at < ?`,
@@ -730,14 +729,6 @@ func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time, artifactRoot 
 				return 0, err
 			}
 		}
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM webhook_deliveries WHERE received_at < ?`,
-		cutoff.UTC().Format(time.RFC3339Nano)); err != nil {
-		return 0, fmt.Errorf("prune webhook deliveries: %w", err)
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM build_queue WHERE status IN ('succeeded','failed','cancelled') AND finished_at < ?`,
-		cutoff.UTC().Format(time.RFC3339Nano)); err != nil {
-		return 0, fmt.Errorf("prune completed build queue jobs: %w", err)
 	}
 	return len(ids), nil
 }

@@ -73,7 +73,7 @@ Built (`internal/config/narrow.go`, `internal/cli/settings.go`): `config.Narrow`
 
 ## Data maintenance
 
-Built (`internal/cli/maintenance.go`, `internal/config/maintenance.go`): the `maintenance` serve component, cleaning up build history (`artifact_retention_days`) and the credential audit at start and every `maintenance.interval`; `maintenance run` for one pass; `maintenance.external` to leave kinds to an organization's own tooling. Startup no longer cleans up. Not built: the last cleanup on the instance information page.
+Built (`internal/cli/maintenance.go`, `internal/config/maintenance.go`): the `maintenance` serve component, cleaning up build history (`artifact_retention_days`), the credential audit, the reliability summary and operational records (`operational`: control-repo events, stale worker rows, finished queue jobs and webhook delivery IDs) at start and every `maintenance.interval`; `maintenance run` for one pass; `maintenance.external` to leave kinds to an organization's own tooling. Startup no longer cleans up. Not built: the last cleanup on the instance information page.
 
 ## Reliability summary
 

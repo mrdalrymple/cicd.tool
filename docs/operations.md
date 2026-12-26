@@ -514,9 +514,10 @@ Data past its retention is cleaned up only by the `maintenance` component, which
 
 | Kind | Retention setting | Default |
 | --- | --- | --- |
-| `build_history`: completed runs, their stages and stored outputs, webhook delivery IDs and finished queue jobs | `artifact_retention_days` | kept forever |
+| `build_history`: completed runs, their stages and stored outputs | `artifact_retention_days` | kept forever |
 | `credential_audit`: change events, routine resolves and their daily rollups | `credential_audit` (see [Credentials](#credentials)) | 365 / 30 days |
 | `reliability`: the daily counts of the [reliability summary](#reliability-summary) | `reliability.retention_days` | 180 days |
+| `operational`: control-repo update events; health rows of workers that stopped checking in; finished queue jobs and webhook delivery IDs | `operational.events_days`, `worker_days`, `queue_days` | 90 / 7 / 30 days |
 
 For a larger deployment, run maintenance on its own instead: `serve maintenance` as a separate process with the same workspace, or `cicd -w <workspace> maintenance run` from a scheduler (cron, a Kubernetes CronJob), which cleans up once and exits non-zero if any kind failed. Then start the other processes with their components named, so they leave maintenance out. Running it in more than one place is harmless but redundant.
 
@@ -526,18 +527,22 @@ An organization that cleans up data with its own tooling can turn off any kind h
 # config.yaml
 maintenance:
   interval: 24h                     # a Go duration, at least 1m
-  external: [build_history]         # build_history, credential_audit, reliability
+  external: [build_history]         # build_history, credential_audit, reliability, operational
+operational:                        # each a positive number of days, or never
+  events_days: 90
+  worker_days: 7
+  queue_days: 30
 ```
 
 A kind listed in `external` is never deleted by this application; each run logs that it was skipped. What external tooling may delete from `<workspace>/data.db`:
 
 | Kind | Rows | Age column |
 | --- | --- | --- |
-| `build_history` | `runs` with a non-empty `finished_at`, and the `stage_runs` and `run_packages` rows with the same `run_id`; `webhook_deliveries`; `build_queue` rows with status `succeeded`, `failed` or `cancelled` | `runs.started_at`, `webhook_deliveries.received_at`, `build_queue.finished_at` (RFC 3339 text) |
+| `build_history` | `runs` with a non-empty `finished_at`, and the `stage_runs` and `run_packages` rows with the same `run_id` | `runs.started_at` (RFC 3339 text) |
 | `credential_audit` | `credential_events`; `credential_usage` | `occurred_at`; `day` (`YYYY-MM-DD`) |
 | `reliability` | `reliability_daily` | `day` (`YYYY-MM-DD`) |
 | `build_history` (files) | `<workspace>/artifacts/<run-id>/`, each run's stored stage outputs | the `runs` row's `started_at`; delete the directory with its run |
-| not cleaned up by anything yet | `events` (control-repo updates), `worker_health` (one row per worker name, so every new pod name adds one) | `occurred_at`, `last_seen_at` |
+| `operational` | `events`; `worker_health`; `build_queue` rows with status `succeeded`, `failed` or `cancelled`; `webhook_deliveries` | `occurred_at`; `last_seen_at`; `finished_at`; `received_at` (RFC 3339 text) |
 
 Tooling that deletes `runs` rows should delete the run's artifacts directory too, or it stays on disk. Never delete a `runs` row without a `finished_at`, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them; the reliability summary keeps its counts. Published packages live in the package store, not the database, and are not part of any kind.
 

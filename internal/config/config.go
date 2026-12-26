@@ -44,6 +44,8 @@ type Config struct {
 	// Maintenance says how often data is cleaned up and what is cleaned up
 	// outside this application.
 	Maintenance MaintenanceConfig `yaml:"maintenance,omitempty"`
+	// Operational sets how long small operational records are kept.
+	Operational OperationalConfig `yaml:"operational,omitempty"`
 }
 
 // KubernetesConfig says which cluster and namespace run stage pods. Both are
@@ -237,6 +239,7 @@ func Save(cfg Config) error {
 		PackageStorage    PackageStorageConfig  `yaml:"package_storage,omitempty"`
 		IgnoreControlRepo []string              `yaml:"ignore_control_repo,omitempty"`
 		Maintenance       MaintenanceConfig     `yaml:"maintenance,omitempty"`
+		Operational       OperationalConfig     `yaml:"operational,omitempty"`
 	}{
 		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef,
@@ -247,6 +250,7 @@ func Save(cfg Config) error {
 		CredentialAudit: cfg.CredentialAudit,
 		Reliability:     cfg.Reliability, PackageStorage: cfg.PackageStorage,
 		IgnoreControlRepo: cfg.IgnoreControlRepo, Maintenance: cfg.Maintenance,
+		Operational: cfg.Operational,
 	})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
