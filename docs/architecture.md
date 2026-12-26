@@ -63,6 +63,8 @@ Retention is applied in one place, the `maintenance` serve component (`internal/
 
 Distribute Go release builds as platform-specific compiled executables; running the application must not require Go to be installed. Building from source requires the Go toolchain.
 
+Container images are published per deployment shape, each under its own name. The first, `cicd-standalone` (`docker/standalone/`), is the server and a Docker engine in one privileged container. Its entrypoint starts `dockerd` on the container's unix socket only, waits for it, then runs `cicd serve`, and stops both when either exits. Running the engine inside the container (rather than mounting the host's socket) keeps local Docker execution unchanged: stage workspaces are bind-mounted from paths the engine can see, which a host socket would not, and Kubernetes nodes no longer offer a Docker socket anyway. The version comes from `VERSION` and is embedded with `-ldflags`, so a running server reports what it is.
+
 For target repos, request read access only as needed for private source. Request remote write permission only if the high-level workflow controller is configured to create Git tags; ordinary build execution does not need it. Keep tag creation behind an explicit workflow capability and use the narrowest available permission.
 
 Workspace-local defaults:

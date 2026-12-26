@@ -1,0 +1,9 @@
+# The image is built from the Go sources only; keep the dev workspace (which
+# can hold credentials and a database) and Git history out of the context.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!docker/standalone/entrypoint.sh
+**/*_test.go

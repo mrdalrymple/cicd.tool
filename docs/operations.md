@@ -9,6 +9,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 - [Who owns which setting](#who-owns-which-setting)
 - [Image names](#image-names)
 - [Run components](#run-components)
+- [Run in a container](#run-in-a-container)
 - [Webhooks and polling](#webhooks-and-polling)
 - [Build queue and workers](#build-queue-and-workers)
 - [Web UI](#web-ui)
@@ -191,6 +192,104 @@ With no component names, `serve` starts everything available. Naming one or more
 - **Protected upstream:** give `--status-api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token. The upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy.
 - **Webhook secret:** name the secret under `internal_credentials.webhook_secret` in the control repo (see Credentials) to enable webhooks in the default mode. Without it the default mode warns and skips the webhook while everything else continues. Naming `webhook` explicitly without a secret is an error.
 - **Workspace:** pass `--workspace C:\cicd-data` to use a workspace other than `CICD_WORKSPACE`.
+
+## Run in a container
+
+The **standalone image** runs the whole server in one container: every `serve` component, the build worker, and a Docker engine of its own that runs the build stages. It suits a small project that wants a single container (on Kubernetes, one pod with one container). It is published to GitHub Container Registry as `ghcr.io/mrdalrymple/cicd-standalone` for `linux/amd64`.
+
+- **It must run privileged.** The engine inside the container needs it (`--privileged`, or `securityContext.privileged: true`). Everything in the container runs as root, so a privileged container is as powerful as root on the host: run it only on a host or node you trust with the builds it runs.
+- **Linux stages only.** A pipeline with a Windows stage fails with a message saying so.
+- **Two volumes:** `/workspace` holds the database, packages, artifacts, credentials and the control repo checkout; `/var/lib/docker` holds the inner engine's images and build cache. Without the second one, every restart pulls and builds stage images again.
+- **Port 8080, unauthenticated pages.** The server listens on `0.0.0.0:8080`. `CICD_AUTH_TOKEN` protects the API but the pages have no login, so put the container behind a proxy that provides TLS and authentication before exposing it. The image's health check calls `/healthz` (with the token when one is set).
+- **The control repo:** set `CICD_CONTROL_REPO_URL`, or start without it and open the server in a browser: the setup page asks for the URL and the setup code printed in the log (`docker logs` or `kubectl logs`). See [Control repo](#control-repo). Only public repositories work without further setup; for private ones, mount Git credentials (for example a `.git-credentials` file and a `.gitconfig` that names the `store` helper, under `/root`; not yet tried).
+- **Stopping:** `docker stop` and pod termination stop the server cleanly. If the server or the engine exits, the container exits (non-zero if the engine died), so the restart policy brings both back.
+
+```text
+docker run -d --name cicd --privileged --restart unless-stopped \
+  -p 8080:8080 \
+  -v cicd-workspace:/workspace -v cicd-docker:/var/lib/docker \
+  -e CICD_CONTROL_REPO_URL=https://github.com/owner/control.git \
+  ghcr.io/mrdalrymple/cicd-standalone:0.1.0
+```
+
+On Kubernetes, one Deployment with one replica (the database is SQLite, so never more than one), and a claim for each volume:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cicd
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate        # the old pod must release the volumes first
+  selector:
+    matchLabels: { app: cicd }
+  template:
+    metadata:
+      labels: { app: cicd }
+    spec:
+      containers:
+        - name: cicd
+          image: ghcr.io/mrdalrymple/cicd-standalone:0.1.0
+          securityContext:
+            privileged: true
+          env:
+            - name: CICD_CONTROL_REPO_URL
+              value: https://github.com/owner/control.git
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+          volumeMounts:
+            - { name: workspace, mountPath: /workspace }
+            - { name: docker, mountPath: /var/lib/docker }
+      volumes:
+        - name: workspace
+          persistentVolumeClaim: { claimName: cicd-workspace }
+        - name: docker
+          persistentVolumeClaim: { claimName: cicd-docker }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cicd-workspace
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 10Gi }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cicd-docker
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 50Gi }
+```
+
+Add a Service and an Ingress (or another proxy) with TLS and authentication in front of port 8080. With `CICD_AUTH_TOKEN` set, the probe must send it, so use an `exec` probe like the image's own health check instead.
+
+### Image tags
+
+Each push to `main` builds the image with the version in the [`VERSION`](../VERSION) file and publishes three tags:
+
+| Tag | Moves? | Use |
+| --- | --- | --- |
+| `0.1.0` | Yes: every build of that version replaces it | The newest build of a version |
+| `0.1.0-a1b2c3d` | Never | One particular commit (the short SHA) |
+| `latest` | Yes | The newest build |
+
+Only the digest (`ghcr.io/mrdalrymple/cicd-standalone@sha256:…`) pins an image exactly. Each image carries the OCI labels `org.opencontainers.image.version`, `.revision` (the full commit), `.created` and `.source`, so `docker inspect` shows where it came from, and `cicd version` inside it prints the same.
+
+`linux/arm64` is built only by a manual run of the **standalone image** workflow with **build_arm64** ticked, from `main`. The next push to `main` replaces `0.1.0` and `latest` with an amd64-only image again, so on arm64 pin the `0.1.0-<sha>` tag of that manual run. Pull requests build the image without publishing it.
+
+To build it yourself, from the repository root:
+
+```text
+docker build -f docker/standalone/Dockerfile --build-arg VERSION=0.1.0 -t cicd-standalone .
+```
 
 ## Webhooks and polling
 
