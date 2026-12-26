@@ -85,3 +85,12 @@ func TestServeWithoutAControlRepoNeedsTheUIToSetOneUp(t *testing.T) {
 		t.Fatalf("Run error = %v", err)
 	}
 }
+
+func TestBrowseAddressNamesAnyInterface(t *testing.T) {
+	if got := browseAddress("127.0.0.1:8080"); got != "http://127.0.0.1:8080/" {
+		t.Fatalf("loopback: %q", got)
+	}
+	if got := browseAddress("0.0.0.0:8080"); !strings.HasPrefix(got, "http://<this host>:8080/") {
+		t.Fatalf("all interfaces: %q", got)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -161,7 +162,7 @@ func serveSetupThenAll(
 	}
 	handler := &swappableHandler{}
 	handler.set(web.SetupHandler{Setup: setup, AuthToken: authToken, Status: status})
-	fmt.Fprintf(out, "[setup] No control repo is configured. Open http://%s/ to set one up, with this setup code: %s\n", options.addr, setup.code)
+	fmt.Fprintf(out, "[setup] No control repo is configured. Open %s to set one up, with this setup code: %s\n", browseAddress(options.addr), setup.code)
 	fmt.Fprintln(out, "[setup] Or restart with "+product.EnvControlRepoURL+" or --control-repo-url set.")
 	fmt.Fprintln(out, "Press Ctrl+C to exit.")
 	return runServeRunners(ctx, []func(context.Context) error{
@@ -185,6 +186,19 @@ func serveSetupThenAll(
 			return runServeRunners(ctx, plan.runners)
 		},
 	})
+}
+
+// browseAddress is the address to open in a browser for a listen address: one
+// that listens on every interface is reached through any of them.
+func browseAddress(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + addr + "/"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return "http://<this host>:" + port + "/ (port " + port + " on any of its addresses)"
+	}
+	return "http://" + addr + "/"
 }
 
 // servePlan is what serve runs once its control repo is ready: the HTTP
