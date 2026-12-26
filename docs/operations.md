@@ -200,7 +200,7 @@ The **standalone image** runs the whole server in one container: every `serve` c
 - **It must run privileged.** The engine inside the container needs it (`--privileged`, or `securityContext.privileged: true`). Everything in the container runs as root, so a privileged container is as powerful as root on the host: run it only on a host or node you trust with the builds it runs.
 - **Linux stages only.** A pipeline with a Windows stage fails with a message saying so.
 - **Two volumes:** `/workspace` holds the database, packages, artifacts, credentials and the control repo checkout; `/var/lib/docker` holds the inner engine's images and build cache. Without the second one, every restart pulls and builds stage images again.
-- **Port 8080, unauthenticated pages.** The server listens on `0.0.0.0:8080`. `CICD_AUTH_TOKEN` protects the API but the pages have no login, so put the container behind a proxy that provides TLS and authentication before exposing it. The image's health check calls `/healthz` (with the token when one is set).
+- **Port 8080, no login.** The server listens on `0.0.0.0:8080` and has no login of its own. Without `CICD_AUTH_TOKEN`, anyone who reaches the port can use it. With the token set, every request except the Status page (pages, the setup page, assets and `/healthz` included) needs an `Authorization: Bearer` header, which a browser does not send by itself. Either way, put the container behind a proxy that provides TLS and authentication (and, with the token, adds the header) before exposing it. The image's health check calls `/healthz` and sends the token when one is set.
 - **The control repo:** set `CICD_CONTROL_REPO_URL`, or start without it and open the server in a browser: the setup page asks for the URL and the setup code printed in the log (`docker logs` or `kubectl logs`). See [Control repo](#control-repo). Only public repositories work without further setup; for private ones, mount Git credentials (for example a `.git-credentials` file and a `.gitconfig` that names the `store` helper, under `/root`; not yet tried).
 - **Stopping:** `docker stop` and pod termination stop the server cleanly. If the server or the engine exits, the container exits (non-zero if the engine died), so the restart policy brings both back.
 
@@ -273,7 +273,7 @@ Add a Service and an Ingress (or another proxy) with TLS and authentication in f
 
 ### Image tags
 
-Each push to `main` builds the image with the version in the [`VERSION`](../VERSION) file and publishes three tags:
+Each push to `main` builds the image with the version in the [`VERSION`](../VERSION) file and publishes three tags (when pushes arrive faster than builds finish, a waiting run is replaced by the newer one, so a commit in between can be skipped):
 
 | Tag | Moves? | Use |
 | --- | --- | --- |
@@ -284,6 +284,8 @@ Each push to `main` builds the image with the version in the [`VERSION`](../VERS
 Only the digest (`ghcr.io/mrdalrymple/cicd-standalone@sha256:…`) pins an image exactly. Each image carries the OCI labels `org.opencontainers.image.version`, `.revision` (the full commit), `.created` and `.source`, so `docker inspect` shows where it came from, and `cicd version` inside it prints the same.
 
 `linux/arm64` is built only by a manual run of the **standalone image** workflow with **build_arm64** ticked, from `main`. The next push to `main` replaces `0.1.0` and `latest` with an amd64-only image again, so on arm64 pin the `0.1.0-<sha>` tag of that manual run. Pull requests build the image without publishing it.
+
+**For maintainers:** GitHub creates the package as private on its first publish, and the workflow cannot change that. Make it public once in the package's settings on GitHub, or the `docker pull` above fails with "denied".
 
 To build it yourself, from the repository root:
 
