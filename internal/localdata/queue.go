@@ -111,13 +111,8 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 	}
 	now := time.Now().UTC()
 	nowText := now.Format(time.RFC3339Nano)
-	if _, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
-		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'queued' END,
-		finished_at=CASE WHEN cancel_requested=1 THEN ? ELSE '' END,
-		last_error=CASE WHEN cancel_requested=1 THEN 'cancelled after worker lease expired' ELSE 'worker lease expired' END,
-		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
-		WHERE status='running' AND lease_until_ms <= ?`, nowText, now.UnixMilli()); err != nil {
-		return BuildJob{}, false, fmt.Errorf("recover expired build queue leases: %w", err)
+	if err := s.recoverExpiredLeases(ctx, now); err != nil {
+		return BuildJob{}, false, err
 	}
 	token, err := queueID()
 	if err != nil {
@@ -146,6 +141,111 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 	job.WorkerID = workerID
 	job.LeaseToken = token
 	return job, true, nil
+}
+
+// recoverExpiredLeases returns running jobs whose lease expired to the queue,
+// so another worker builds them. An inline job fails instead: the command that
+// was building it is gone, and no worker may take it over.
+func (s *Store) recoverExpiredLeases(ctx context.Context, now time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
+		status=CASE WHEN inline=1 THEN 'failed' WHEN cancel_requested=1 THEN 'cancelled' ELSE 'queued' END,
+		finished_at=CASE WHEN inline=1 OR cancel_requested=1 THEN ? ELSE '' END,
+		last_error=CASE WHEN inline=1 THEN 'the command building it stopped without finishing'
+			WHEN cancel_requested=1 THEN 'cancelled after worker lease expired' ELSE 'worker lease expired' END,
+		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
+		WHERE status='running' AND lease_until_ms <= ?`, now.Format(time.RFC3339Nano), now.UnixMilli()); err != nil {
+		return fmt.Errorf("recover expired build queue leases: %w", err)
+	}
+	return nil
+}
+
+// ActiveBuild describes the job holding a commit's slot.
+type ActiveBuild struct {
+	Status  string
+	Trigger string
+	// Inline is true for a build a run command is performing itself.
+	Inline bool
+}
+
+// ErrBuildActive is returned when a commit already has a queued, running or
+// blocked build.
+var ErrBuildActive = errors.New("a build of this commit is already queued, running or blocked")
+
+// StartInlineBuild takes a commit's build slot for a build the caller performs
+// itself, as the run command does, and returns the job to renew with
+// RenewBuildLease and finish with CompleteBuildJob. The slot is the same one
+// queued builds take, so only one build of a commit is active at a time
+// however it was started. When another build holds it, the error wraps
+// ErrBuildActive and describes that build.
+func (s *Store) StartInlineBuild(ctx context.Context, request build.TriggerRequest, holder string, lease time.Duration) (BuildJob, error) {
+	if holder == "" || lease <= 0 {
+		return BuildJob{}, fmt.Errorf("holder and positive lease duration are required")
+	}
+	now := time.Now().UTC()
+	if err := s.recoverExpiredLeases(ctx, now); err != nil {
+		return BuildJob{}, err
+	}
+	eventID, err := queueID()
+	if err != nil {
+		return BuildJob{}, fmt.Errorf("generate build queue event ID: %w", err)
+	}
+	token, err := queueID()
+	if err != nil {
+		return BuildJob{}, fmt.Errorf("generate build queue lease token: %w", err)
+	}
+	nowText := now.Format(time.RFC3339Nano)
+	leaseUntil := now.Add(lease)
+	row := s.db.QueryRowContext(ctx, `INSERT INTO build_queue
+		(event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,status,
+		 created_at,started_at,attempts,worker_id,lease_token,lease_until,lease_until_ms,inline)
+		SELECT ?,?,?,?,?,?,0,?,'running',?,?,1,?,?,?,?,1
+		WHERE NOT EXISTS (SELECT 1 FROM build_queue
+			WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked'))
+		RETURNING id`,
+		eventID, request.RepositoryURL, request.Ref, request.Commit, request.EventType, request.Trigger,
+		request.RebuildReason, nowText, nowText, holder, token, leaseUntil.Format(time.RFC3339Nano),
+		leaseUntil.UnixMilli(), request.RepositoryURL, request.Commit)
+	job := BuildJob{Request: request, Attempts: 1, WorkerID: holder, LeaseToken: token}
+	job.Request.EventID = eventID
+	err = row.Scan(&job.ID)
+	if err == nil {
+		return job, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return BuildJob{}, fmt.Errorf("start build: %w", err)
+	}
+	active, found, err := s.ActiveBuild(ctx, request.RepositoryURL, request.Commit)
+	if err != nil {
+		return BuildJob{}, err
+	}
+	if !found {
+		// It finished between the two statements; the caller may try again.
+		return BuildJob{}, fmt.Errorf("%w; it has just finished, so try again", ErrBuildActive)
+	}
+	who := "started by " + active.Trigger
+	if active.Inline {
+		who = "started by another run command"
+	} else if active.Status == "running" {
+		who += ", building on a worker"
+	}
+	return BuildJob{}, fmt.Errorf("%w: it is %s (%s)", ErrBuildActive, active.Status, who)
+}
+
+// ActiveBuild returns the job holding a commit's build slot, if any.
+func (s *Store) ActiveBuild(ctx context.Context, repositoryURL, commit string) (ActiveBuild, bool, error) {
+	var active ActiveBuild
+	var inline int
+	err := s.db.QueryRowContext(ctx, `SELECT status,trigger_source,inline FROM build_queue
+		WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked')
+		ORDER BY id LIMIT 1`, repositoryURL, commit).Scan(&active.Status, &active.Trigger, &inline)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ActiveBuild{}, false, nil
+	}
+	if err != nil {
+		return ActiveBuild{}, false, fmt.Errorf("find the active build of %q commit %q: %w", repositoryURL, commit, err)
+	}
+	active.Inline = inline != 0
+	return active, true, nil
 }
 
 func (s *Store) RenewBuildLease(ctx context.Context, job BuildJob, lease time.Duration) (bool, bool, error) {

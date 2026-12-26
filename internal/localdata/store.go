@@ -130,6 +130,9 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE runs ADD COLUMN base_identity TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
+		// An inline job is a build the run command performs itself. It holds the
+		// commit's slot like a worker's job, but no worker may ever take it.
+		`ALTER TABLE build_queue ADD COLUMN inline INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN phases_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,

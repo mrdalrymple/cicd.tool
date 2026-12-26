@@ -117,58 +117,15 @@ func (w Worker) waitForReadiness(ctx context.Context, interval time.Duration, st
 }
 
 func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDuration time.Duration) error {
-	buildContext, cancelBuild := context.WithCancel(ctx)
-	stopHeartbeat := make(chan struct{})
-	heartbeatDone := make(chan struct{})
-	heartbeatErrors := make(chan error, 1)
-	go func() {
-		defer close(heartbeatDone)
-		interval := leaseDuration / 3
-		if interval < time.Second {
-			interval = time.Second
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopHeartbeat:
-				return
-			case <-buildContext.Done():
-				return
-			case <-ticker.C:
-				renewContext, cancel := context.WithTimeout(context.Background(), interval)
-				owned, cancelRequested, err := w.Queue.RenewBuildLease(renewContext, job, leaseDuration)
-				cancel()
-				if err != nil {
-					heartbeatErrors <- fmt.Errorf("renew lease for build queue job %d: %w", job.ID, err)
-					cancelBuild()
-					return
-				}
-				if !owned {
-					heartbeatErrors <- ErrLeaseLost
-					cancelBuild()
-					return
-				}
-				if cancelRequested {
-					cancelBuild()
-					return
-				}
-			}
-		}
-	}()
-
-	_, buildErr := w.Executor.TriggerRequest(buildContext, job.Request)
-	close(stopHeartbeat)
-	<-heartbeatDone
-	cancelBuild()
-
-	select {
-	case heartbeatErr := <-heartbeatErrors:
+	var buildErr error
+	heartbeatErr := Hold(ctx, w.Queue, job, leaseDuration, func(buildContext context.Context) {
+		_, buildErr = w.Executor.TriggerRequest(buildContext, job.Request)
+	})
+	if heartbeatErr != nil {
 		if errors.Is(heartbeatErr, ErrLeaseLost) {
 			return nil
 		}
 		return heartbeatErr
-	default:
 	}
 	if ctx.Err() != nil {
 		releaseContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -196,4 +153,65 @@ func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDurati
 		w.OnBuildFailure(job, buildErr)
 	}
 	return nil
+}
+
+// Renewer keeps a claimed job's lease.
+type Renewer interface {
+	RenewBuildLease(context.Context, localdata.BuildJob, time.Duration) (bool, bool, error)
+}
+
+// Hold runs work while renewing a claimed job's lease, and cancels the work's
+// context when the lease is lost, cannot be renewed, or someone asks to cancel
+// the job. It returns ErrLeaseLost or the renewal error in those cases, after
+// work has returned.
+func Hold(ctx context.Context, queue Renewer, job localdata.BuildJob, leaseDuration time.Duration, work func(context.Context)) error {
+	buildContext, cancelBuild := context.WithCancel(ctx)
+	defer cancelBuild()
+	stopHeartbeat := make(chan struct{})
+	heartbeatDone := make(chan struct{})
+	heartbeatErrors := make(chan error, 1)
+	go func() {
+		defer close(heartbeatDone)
+		interval := leaseDuration / 3
+		if interval < time.Second {
+			interval = time.Second
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case <-buildContext.Done():
+				return
+			case <-ticker.C:
+				renewContext, cancel := context.WithTimeout(context.Background(), interval)
+				owned, cancelRequested, err := queue.RenewBuildLease(renewContext, job, leaseDuration)
+				cancel()
+				if err != nil {
+					heartbeatErrors <- fmt.Errorf("renew lease for build queue job %d: %w", job.ID, err)
+					cancelBuild()
+					return
+				}
+				if !owned {
+					heartbeatErrors <- ErrLeaseLost
+					cancelBuild()
+					return
+				}
+				if cancelRequested {
+					cancelBuild()
+					return
+				}
+			}
+		}
+	}()
+	work(buildContext)
+	close(stopHeartbeat)
+	<-heartbeatDone
+	select {
+	case err := <-heartbeatErrors:
+		return err
+	default:
+		return nil
+	}
 }

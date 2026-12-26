@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -295,5 +296,75 @@ func TestBuildQueueKeepsTheRebuildReason(t *testing.T) {
 	job, claimed, err := store.ClaimBuildJob(ctx, "worker", time.Minute)
 	if err != nil || !claimed || job.Request.RebuildReason != "base image patched" {
 		t.Fatalf("claimed %v %+v err=%v; want the reason kept", claimed, job.Request, err)
+	}
+}
+
+func TestInlineBuildsShareTheCommitSlot(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	request := build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool.git", Commit: "commit-a", Trigger: "manual"}
+	job, err := store.StartInlineBuild(ctx, request, "inline:host:1", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StartInlineBuild(ctx, request, "inline:host:2", time.Minute); !errors.Is(err, ErrBuildActive) ||
+		!strings.Contains(err.Error(), "another run command") {
+		t.Fatalf("second inline build error = %v, want the slot taken by another run command", err)
+	}
+	queued := request
+	queued.Trigger = "web"
+	if added, err := store.EnqueueBuild(ctx, queued, 5); err != nil || added {
+		t.Fatalf("enqueue beside an inline build = %v, %v; want refused", added, err)
+	}
+	if claimed, found, err := store.ClaimBuildJob(ctx, "worker", time.Minute); err != nil || found {
+		t.Fatalf("a worker claimed %+v (%v, %v); inline jobs are never claimed", claimed, found, err)
+	}
+	if err := store.CompleteBuildJob(ctx, job, nil); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := store.EnqueueBuild(ctx, queued, 5); err != nil || !added {
+		t.Fatalf("enqueue after the inline build = %v, %v; want queued", added, err)
+	}
+	if _, err := store.StartInlineBuild(ctx, request, "inline:host:3", time.Minute); !errors.Is(err, ErrBuildActive) ||
+		!strings.Contains(err.Error(), "queued (started by web)") {
+		t.Fatalf("inline build beside a queued one: %v", err)
+	}
+}
+
+func TestAnExpiredInlineBuildFailsAndFreesTheSlot(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	request := build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool.git", Commit: "commit-a", Trigger: "manual"}
+	job, err := store.StartInlineBuild(ctx, request, "inline:host:1", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The command died: its lease runs out.
+	if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until_ms=0 WHERE id=?`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, found, err := store.ClaimBuildJob(ctx, "worker", time.Minute); err != nil || found {
+		t.Fatalf("a worker claimed the expired inline job: %+v %v %v", claimed, found, err)
+	}
+	var status, lastError string
+	if err := store.db.QueryRowContext(ctx, `SELECT status,last_error FROM build_queue WHERE id=?`, job.ID).Scan(&status, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || !strings.Contains(lastError, "stopped without finishing") {
+		t.Fatalf("expired inline job = %s %q, want failed", status, lastError)
+	}
+	if _, err := store.StartInlineBuild(ctx, request, "inline:host:2", time.Minute); err != nil {
+		t.Fatalf("the slot is still taken: %v", err)
+	}
+	if owned, _, err := store.RenewBuildLease(ctx, job, time.Minute); err != nil || owned {
+		t.Fatalf("the dead command's lease renewed: %v %v", owned, err)
 	}
 }

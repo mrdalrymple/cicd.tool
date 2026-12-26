@@ -49,7 +49,7 @@ Built (`internal/build/build.go`, `internal/localdata`): a trigger whose effecti
 
 Rebuilds are built: a required reason (`cicd run --rebuild`, the API's `rebuild_reason`, the "Build again anyway" button) builds anyway, gives the run its own identity by adding its run ID to the manifest, and is recorded and shown on the run. Deduplication matches each run's base identity (without that marker), so later triggers reuse the newest build, rebuild or not. Tested with fakes (two rebuilds with the same reason both build; the next trigger reuses the last), against SQLite (the reason through the queue; base-identity lookup, with older runs matched on their effective identity), and in the API and CLI argument checks. The button itself is not covered by a test.
 
-Known gap: two `cicd run` commands started at once for the same commit both build, because the inline path does not go through the queue's one-active-build-per-commit guard; the second simply makes another build of the same inputs. Deleting or pruning the run that built leaves its reuses pointing at a missing run, and the next trigger builds again even though the packages are still stored.
+`cicd run` takes the commit's slot in the build queue before building, so it never runs beside another build of the same commit, queued or inline; tested against SQLite (the shared slot, a worker never claiming an inline job, an expired inline lease failing and freeing the slot) and through the command's inline path. Known gap: deleting or pruning the run that built leaves its reuses pointing at a missing run, and the next trigger builds again even though the packages are still stored.
 
 ## Credentials
 

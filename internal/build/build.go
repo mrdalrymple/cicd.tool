@@ -422,22 +422,9 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	if s.Store == nil || s.Git == nil || s.Docker == nil || s.Artifacts == nil || s.Packages == nil {
 		return Run{}, fmt.Errorf("build service dependencies are not configured")
 	}
-	repo, err := s.Store.RepositoryByURL(ctx, request.RepositoryURL)
+	repo, err := s.findRepository(ctx, request.RepositoryURL)
 	if err != nil {
-		repositories, listErr := s.Store.Repositories(ctx)
-		if listErr != nil {
-			return Run{}, fmt.Errorf("find repository: %v; list repositories: %w", err, listErr)
-		}
-		for _, candidate := range repositories {
-			if normalizeRepositoryURL(candidate.URL) == normalizeRepositoryURL(request.RepositoryURL) {
-				repo = candidate
-				err = nil
-				break
-			}
-		}
-		if err != nil {
-			return Run{}, fmt.Errorf("find repository: %w", err)
-		}
+		return Run{}, err
 	}
 	if !validCommit(request.Commit) {
 		return Run{}, fmt.Errorf("commit must be a full 40- or 64-character hexadecimal SHA")
@@ -548,6 +535,31 @@ func identities(repo Repository, run Run, prepared preparedRun) (base, effective
 	manifest.Rebuild = run.ID
 	effective, err = manifest.Fingerprint()
 	return base, effective, err
+}
+
+// RegisteredURL returns the URL a repository is registered under, which may
+// differ from the one given in ways that name the same repository (a trailing
+// ".git", for example). Queue entries use it, so one commit has one slot.
+func (s *Service) RegisteredURL(ctx context.Context, repositoryURL string) (string, error) {
+	repo, err := s.findRepository(ctx, repositoryURL)
+	return repo.URL, err
+}
+
+func (s *Service) findRepository(ctx context.Context, repositoryURL string) (Repository, error) {
+	repo, err := s.Store.RepositoryByURL(ctx, repositoryURL)
+	if err == nil {
+		return repo, nil
+	}
+	repositories, listErr := s.Store.Repositories(ctx)
+	if listErr != nil {
+		return Repository{}, fmt.Errorf("find repository: %v; list repositories: %w", err, listErr)
+	}
+	for _, candidate := range repositories {
+		if normalizeRepositoryURL(candidate.URL) == normalizeRepositoryURL(repositoryURL) {
+			return candidate, nil
+		}
+	}
+	return Repository{}, fmt.Errorf("find repository: %w", err)
 }
 
 // findReusable returns the newest earlier run with this base identity

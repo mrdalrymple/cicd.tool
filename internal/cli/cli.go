@@ -10,12 +10,14 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"app/internal/artifact"
 	"app/internal/build"
+	"app/internal/buildworker"
 	"app/internal/config"
 	"app/internal/controlrepo"
 	"app/internal/execution"
@@ -342,7 +344,9 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		fmt.Fprintf(out, "Resolved %s to %s\n", commit, resolved)
 		commit = resolved
 	}
-	run, err := service.TriggerRequest(context.Background(), build.TriggerRequest{
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	run, err := runInline(ctx, &service, store, build.TriggerRequest{
 		RepositoryURL: repositoryURL, Commit: commit, Trigger: "manual", RebuildReason: rebuildReason,
 	})
 	if run.ID != "" {
@@ -355,6 +359,47 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		return err
 	}
 	return nil
+}
+
+// inlineQueue is the part of the build queue an inline build uses.
+type inlineQueue interface {
+	StartInlineBuild(context.Context, build.TriggerRequest, string, time.Duration) (localdata.BuildJob, error)
+	RenewBuildLease(context.Context, localdata.BuildJob, time.Duration) (bool, bool, error)
+	CompleteBuildJob(context.Context, localdata.BuildJob, error) error
+}
+
+// runInline builds in this process, holding the commit's slot in the build
+// queue while it does, so it never runs beside another build of the same
+// commit, whether that one was queued or started by another run command.
+func runInline(ctx context.Context, service *build.Service, queue inlineQueue, request build.TriggerRequest) (build.Run, error) {
+	registered, err := service.RegisteredURL(ctx, request.RepositoryURL)
+	if err != nil {
+		return build.Run{}, err
+	}
+	request.RepositoryURL = registered
+	hostname, _ := os.Hostname()
+	holder := fmt.Sprintf("inline:%s:%d", hostname, os.Getpid())
+	job, err := queue.StartInlineBuild(ctx, request, holder, buildworker.DefaultLeaseDuration)
+	if errors.Is(err, localdata.ErrBuildActive) {
+		return build.Run{}, fmt.Errorf("%w. Nothing was started: wait for it to finish (see "+product.Name+" runs or the Builds page), then run this again", err)
+	}
+	if err != nil {
+		return build.Run{}, err
+	}
+	var run build.Run
+	var buildErr error
+	holdErr := buildworker.Hold(ctx, queue, job, buildworker.DefaultLeaseDuration, func(buildContext context.Context) {
+		run, buildErr = service.TriggerRequest(buildContext, request)
+	})
+	buildErr = errors.Join(buildErr, holdErr)
+	if errors.Is(holdErr, buildworker.ErrLeaseLost) {
+		// The slot expired while the build ran; whoever recovered it has
+		// already finished the job.
+		return run, buildErr
+	}
+	completeContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return run, errors.Join(buildErr, queue.CompleteBuildJob(completeContext, job, buildErr))
 }
 
 func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {

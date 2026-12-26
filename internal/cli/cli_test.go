@@ -1043,3 +1043,51 @@ func TestRunCommandChecksTheRebuildReasonFirst(t *testing.T) {
 		t.Fatalf("error = %v, want the missing control repo", err)
 	}
 }
+
+func TestRunInlineStopsWhenTheCommitIsAlreadyBuilding(t *testing.T) {
+	ctx := context.Background()
+	store, err := localdata.OpenStore(ctx, filepath.Join(t.TempDir(), localdata.DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	repo := build.Repository{ID: "github:1", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}
+	if err := store.SaveRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.Repeat("a", 40)
+	if _, err := store.StartInlineBuild(ctx, build.TriggerRequest{RepositoryURL: repo.URL, Commit: commit, Trigger: "manual"},
+		"inline:other:1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	// The same repository spelled without ".git" still finds the slot.
+	_, err = runInline(ctx, &build.Service{Store: store}, store,
+		build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool", Commit: commit, Trigger: "manual"})
+	if !errors.Is(err, localdata.ErrBuildActive) || !strings.Contains(err.Error(), "Nothing was started") {
+		t.Fatalf("error = %v, want the build refused because another is running", err)
+	}
+	if runs, err := store.Runs(ctx, ""); err != nil || len(runs) != 0 {
+		t.Fatalf("runs = %v, %v; want none recorded", runs, err)
+	}
+}
+
+func TestRunInlineGivesTheSlotBackWhenItFinishes(t *testing.T) {
+	ctx := context.Background()
+	store, err := localdata.OpenStore(ctx, filepath.Join(t.TempDir(), localdata.DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	repo := build.Repository{ID: "github:1", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}
+	if err := store.SaveRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	request := build.TriggerRequest{RepositoryURL: repo.URL, Commit: strings.Repeat("a", 40), Trigger: "manual"}
+	// The service has no engine, so the build fails at once.
+	if _, err := runInline(ctx, &build.Service{Store: store}, store, request); err == nil || errors.Is(err, localdata.ErrBuildActive) {
+		t.Fatalf("error = %v, want the build's own failure", err)
+	}
+	if _, found, err := store.ActiveBuild(ctx, repo.URL, request.Commit); err != nil || found {
+		t.Fatalf("slot still held (%v, %v) after the build finished", found, err)
+	}
+}
