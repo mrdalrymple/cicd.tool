@@ -129,6 +129,9 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE runs ADD COLUMN reused_run TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN base_identity TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN failure_kind TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN failure_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN passed_on_retry TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
 		// An inline job is a build the run command performs itself. It holds the
 		// commit's slot like a worker's job, but no worker may ever take it.
@@ -148,10 +151,11 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 	// before rebuilds existed have no base identity; their effective identity
 	// stands in for it.
 	for _, statement := range []string{
-		`CREATE INDEX IF NOT EXISTS runs_identity
-			ON runs(effective_identity) WHERE status='succeeded' AND reused_run=''`,
-		`CREATE INDEX IF NOT EXISTS runs_base_identity
-			ON runs(base_identity) WHERE status='succeeded' AND reused_run=''`,
+		// Earlier layouts of the outcome indexes, which covered successes only.
+		`DROP INDEX IF EXISTS runs_identity`,
+		`DROP INDEX IF EXISTS runs_base_identity`,
+		`CREATE INDEX IF NOT EXISTS runs_outcome_identity ON runs(effective_identity) WHERE reused_run=''`,
+		`CREATE INDEX IF NOT EXISTS runs_outcome_base_identity ON runs(base_identity) WHERE reused_run=''`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			db.Close()
@@ -288,16 +292,26 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 	if run.Attempts < 1 {
 		run.Attempts = 1
 	}
+	failureKind, failureJSON := "", ""
+	if run.Failure != nil {
+		encoded, err := json.Marshal(run.Failure)
+		if err != nil {
+			return fmt.Errorf("encode the failure of run %q: %w", run.ID, err)
+		}
+		failureKind, failureJSON = run.Failure.Kind, string(encoded)
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runs
-		(`+runColumns+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+		(`+runColumns+`,failure_kind)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
 		finished_at=excluded.finished_at,error=excluded.error,attempts=excluded.attempts,
 		effective_identity=excluded.effective_identity,build_version=excluded.build_version,
 		reused_run=excluded.reused_run,base_identity=excluded.base_identity,
-		rebuild_reason=excluded.rebuild_reason`,
+		rebuild_reason=excluded.rebuild_reason,failure_kind=excluded.failure_kind,
+		failure_json=excluded.failure_json,passed_on_retry=excluded.passed_on_retry`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
 		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
-		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun, run.BaseIdentity, run.RebuildReason)
+		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun, run.BaseIdentity, run.RebuildReason,
+		failureJSON, run.PassedOnRetry, failureKind)
 	if err != nil {
 		return fmt.Errorf("save run %q: %w", run.ID, err)
 	}
@@ -343,16 +357,19 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 	return scanRuns(rows, "runs")
 }
 
-// BuiltRuns returns the succeeded runs with a base identity that built their
-// outputs themselves (not reuses of another run), newest first. Rebuilds count:
-// their base identity is that of the inputs they built again.
-func (s *Store) BuiltRuns(ctx context.Context, identity string) ([]build.Run, error) {
+// sameInputs matches runs of one base identity. Runs recorded before base
+// identities existed are matched on their effective identity.
+const sameInputs = `(base_identity=? OR (base_identity='' AND effective_identity=?))`
+
+// Outcomes returns the finished runs with a base identity that built, or
+// failed to build, themselves (not reuses of another run), newest first.
+// Rebuilds count: their base identity is that of the inputs they built again.
+func (s *Store) Outcomes(ctx context.Context, identity string) ([]build.Run, error) {
 	if identity == "" {
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs
-		WHERE status='succeeded' AND reused_run=''
-		AND (base_identity=? OR (base_identity='' AND effective_identity=?))
+		WHERE status IN ('succeeded','failed') AND reused_run='' AND `+sameInputs+`
 		ORDER BY julianday(started_at) DESC`, identity, identity)
 	if err != nil {
 		return nil, fmt.Errorf("find builds with identity %q: %w", identity, err)
@@ -360,8 +377,19 @@ func (s *Store) BuiltRuns(ctx context.Context, identity string) ([]build.Run, er
 	return scanRuns(rows, "builds with identity "+identity)
 }
 
+// MarkPassedOnRetry records a successful run against the earlier build
+// failures of the same inputs that no run has passed yet.
+func (s *Store) MarkPassedOnRetry(ctx context.Context, identity, runID string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET passed_on_retry=?
+		WHERE status='failed' AND failure_kind=? AND reused_run='' AND passed_on_retry='' AND id<>?
+		AND `+sameInputs, runID, build.FailureBuild, runID, identity, identity); err != nil {
+		return fmt.Errorf("link failures overturned by run %q: %w", runID, err)
+	}
+	return nil
+}
+
 // runColumns are the columns of a run, in the order scanRuns reads them.
-const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason`
+const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason,failure_json,passed_on_retry`
 
 // scanRuns reads and closes rows selected with runColumns.
 func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
@@ -369,11 +397,17 @@ func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
 	var result []build.Run
 	for rows.Next() {
 		var run build.Run
-		var started, finished string
+		var started, finished, failure string
 		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
 			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun,
-			&run.BaseIdentity, &run.RebuildReason); err != nil {
+			&run.BaseIdentity, &run.RebuildReason, &failure, &run.PassedOnRetry); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
+		}
+		if failure != "" {
+			run.Failure = &build.Failure{}
+			if err := json.Unmarshal([]byte(failure), run.Failure); err != nil {
+				return nil, fmt.Errorf("read the failure of run %q: %w", run.ID, err)
+			}
 		}
 		var err error
 		if run.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {

@@ -346,9 +346,19 @@ steps:
 
 Every package the build publishes takes its version, so leave `version` out of `packages:`; a package that still sets it fails validation. The version is shown on the build page, in `cicd runs`, and is part of the build's identity. A repository without a version file builds as before, with packages labelled by their own `version`.
 
-### Reused builds
+### Reused builds and repeated failures
 
-A build of inputs that already built successfully is not built again. When a trigger's effective identity (the commit, its version and the digests of the packages it consumes) matches an earlier succeeded build, the new run reuses that build's packages: it runs no stages and finishes at once, and if the commit is now the default branch's head it moves the version labels to the earlier packages. The build page and `cicd runs` show which run was reused. A failed run is never reused, and neither is a build whose packages are no longer in the package store; those commits build again. A changed dependency makes a new identity, so the commit builds again.
+A build of inputs that already built successfully is not built again. When a trigger's effective identity (the commit, its version and the digests of the packages it consumes) matches an earlier succeeded build, the new run reuses that build's packages: it runs no stages and finishes at once, and if the commit is now the default branch's head it moves the version labels to the earlier packages. The build page and `cicd runs` show which run was reused. A build whose packages are no longer in the package store is not reused; the commit builds again. A changed dependency makes a new identity, so the commit builds again.
+
+Every failed build records a kind of failure:
+
+| Kind | What failed | A new trigger of the same inputs |
+| --- | --- | --- |
+| `build` | the pipeline's own work: a step exited non-zero, a declared output or package file is missing, the pipeline is invalid | records the same failure again without running (`repeated` in `cicd runs`) |
+| `infrastructure` | the tool or what it runs on: the engine, an image build or pull, copying files, the package store, Git | builds again |
+| `killed` | a step ended by a signal (exit status above 128, such as 137 out of memory), or the build was cancelled | builds again |
+
+A failure records the stage, the phase, the step number and command, the exit status and the end of the output. Linux stages locate the failed step; a Windows stage's failure is not located to a step, so it counts as `infrastructure`. A step that sets its own `EXIT` trap hides which step failed. A build failure that a later build of the same inputs passed is marked **passed on retry**, with a link to that build.
 
 To build the same inputs again anyway, for example after a base image or tool changed in a way the identity does not track, give a reason. It is required, recorded on the build and shown with it:
 
@@ -356,7 +366,7 @@ To build the same inputs again anyway, for example after a base image or tool ch
 cicd -w <workspace> run <repository-url> <ref> --rebuild "base image patched"
 ```
 
-On the build page, use **Build again anyway** on a commit that has a succeeded build (a commit whose builds all failed keeps the ordinary **Build this commit**); the API takes `rebuild_reason` in `POST /api/builds`. Later ordinary triggers reuse the newest build, so after a rebuild they reuse the rebuild.
+On the build page, use **Build again anyway** on a commit whose newest counted build succeeded or failed in its own steps (a commit whose builds only failed in infrastructure keeps the ordinary **Build this commit**); the API takes `rebuild_reason` in `POST /api/builds`. Later ordinary triggers reuse the newest build, so after a rebuild they reuse the rebuild. After a `build` failure, the CLI prints the exact rebuild command for that commit, and the commit's page offers **Build again anyway**, asking why. Give the actual cause, such as "flaky test" or "download timed out": the reasons, with the failures marked passed on retry, show which steps depend on the outside world and how often that costs a rebuild.
 
 ### Storage and downloads
 

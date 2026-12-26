@@ -501,6 +501,14 @@ func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SaveRun(context.Background(), build.Run{
+		ID: "run-f", Repository: "github:42", Commit: strings.Repeat("b", 40),
+		Status: "failed", Trigger: "manual", StartedAt: now.Add(-time.Hour), FinishedAt: now.Add(-time.Hour),
+		Failure:       &build.Failure{Kind: build.FailureBuild, Stage: "test", Step: 2, Command: "npm test", ExitStatus: 1},
+		PassedOnRetry: "run-p",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.SaveStage(context.Background(), build.StageRun{
 		RunID: "run-1", Name: "build", Status: "succeeded", StartedAt: now,
 		FinishedAt: now, OutputHash: "digest",
@@ -515,7 +523,8 @@ func TestRunsCommandExposesPersistedRunAndStageOutcomes(t *testing.T) {
 	if err := Run([]string{"-w", workspace, "runs"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"run-1", "succeeded", "build", "digest", "version: 1.4.12.7", "reused: run run-0"} {
+	for _, expected := range []string{"run-1", "succeeded", "build", "digest", "version: 1.4.12.7", "reused: run run-0",
+		"failure: build failure in stage test, step 2 (npm test), exit status 1", "passed on retry: run run-p"} {
 		if !strings.Contains(output.String(), expected) {
 			t.Errorf("runs output %q does not include %q", output.String(), expected)
 		}
@@ -1089,5 +1098,24 @@ func TestRunInlineGivesTheSlotBackWhenItFinishes(t *testing.T) {
 	}
 	if _, found, err := store.ActiveBuild(ctx, repo.URL, request.Commit); err != nil || found {
 		t.Fatalf("slot still held (%v, %v) after the build finished", found, err)
+	}
+}
+
+func TestFailureAdviceDependsOnTheKind(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	advice := func(kind string) string {
+		var out bytes.Buffer
+		printFailureAdvice(&out, "ws", "https://github.com/acme/tool.git", build.Run{Commit: commit,
+			Failure: &build.Failure{Kind: kind, Stage: "test", Step: 1, Command: "npm test", ExitStatus: 1}})
+		return out.String()
+	}
+	if got := advice(build.FailureBuild); !strings.Contains(got, "--rebuild") || !strings.Contains(got, commit) ||
+		!strings.Contains(got, "will not rerun them") {
+		t.Errorf("build failure advice = %q", got)
+	}
+	for _, kind := range []string{build.FailureInfrastructure, build.FailureKilled} {
+		if got := advice(kind); strings.Contains(got, "--rebuild") || !strings.Contains(got, "may pass") {
+			t.Errorf("%s advice = %q", kind, got)
+		}
 	}
 }

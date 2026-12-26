@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -104,16 +105,70 @@ func TestTriggerReusesAnEarlierBuildOfTheSameInputs(t *testing.T) {
 	}
 }
 
-func TestTriggerBuildsAgainAfterAFailedRun(t *testing.T) {
+func TestTriggerBuildsAgainAfterAnInfrastructureOrKilledFailure(t *testing.T) {
+	for name, status := range map[string]int{"engine failure": -1, "out of memory": 137} {
+		t.Run(name, func(t *testing.T) {
+			f := newReuseFixture(t, "")
+			f.docker.failStage, f.docker.failStatus = "build", status
+			first, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual")
+			if err == nil {
+				t.Fatal("first run succeeded, want the failure")
+			}
+			want := FailureInfrastructure
+			if status > 0 {
+				want = FailureKilled
+			}
+			if first.Failure == nil || first.Failure.Kind != want || f.store.runs[first.ID].Failure.Kind != want {
+				t.Fatalf("failure = %+v, want %s", first.Failure, want)
+			}
+			f.docker.failStage = ""
+			second := f.trigger(t)
+			if second.ReusedRun != "" || len(f.docker.runs) != 2 {
+				t.Fatalf("second run = %+v after stage runs %v, want a new build", second, f.docker.runs)
+			}
+		})
+	}
+}
+
+func TestABuildFailureIsRepeatedUntilARebuildPasses(t *testing.T) {
 	f := newReuseFixture(t, "")
 	f.docker.failStage = "build"
-	if _, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual"); err == nil {
+	first, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual")
+	if err == nil {
 		t.Fatal("first run succeeded, want the failure")
 	}
+	want := Failure{Kind: FailureBuild, Stage: "build", Phase: "stage_run", Step: 1, Command: "build", ExitStatus: 1}
+	got := *first.Failure
+	got.Excerpt = ""
+	if got != want || !strings.Contains(first.Failure.Excerpt, "output of build") || strings.Contains(first.Failure.Excerpt, stepMarker) {
+		t.Fatalf("failure = %+v, want %+v with the step's output", *first.Failure, want)
+	}
+	if log := f.store.stages["build"].Logs["stage_run"]; strings.Contains(log, stepMarker) {
+		t.Fatalf("the stage log shows the marker: %q", log)
+	}
+
+	// Nothing changed, so the same inputs are not run again.
 	f.docker.failStage = ""
-	second := f.trigger(t)
-	if second.ReusedRun != "" || len(f.docker.runs) != 2 {
-		t.Fatalf("second run = %+v after stage runs %v, want a new build", second, f.docker.runs)
+	second, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual")
+	if !errors.Is(err, ErrSameInputsFailed) || second.Status != "failed" || second.ReusedRun != first.ID ||
+		second.Failure == nil || second.Failure.Kind != FailureBuild || len(f.docker.runs) != 1 {
+		t.Fatalf("second run = %+v, %v after stage runs %v; want the failure repeated without running", second, err, f.docker.runs)
+	}
+
+	// A rebuild passes: the failure did not come from the inputs.
+	rebuild, err := f.service.TriggerRequest(context.Background(), TriggerRequest{
+		RepositoryURL: f.repo.URL, Commit: f.commit, RebuildReason: "flaky test"})
+	if err != nil || rebuild.Status != "succeeded" {
+		t.Fatalf("rebuild = %+v, %v", rebuild, err)
+	}
+	if passed := f.store.runs[first.ID].PassedOnRetry; passed != rebuild.ID {
+		t.Fatalf("first run passed on retry = %q, want %s", passed, rebuild.ID)
+	}
+	if repeated := f.store.runs[second.ID].PassedOnRetry; repeated != "" {
+		t.Fatalf("the repeat record was marked too: %q", repeated)
+	}
+	if next := f.trigger(t); next.ReusedRun != rebuild.ID {
+		t.Fatalf("next run reused %q, want the rebuild %s", next.ReusedRun, rebuild.ID)
 	}
 }
 

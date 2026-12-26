@@ -94,6 +94,24 @@ A target repository defines its build in `.cicd/pipeline.yaml`. The format is st
 
 Stage images are built once, reused until the Dockerfile changes, and named so you can find them in `docker image ls`, for example `cicd/owner/repository/linux:latest-linux-amd64`. To use your own registry path or Docker Hub, or to rename an image, see [Image names](docs/operations.md#image-names).
 
+## Building again
+
+A commit is not built twice with the same inputs (the commit, its version and the exact packages it consumes):
+
+- **It succeeded:** a new trigger reuses that build's packages and finishes at once.
+- **Its own steps failed** (a compile error, a failing test, a missing output): a new trigger records the same failure again without running anything, because nothing has changed. Fix the code and push, or change a dependency.
+- **The tool or its infrastructure failed** (Docker, an image pull, copying files, the package store), or a step was killed (out of memory): a new trigger builds again as usual.
+
+Every failed build says which of these it was, in the UI and in `cicd run` and `cicd runs`, and which stage, step and exit status failed.
+
+If the failure did not come from the code, for example a flaky test, a download during the build, or a server the build depends on, build it again with a reason:
+
+```text
+cicd run https://github.com/owner/repository <commit> --rebuild "flaky test in the parser suite"
+```
+
+In the UI, use **Build again anyway** on the commit. The reason is required and kept with the build. When such a rebuild passes, the earlier failure is marked **passed on retry**: proof that the step depends on something outside its inputs. That record, with the step, its output and the reasons people gave, is the data to make builds depend less on the outside world. See [Reused builds and repeated failures](docs/operations.md#reused-builds-and-repeated-failures).
+
 ## More detail
 
 - [Packages](docs/operations.md#packages): build one repository on another's output

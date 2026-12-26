@@ -417,7 +417,7 @@ func TestPackageConsumersCountsEachBuildOnce(t *testing.T) {
 	}
 }
 
-func TestBuiltRunsFindsSucceededBuildsOfAnIdentity(t *testing.T) {
+func TestOutcomesFindsFinishedBuildsOfAnIdentity(t *testing.T) {
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
 	if err := Initialize(ctx, databasePath, filepath.Join(t.TempDir(), "artifacts")); err != nil {
@@ -449,7 +449,7 @@ func TestBuiltRunsFindsSucceededBuildsOfAnIdentity(t *testing.T) {
 	save("running", "running", "sha256:1", "", 4)
 	save("reuse", "succeeded", "sha256:1", "newer", 5)
 	save("other", "succeeded", "sha256:2", "", 6)
-	built, err := store.BuiltRuns(ctx, "sha256:1")
+	built, err := store.Outcomes(ctx, "sha256:1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,17 +457,68 @@ func TestBuiltRunsFindsSucceededBuildsOfAnIdentity(t *testing.T) {
 	for _, run := range built {
 		ids = append(ids, run.ID)
 	}
-	if strings.Join(ids, ",") != "newer,rebuild,older" {
-		t.Fatalf("built runs = %v, want newer,rebuild,older", ids)
+	if strings.Join(ids, ",") != "failed,newer,rebuild,older" {
+		t.Fatalf("outcomes = %v, want failed,newer,rebuild,older", ids)
 	}
-	if built[1].RebuildReason != "base image patched" || built[1].BaseIdentity != "sha256:1" {
-		t.Fatalf("rebuild read back as %+v", built[1])
+	if built[2].RebuildReason != "base image patched" || built[2].BaseIdentity != "sha256:1" {
+		t.Fatalf("rebuild read back as %+v", built[2])
 	}
 	runs, err := store.Runs(ctx, "reuse")
 	if err != nil || len(runs) != 1 || runs[0].ReusedRun != "newer" {
 		t.Fatalf("reuse = %+v err=%v", runs, err)
 	}
-	if none, err := store.BuiltRuns(ctx, ""); err != nil || len(none) != 0 {
+	if none, err := store.Outcomes(ctx, ""); err != nil || len(none) != 0 {
 		t.Fatalf("empty identity found %v err=%v", none, err)
+	}
+}
+
+func TestFailuresAreStoredAndLinkedToTheRunThatPassed(t *testing.T) {
+	ctx := context.Background()
+	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
+	if err := Initialize(ctx, databasePath, filepath.Join(t.TempDir(), "artifacts")); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(ctx, databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	start := time.Unix(1000, 0).UTC()
+	save := func(id, kind string, minutes int) {
+		t.Helper()
+		run := build.Run{ID: id, Repository: "git:1", Commit: "abc", Status: "failed", Trigger: "manual",
+			StartedAt: start.Add(time.Duration(minutes) * time.Minute), EffectiveIdentity: "sha256:1", BaseIdentity: "sha256:1",
+			Failure: &build.Failure{Kind: kind, Stage: "test", Step: 2, Command: "npm test", ExitStatus: 1, Excerpt: "1 failing"}}
+		if err := store.SaveRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("flaky", build.FailureBuild, 0)
+	save("outage", build.FailureInfrastructure, 1)
+	if err := store.MarkPassedOnRetry(ctx, "sha256:1", "retry"); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := store.Runs(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]build.Run{}
+	for _, run := range runs {
+		byID[run.ID] = run
+	}
+	flaky := byID["flaky"]
+	if flaky.Failure == nil || *flaky.Failure != (build.Failure{Kind: build.FailureBuild, Stage: "test", Step: 2,
+		Command: "npm test", ExitStatus: 1, Excerpt: "1 failing"}) || flaky.PassedOnRetry != "retry" {
+		t.Fatalf("flaky run read back as %+v (failure %+v)", flaky, flaky.Failure)
+	}
+	if byID["outage"].PassedOnRetry != "" {
+		t.Fatal("an infrastructure failure was marked as passed on retry")
+	}
+	// A second pass does not move the link.
+	if err := store.MarkPassedOnRetry(ctx, "sha256:1", "later"); err != nil {
+		t.Fatal(err)
+	}
+	if runs, _ := store.Runs(ctx, "flaky"); runs[0].PassedOnRetry != "retry" {
+		t.Fatalf("link moved to %q", runs[0].PassedOnRetry)
 	}
 }

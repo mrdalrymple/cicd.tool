@@ -112,8 +112,23 @@ async function loadBuilds(sha) {
       if (build.run.ReusedRun) {
         const reused = document.createElement('p');
         reused.className = 'metadata';
-        reused.textContent = 'Reused the outputs of build ' + build.run.ReusedRun + ', which built the same inputs.';
+        reused.textContent = build.run.Status === 'failed'
+          ? 'Not run: the same inputs already failed in build ' + build.run.ReusedRun + '.'
+          : 'Reused the outputs of build ' + build.run.ReusedRun + ', which built the same inputs.';
         card.append(reused);
+      }
+      if (build.run.Failure) {
+        const failure = document.createElement('p');
+        failure.className = 'build-error';
+        failure.textContent = 'Failure kind: ' + build.run.Failure.kind +
+          (build.run.Failure.stage ? ' (stage ' + build.run.Failure.stage + ')' : '');
+        card.append(failure);
+      }
+      if (build.run.PassedOnRetry) {
+        const passed = document.createElement('p');
+        passed.className = 'metadata';
+        passed.textContent = 'Passed on retry by build ' + build.run.PassedOnRetry + ' with the same inputs.';
+        card.append(passed);
       }
       if (build.run.RebuildReason) {
         const rebuilt = document.createElement('p');

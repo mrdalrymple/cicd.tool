@@ -351,14 +351,36 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	})
 	if run.ID != "" {
 		fmt.Fprintf(out, "Run %s: %s (%s)\n", run.ID, run.Status, run.Commit)
-		if run.ReusedRun != "" {
+		if run.ReusedRun != "" && run.Status == "succeeded" {
 			fmt.Fprintf(out, "Reused the outputs of run %s, which built the same inputs.\n", run.ReusedRun)
+		}
+		if run.Failure != nil {
+			printFailureAdvice(out, workspacePath, repositoryURL, run)
 		}
 	}
 	if err != nil {
 		return err
 	}
 	return nil
+}
+
+// printFailureAdvice says what kind of failure a run had and how to run it
+// again: a plain run for a failure a rerun may fix, a rebuild with a reason
+// for a failure of the pipeline's own steps, which a plain run would only
+// repeat.
+func printFailureAdvice(out io.Writer, workspace, repositoryURL string, run build.Run) {
+	fmt.Fprintf(out, "Failure: %s\n", run.Failure.Summary())
+	command := fmt.Sprintf("%s -w %q run %s %s", product.Name, workspace, repositoryURL, run.Commit)
+	switch run.Failure.Kind {
+	case build.FailureBuild:
+		fmt.Fprintln(out, "The build's own steps failed. Running the same commit again will not rerun them: it records this failure again.")
+		fmt.Fprintln(out, "Fix the code and push a new commit, or, if the failure did not come from the code (a flaky test,")
+		fmt.Fprintln(out, "a failed download, a server the build depends on), build it again with a reason:")
+		fmt.Fprintf(out, "  %s --rebuild \"<what went wrong>\"\n", command)
+	default:
+		fmt.Fprintln(out, "This failure did not come from the build's own steps, so running it again may pass:")
+		fmt.Fprintf(out, "  %s\n", command)
+	}
 }
 
 // inlineQueue is the part of the build queue an inline build uses.
@@ -450,11 +472,19 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 		if run.Version != "" {
 			fmt.Fprintf(out, "  version: %s\n", run.Version)
 		}
-		if run.ReusedRun != "" {
+		if run.ReusedRun != "" && run.Status == "failed" {
+			fmt.Fprintf(out, "  repeated: run %s failed with the same inputs; nothing was run\n", run.ReusedRun)
+		} else if run.ReusedRun != "" {
 			fmt.Fprintf(out, "  reused: run %s (same inputs; nothing was built)\n", run.ReusedRun)
 		}
 		if run.RebuildReason != "" {
 			fmt.Fprintf(out, "  rebuild: %s\n", run.RebuildReason)
+		}
+		if run.Failure != nil {
+			fmt.Fprintf(out, "  failure: %s\n", run.Failure.Summary())
+		}
+		if run.PassedOnRetry != "" {
+			fmt.Fprintf(out, "  passed on retry: run %s built the same inputs successfully\n", run.PassedOnRetry)
 		}
 		stages, err := store.Stages(context.Background(), run.ID)
 		if err != nil {

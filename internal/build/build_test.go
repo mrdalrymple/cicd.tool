@@ -566,12 +566,15 @@ packages:
 }
 
 type fakeDocker struct {
-	runs          []string
-	events        []string
-	builds        int
-	nextID        int
-	containers    map[string]*fakeDockerContainer
-	failStage     string
+	runs       []string
+	events     []string
+	builds     int
+	nextID     int
+	containers map[string]*fakeDockerContainer
+	failStage  string
+	// failStatus is the exit status of a failing step; 1 when unset, and -1
+	// for the engine failing instead of a step.
+	failStatus    int
 	failBuild     bool
 	existingImage bool
 	image         string
@@ -661,8 +664,36 @@ func (d *fakeDocker) CollectOutbox(_ context.Context, container string, patterns
 	return root, nil
 }
 
-func (d *fakeDocker) Exec(_ context.Context, container, command string) (string, error) {
-	return "output of " + command, d.exec(container, command)
+func (d *fakeDocker) Exec(_ context.Context, container, script string) (string, error) {
+	command := stageCommands(script)
+	return d.result("output of "+command, d.exec(container, command))
+}
+
+// result adds the marker a stage script prints when a step fails, as a shell
+// running it would: a fake step failure is step 1 exiting with status 1, or
+// d.failStatus when set. A failStatus of -1 is the engine failing rather than
+// a step, which prints no marker.
+func (d *fakeDocker) result(output string, err error) (string, error) {
+	if err == nil || d.failStatus < 0 {
+		return output, err
+	}
+	status := 1
+	if d.failStatus != 0 {
+		status = d.failStatus
+	}
+	return output + "\n" + stepMarker + " 1 " + strconv.Itoa(status) + "\n", err
+}
+
+// stageCommands recovers the steps from a stage script built by stageScript.
+func stageCommands(script string) string {
+	var commands []string
+	for _, line := range strings.Split(strings.TrimSuffix(script, "\n"), "\n") {
+		if strings.HasPrefix(line, "trap ") || strings.HasPrefix(line, stepVariable+"=") {
+			continue
+		}
+		commands = append(commands, line)
+	}
+	return strings.Join(commands, "\n")
 }
 
 func (d *fakeDocker) exec(container, command string) error {
@@ -718,15 +749,26 @@ func (s *memoryStore) SaveRunPackage(_ context.Context, record RunPackage) error
 }
 func (*memoryStore) IndexPackage(context.Context, packagestore.Package) error { return nil }
 
-func (s *memoryStore) BuiltRuns(_ context.Context, identity string) ([]Run, error) {
+func (s *memoryStore) Outcomes(_ context.Context, identity string) ([]Run, error) {
 	var built []Run
 	for _, run := range s.runs {
-		if identity != "" && run.BaseIdentity == identity && run.Status == "succeeded" && run.ReusedRun == "" {
+		if identity != "" && run.BaseIdentity == identity && (run.Status == "succeeded" || run.Status == "failed") && run.ReusedRun == "" {
 			built = append(built, run)
 		}
 	}
 	slices.SortFunc(built, func(a, b Run) int { return b.StartedAt.Compare(a.StartedAt) })
 	return built, nil
+}
+
+func (s *memoryStore) MarkPassedOnRetry(_ context.Context, identity, runID string) error {
+	for id, run := range s.runs {
+		if id != runID && run.BaseIdentity == identity && run.Status == "failed" && run.ReusedRun == "" &&
+			run.PassedOnRetry == "" && run.Failure != nil && run.Failure.Kind == FailureBuild {
+			run.PassedOnRetry = runID
+			s.runs[id] = run
+		}
+	}
+	return nil
 }
 
 func (s *memoryStore) RunPackages(_ context.Context, runID string) ([]RunPackage, error) {

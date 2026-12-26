@@ -280,6 +280,40 @@ function packageColumn(title, items, consumed) {
   return column;
 }
 // One build, as shown below a commit and on its own page.
+// failureSummary describes where and how a run failed, as the CLI does.
+function failureSummary(failure) {
+  const where = [];
+  if (failure.stage) where.push('stage ' + failure.stage);
+  if (failure.step) {
+    let step = 'step ' + failure.step;
+    if (failure.command) step += ' (' + failure.command.trim().split('\n')[0] + ')';
+    where.push(step);
+  } else if (failure.phase) {
+    where.push(failure.phase.replaceAll('_', ' '));
+  }
+  if (failure.exit_status) where.push('exit status ' + failure.exit_status);
+  return failure.kind + ' failure' + (where.length ? ' in ' + where.join(', ') : '');
+}
+
+// failureAdvice says whether running the same commit again can help.
+function failureAdvice(failure) {
+  if (failure.kind === 'build') {
+    return 'The build\'s own steps failed. Building this commit again records the same failure without running ' +
+      'anything. Fix the code, or, if the failure did not come from the code (a flaky test, a failed download, ' +
+      'a server the build depends on), use "Build again anyway" on the commit and give the reason.';
+  }
+  if (failure.kind === 'killed') {
+    return 'A step was stopped (out of memory, a signal or a cancellation). Building this commit again runs it again.';
+  }
+  return 'This did not come from the build\'s own steps, so building this commit again may pass.';
+}
+
+function runLink(id) {
+  const link = element('a', '', id);
+  link.href = '/runs/' + encodeURIComponent(id);
+  return link;
+}
+
 function buildCard(build, linkToPage) {
   const card = element('article');
   const heading = element('h3');
@@ -299,14 +333,31 @@ function buildCard(build, linkToPage) {
     'Trigger: ' + build.run.Trigger +
     ' | Attempts: ' + build.run.Attempts + (times ? ' | ' + times : ''));
   card.append(heading, source, metadata);
-  if (build.run.ReusedRun) {
+  if (build.run.ReusedRun && build.run.Status === 'failed') {
+    const repeated = element('p', 'metadata', 'Not run: the same inputs already failed in ');
+    repeated.append(runLink(build.run.ReusedRun), '.');
+    card.append(repeated);
+  } else if (build.run.ReusedRun) {
     const reused = element('p', 'metadata', 'Reused the outputs of ');
-    const link = element('a', '', build.run.ReusedRun);
-    link.href = '/runs/' + encodeURIComponent(build.run.ReusedRun);
-    reused.append(link, ', which built the same inputs. Nothing was built.');
+    reused.append(runLink(build.run.ReusedRun), ', which built the same inputs. Nothing was built.');
     card.append(reused);
   }
   if (build.run.RebuildReason) card.append(element('p', 'metadata', 'Rebuilt on request: ' + build.run.RebuildReason));
+  if (build.run.Failure) {
+    card.append(element('p', 'build-error', 'Failure: ' + failureSummary(build.run.Failure)),
+      element('p', 'metadata', failureAdvice(build.run.Failure)));
+    if (build.run.Failure.excerpt) {
+      const output = element('details');
+      output.append(element('summary', '', 'End of the failed output'), element('pre', '', build.run.Failure.excerpt));
+      card.append(output);
+    }
+  }
+  if (build.run.PassedOnRetry) {
+    const passed = element('p', 'metadata', 'Passed on retry: ');
+    passed.append(runLink(build.run.PassedOnRetry),
+      ' built the same inputs successfully, so this failure did not come from the inputs.');
+    card.append(passed);
+  }
   if (build.link_error) card.append(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
   if (build.run.Error) card.append(element('p', 'build-error', 'Build error: ' + build.run.Error));
   if (build.run.EffectiveIdentity) card.append(element('p', '', 'Effective identity: ' + build.run.EffectiveIdentity));

@@ -173,6 +173,14 @@ type Run struct {
 	// RebuildReason says why someone asked for this build although the same
 	// inputs had built; empty for an ordinary build.
 	RebuildReason string
+	// Failure says why a failed run failed; nil otherwise. A run that records
+	// an earlier failure of the same inputs instead of building (ReusedRun set,
+	// status failed) carries that failure.
+	Failure *Failure `json:",omitempty"`
+	// PassedOnRetry names a later run that built the same inputs successfully
+	// after this one failed in its own steps: proof that the failure did not
+	// come from the inputs, such as a flaky test or a download.
+	PassedOnRetry string `json:",omitempty"`
 }
 
 type StageRun struct {
@@ -241,9 +249,13 @@ type Store interface {
 	ClaimDelivery(context.Context, string) (bool, error)
 	SaveRunPackage(context.Context, RunPackage) error
 	IndexPackage(context.Context, packagestore.Package) error
-	// BuiltRuns returns the succeeded runs with a base identity that built
-	// their outputs themselves (rebuilds included), newest first.
-	BuiltRuns(ctx context.Context, identity string) ([]Run, error)
+	// Outcomes returns the finished runs with a base identity that built (or
+	// failed to build) themselves, rebuilds included and reuses left out, newest
+	// first.
+	Outcomes(ctx context.Context, identity string) ([]Run, error)
+	// MarkPassedOnRetry records a successful run against the earlier build
+	// failures of the same base identity that have no such run yet.
+	MarkPassedOnRetry(ctx context.Context, identity, runID string) error
 	// RunPackages returns what a run consumed and published.
 	RunPackages(ctx context.Context, runID string) ([]RunPackage, error)
 }
@@ -483,12 +495,15 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		}
 	}
 	if prepareErr == nil && run.RebuildReason == "" {
-		original, published, err := s.findReusable(ctx, run.BaseIdentity, prepared.spec)
+		outcome, err := s.findOutcome(ctx, run.BaseIdentity, prepared.spec)
 		if err != nil {
 			return Run{}, errors.Join(err, prepared.remove())
 		}
-		if original != nil {
-			return s.reuse(ctx, repo, prepared, run, *original, published)
+		if outcome.failed != nil {
+			return s.repeatFailure(ctx, prepared, run, *outcome.failed)
+		}
+		if outcome.built != nil {
+			return s.reuse(ctx, repo, prepared, run, *outcome.built, outcome.published)
 		}
 	}
 	if prepareErr == nil {
@@ -513,6 +528,8 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	if err != nil {
 		run.Status = "failed"
 		run.Error = err.Error()
+		failure := classifyFailure(ctx, err)
+		run.Failure = &failure
 	} else {
 		run.Status = "succeeded"
 	}
@@ -522,7 +539,38 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		}
 		return run, fmt.Errorf("record final run state: %w", saveErr)
 	}
+	if err == nil && run.BaseIdentity != "" {
+		// Best effort: the build itself succeeded, and the link only feeds
+		// the analysis of failures a retry overturned. The database is a
+		// rebuildable cache, so a lost link is not worth failing the build.
+		_ = s.Store.MarkPassedOnRetry(ctx, run.BaseIdentity, run.ID)
+	}
 	return run, err
+}
+
+// ErrSameInputsFailed is returned by a trigger that found the same inputs had
+// already failed in the pipeline's own steps, and so ran nothing.
+var ErrSameInputsFailed = errors.New("the same inputs already failed")
+
+// repeatFailure records a run that, instead of building, points at an earlier
+// build failure of the same inputs: nothing changed, so it would fail again.
+func (s *Service) repeatFailure(ctx context.Context, prepared preparedRun, run Run, failed Run) (Run, error) {
+	run.ReusedRun = failed.ID
+	run.Status = "failed"
+	if failed.Failure != nil {
+		failure := *failed.Failure
+		run.Failure = &failure
+	}
+	err := fmt.Errorf("%w in run %s (%s); nothing was run. If the failure did not come from the inputs, "+
+		"such as a flaky test or a failed download, rebuild with a reason", ErrSameInputsFailed, failed.ID, run.Failure.Summary())
+	if err := s.Store.SaveRun(ctx, run); err != nil {
+		return Run{}, errors.Join(fmt.Errorf("record run: %w", err), prepared.remove())
+	}
+	recordErr := s.recordDependencies(ctx, run.ID, prepared)
+	run.Error = err.Error()
+	run.FinishedAt = s.now()
+	saveErr := s.Store.SaveRun(ctx, run)
+	return run, errors.Join(err, recordErr, saveErr, prepared.remove())
 }
 
 // identities fingerprints a run's inputs: the base identity, and the effective
@@ -562,27 +610,45 @@ func (s *Service) findRepository(ctx context.Context, repositoryURL string) (Rep
 	return Repository{}, fmt.Errorf("find repository: %w", err)
 }
 
-// findReusable returns the newest earlier run with this base identity
-// whose published packages are all still stored, and those packages. It
-// returns nil when there is none, so the commit is built.
-func (s *Service) findReusable(ctx context.Context, identity string, spec *pipeline.Pipeline) (*Run, []RunPackage, error) {
+// outcome is what earlier runs of the same inputs mean for a trigger: a build
+// to reuse with its packages, a build failure to repeat, or neither.
+type outcome struct {
+	built     *Run
+	published []RunPackage
+	failed    *Run
+}
+
+// findOutcome looks through the earlier runs of these inputs, newest first. A
+// succeeded build whose packages are all still stored is reused. A build
+// failure (the pipeline's own) is repeated, unless a build succeeded after
+// it: those inputs passed, so they are not known to fail. Infrastructure and
+// killed failures never count. With neither, the commit is built.
+func (s *Service) findOutcome(ctx context.Context, identity string, spec *pipeline.Pipeline) (outcome, error) {
 	if identity == "" {
-		return nil, nil, nil
+		return outcome{}, nil
 	}
-	candidates, err := s.Store.BuiltRuns(ctx, identity)
+	candidates, err := s.Store.Outcomes(ctx, identity)
 	if err != nil {
-		return nil, nil, fmt.Errorf("look for an earlier build of the same inputs: %w", err)
+		return outcome{}, fmt.Errorf("look for an earlier build of the same inputs: %w", err)
 	}
+	succeeded := false
 	for index := range candidates {
-		published, usable, err := s.storedOutputs(ctx, candidates[index].ID, spec)
-		if err != nil {
-			return nil, nil, err
-		}
-		if usable {
-			return &candidates[index], published, nil
+		candidate := &candidates[index]
+		switch {
+		case candidate.Status == "succeeded":
+			succeeded = true
+			published, usable, err := s.storedOutputs(ctx, candidate.ID, spec)
+			if err != nil {
+				return outcome{}, err
+			}
+			if usable {
+				return outcome{built: candidate, published: published}, nil
+			}
+		case !succeeded && candidate.Failure != nil && candidate.Failure.Kind == FailureBuild:
+			return outcome{failed: candidate}, nil
 		}
 	}
-	return nil, nil, nil
+	return outcome{}, nil
 }
 
 // storedOutputs returns what a run published and whether all of it, covering
@@ -843,7 +909,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 					return fmt.Errorf("stage %q failed: %v; record skipped stage %q: %w", name, stageErr, skippedName, err)
 				}
 			}
-			return fmt.Errorf("stage %q: %w", name, stageErr)
+			return fmt.Errorf("stage %q: %w", name, locateFailure(stageErr, &stageRun))
 		}
 	}
 	if err := s.publishPackages(ctx, root, repo, *run, packageVersions(spec.Packages, run.Version), outputs); err != nil {
@@ -966,21 +1032,21 @@ func collectPackage(packageRoot, name string, declared pipeline.Package, outputs
 		}
 		stageOutput, exists := outputs[stageName]
 		if !exists {
-			return fmt.Errorf("package %q references unknown stage output %q", name, stageName)
+			return buildFailure(fmt.Errorf("package %q references unknown stage output %q", name, stageName))
 		}
 		if err := ensureRelative(sourcePattern); err != nil {
-			return fmt.Errorf("package %q source path: %w", name, err)
+			return buildFailure(fmt.Errorf("package %q source path: %w", name, err))
 		}
 		destinationName := strings.TrimPrefix(filepath.ToSlash(file.To), "/")
 		if err := ensureRelative(destinationName); err != nil {
-			return fmt.Errorf("package %q destination path: %w", name, err)
+			return buildFailure(fmt.Errorf("package %q destination path: %w", name, err))
 		}
 		matches, err := filepath.Glob(filepath.Join(stageOutput, filepath.FromSlash(sourcePattern)))
 		if err != nil {
 			return fmt.Errorf("package %q source pattern %q: %w", name, sourcePattern, err)
 		}
 		if len(matches) == 0 {
-			return fmt.Errorf("package %q source pattern %q matched no files", name, sourcePattern)
+			return buildFailure(fmt.Errorf("package %q source pattern %q matched no files", name, sourcePattern))
 		}
 		for _, match := range matches {
 			destination := filepath.Join(packageRoot, filepath.FromSlash(destinationName))
@@ -1035,18 +1101,18 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 			return "", fmt.Errorf("prepare stage inbox: %w", err)
 		}
 		if err := ensureRelative(stage.Dockerfile); err != nil {
-			return "", fmt.Errorf("dockerfile path: %w", err)
+			return "", buildFailure(fmt.Errorf("dockerfile path: %w", err))
 		}
 		if err := ensureRelative(stage.Context); err != nil {
-			return "", fmt.Errorf("container context path: %w", err)
+			return "", buildFailure(fmt.Errorf("container context path: %w", err))
 		}
 		dockerfile := filepath.Join(source, filepath.FromSlash(stage.Dockerfile))
 		contextDir := filepath.Join(source, filepath.FromSlash(stage.Context))
 		if err := ensureWithin(source, dockerfile); err != nil {
-			return "", fmt.Errorf("dockerfile path: %w", err)
+			return "", buildFailure(fmt.Errorf("dockerfile path: %w", err))
 		}
 		if err := ensureWithin(source, contextDir); err != nil {
-			return "", fmt.Errorf("container context path: %w", err)
+			return "", buildFailure(fmt.Errorf("container context path: %w", err))
 		}
 		if err := stageDocker.CheckBuildReadiness(ctx); err != nil {
 			return "", fmt.Errorf("Docker engine for platform %q is unavailable: %w", stage.Platform, err)
@@ -1090,10 +1156,10 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 			}
 			upstream, exists := outputs[dependency]
 			if !exists {
-				return "", fmt.Errorf("inbox %q references unavailable stage %q", alias, dependency)
+				return "", buildFailure(fmt.Errorf("inbox %q references unavailable stage %q", alias, dependency))
 			}
 			if !safeAlias(alias) {
-				return "", fmt.Errorf("inbox alias %q is not a valid path name", alias)
+				return "", buildFailure(fmt.Errorf("inbox alias %q is not a valid path name", alias))
 			}
 			if err := copyPath(upstream, filepath.Join(inbox, alias)); err != nil {
 				return "", fmt.Errorf("copy inbox %q: %w", alias, err)
@@ -1123,7 +1189,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		for _, command := range commands {
 			stageRun.appendLog("stage_run", "$ "+command)
 		}
-		script := strings.Join(commands, "\n")
+		script := stageScript(stage.Platform, commands)
 		var output string
 		var err error
 		if len(stageEnv) > 0 {
@@ -1137,10 +1203,16 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		}
 		// Best effort: hide the injected values wherever the step output or an
 		// error could carry them. Transformed values are not caught.
-		output = maskValues(output, stageEnv)
+		output, step, status, stepFailed := stepResult(maskValues(output, stageEnv))
 		stageRun.appendLog("stage_run", output)
 		if err != nil {
-			return "", maskedError{message: "execute container: " + maskValues(err.Error(), stageEnv), err: err}
+			masked := maskedError{message: "execute container: " + maskValues(err.Error(), stageEnv), err: err}
+			if stepFailed {
+				// The steps ran and one of them failed; without the marker the
+				// engine itself failed, which is infrastructure.
+				return "", stepFailure(masked, commands, step, status)
+			}
+			return "", masked
 		}
 		return "Executed configured build steps.", nil
 	}); err != nil {
@@ -1156,7 +1228,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		}
 		for _, pattern := range stage.Outbox {
 			if err := ensureRelative(pattern); err != nil {
-				return "", fmt.Errorf("outbox path %q: %w", pattern, err)
+				return "", buildFailure(fmt.Errorf("outbox path %q: %w", pattern, err))
 			}
 		}
 		collectFrom, err := stageDocker.CollectOutbox(ctx, containerID, stage.Outbox)
@@ -1172,7 +1244,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 				return "", fmt.Errorf("outbox pattern %q: %w", pattern, err)
 			}
 			if len(matches) == 0 {
-				return "", fmt.Errorf("outbox pattern %q matched no files", pattern)
+				return "", buildFailure(fmt.Errorf("outbox pattern %q matched no files", pattern))
 			}
 			for _, match := range matches {
 				if err := ensureWithin(collectFrom, match); err != nil {

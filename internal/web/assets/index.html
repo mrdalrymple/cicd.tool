@@ -76,6 +76,9 @@ const buildsStatus = document.getElementById('builds-status');
 const builds = document.getElementById('builds');
 const startBuildButton = document.getElementById('start-build');
 const rebuildButton = document.getElementById('rebuild');
+// Why the selected commit needs a rebuild to build again: 'succeeded' or
+// 'failed' (its own steps failed), or '' when an ordinary build runs.
+let rebuildCause = '';
 let repositories = [];
 let selectedRepository;
 let selectedBranch = '';
@@ -349,11 +352,20 @@ function showCommitBuilds(sha, data) {
   const icon = commits.querySelector('button.commit[data-sha="' + CSS.escape(sha) + '"] .build-icon');
   if (icon) setBuildIcon(icon, status);
   showBuilds(builds, data.builds, true);
-  // A failed build never stops an ordinary build; only a succeeded one would
-  // be reused, so only then is building again a rebuild that needs a reason.
-  const succeeded = data.builds.some(build => build.run.Status === 'succeeded');
-  startBuildButton.hidden = data.active || succeeded;
-  rebuildButton.hidden = data.active || !succeeded;
+  // An ordinary build of inputs that succeeded is reused, and one of inputs
+  // whose own steps failed repeats that failure; only then is building again a
+  // rebuild that needs a reason. Infrastructure failures build again as usual.
+  // Builds arrive newest first, and a success outranks older failures.
+  rebuildCause = '';
+  for (const build of data.builds) {
+    if (build.run.Status === 'succeeded') { rebuildCause = 'succeeded'; break; }
+    if (build.run.Status === 'failed' && build.run.Failure && build.run.Failure.kind === 'build') {
+      rebuildCause = 'failed';
+      break;
+    }
+  }
+  startBuildButton.hidden = data.active || rebuildCause !== '';
+  rebuildButton.hidden = data.active || rebuildCause === '';
   if (!data.active) startBuildButton.disabled = rebuildButton.disabled = false;
   const again = data.builds.length ? 'A new build of this commit' : 'This build';
   if (data.state === 'blocked') {
@@ -408,8 +420,13 @@ startBuildButton.addEventListener('click', () => {
 });
 rebuildButton.addEventListener('click', () => {
   if (!selectedRepository || !selectedCommitSHA) return;
-  const reason = window.prompt('These inputs built before, so a normal build would reuse that build. ' +
-    'Why build them again? The reason is recorded on the build.');
+  const question = rebuildCause === 'failed'
+    ? 'This commit\'s own build steps failed, and nothing has changed, so a normal build would only record that ' +
+      'failure again. Why build it again (for example "flaky test" or "download failed")? The reason is recorded ' +
+      'on the build and counted in the analysis of failures that pass on retry.'
+    : 'These inputs built before, so a normal build would reuse that build. Why build them again? ' +
+      'The reason is recorded on the build.';
+  const reason = window.prompt(question);
   if (reason === null) return;
   if (!reason.trim()) {
     buildsStatus.textContent = 'A rebuild needs a reason.';
