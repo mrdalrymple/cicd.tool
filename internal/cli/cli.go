@@ -31,6 +31,10 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 	if err != nil {
 		return err
 	}
+	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
+		fmt.Fprintln(out, product.Name+" "+product.BuildDescription())
+		return nil
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		if len(args) > 0 && isHelpArg(args[0]) {
 			printUsage(out)
@@ -822,6 +826,7 @@ func queueLimit(cfg config.Config) int {
 func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
   `+product.Name+` -w <workspace> [--control-repo PATH]
+  `+product.Name+` version
   `+product.Name+` validate <pipeline.yaml>
   `+product.Name+` -w <workspace> setup docker [flags]
   `+product.Name+` [-w <workspace>] status [category]
@@ -839,6 +844,7 @@ Every command that uses a workspace takes it as -w/--workspace <path>, or from
 
 Commands:
   (none)       Run first-time setup for the workspace when needed
+  version      Print the program's version and the commit it was built from
   validate     Validate pipeline stage dependencies and print one possible order
   setup        One-time machine setup; '`+product.Name+` setup' lists the topics
   status       Read-only report of what was detected and whether it is ready; '`+product.Name+` status --help' lists the categories

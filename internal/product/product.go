@@ -57,3 +57,27 @@ const (
 	EnvTestKubernetesContext   = EnvPrefix + "TEST_KUBERNETES_CONTEXT"
 	EnvTestKubernetesNamespace = EnvPrefix + "TEST_KUBERNETES_NAMESPACE"
 )
+
+// Version and Commit identify this build of the program. A local build is
+// "dev" with no commit; release builds and container images set both with
+//
+//	-ldflags "-X app/internal/product.Version=0.1.0 -X app/internal/product.Commit=<sha>"
+//
+// from the VERSION file at the repository root and the commit being built.
+var (
+	Version = "dev"
+	Commit  = ""
+)
+
+// BuildDescription is the version and, when known, the commit, as people read
+// it: "0.1.0 (commit 1a2b3c4d5e6f)".
+func BuildDescription() string {
+	if Commit == "" {
+		return Version
+	}
+	short := Commit
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	return Version + " (commit " + short + ")"
+}

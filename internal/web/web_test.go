@@ -448,7 +448,8 @@ func TestStatusPageShowsTheTabBar(t *testing.T) {
 		!strings.Contains(body, `href="/">Builds</a>`) ||
 		!strings.Contains(body, `href="/reliability">Reliability</a>`) ||
 		!strings.Contains(body, `href="/status" aria-current="page">Status</a>`) ||
-		!strings.Contains(body, `max-width:1250px;margin:2rem auto;padding:0 1rem`) {
+		!strings.Contains(body, `max-width:1250px;margin:2rem auto;padding:0 1rem`) ||
+		!strings.Contains(body, `<p id="version">Version: `+product.BuildDescription()+`</p>`) {
 		t.Fatalf("status page response = %d %q", response.Code, body)
 	}
 	response = httptest.NewRecorder()

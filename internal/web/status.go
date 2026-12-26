@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"time"
@@ -137,6 +138,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 	}
 	_, _ = fmt.Fprintf(writer, `<main><h1>Status</h1>
 <p>How this server is doing: its build queue, workers and recent control-repo updates. Times are in UTC.</p>
+<p id="version">Version: `+html.EscapeString(product.BuildDescription())+`</p>
 <p id="error" role="status"></p>
 <form id="auth-form" hidden>
 <label for="auth-token">Bearer token</label>

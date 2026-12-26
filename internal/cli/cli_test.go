@@ -1121,3 +1121,15 @@ func TestFailureAdviceDependsOnTheKind(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionPrintsTheBuild(t *testing.T) {
+	for _, args := range [][]string{{"version"}, {"--version"}, {"-w", t.TempDir(), "--version"}} {
+		var output bytes.Buffer
+		if err := Run(args, strings.NewReader(""), &output, func(string) (string, bool) { return "", false }); err != nil {
+			t.Fatalf("Run(%q): %v", args, err)
+		}
+		if want := product.Name + " " + product.BuildDescription() + "\n"; output.String() != want {
+			t.Fatalf("Run(%q) printed %q, want %q", args, output.String(), want)
+		}
+	}
+}
