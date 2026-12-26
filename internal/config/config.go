@@ -14,10 +14,19 @@ import (
 )
 
 type Config struct {
-	Workspace    string `yaml:"-"`
-	ControlRepo  string `yaml:"control_repo,omitempty"`
-	BaseURL      string `yaml:"base_url,omitempty"`
-	AuthTokenRef string `yaml:"auth_token_ref,omitempty"`
+	Workspace   string `yaml:"-"`
+	ControlRepo string `yaml:"control_repo,omitempty"`
+	// ControlRepoURL is the control repo's remote, cloned to ControlRepoPath
+	// when there is no checkout there. It is the effective value: a flag or
+	// the environment overrides the one saved in config.yaml.
+	ControlRepoURL string `yaml:"control_repo_url,omitempty"`
+	// SavedControlRepoURL is the value config.yaml holds, which Save writes:
+	// an override is a statement about one launch and is never saved.
+	SavedControlRepoURL string `yaml:"-"`
+	// ControlRepoURLSource says where ControlRepoURL came from.
+	ControlRepoURLSource string `yaml:"-"`
+	BaseURL              string `yaml:"base_url,omitempty"`
+	AuthTokenRef         string `yaml:"auth_token_ref,omitempty"`
 	// LegacyWebhookSecretRef is read and ignored, so a config.yaml written by an
 	// earlier version still loads. It is never written again: the webhook
 	// secret is internal_credentials.webhook_secret in the control repo.
@@ -124,6 +133,13 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 		controlRepo = cfg.ControlRepo
 	}
 	cfg.ControlRepo = controlRepo
+	cfg.SavedControlRepoURL = fileConfig.ControlRepoURL
+	if cfg.ControlRepoURL != "" {
+		cfg.ControlRepoURLSource = "config.yaml"
+	}
+	if value := environment(lookup, product.EnvControlRepoURL); value != "" {
+		cfg.ControlRepoURL, cfg.ControlRepoURLSource = value, product.EnvControlRepoURL
+	}
 	if value := environment(lookup, product.EnvBaseURL); value != "" {
 		cfg.BaseURL = value
 	}
@@ -216,6 +232,60 @@ func (k KubernetesConfig) validate() error {
 	return nil
 }
 
+// ControlRepoDir is the name of the control repo's checkout in the workspace
+// when only its URL is configured.
+const ControlRepoDir = "control"
+
+// OverrideControlRepoURL applies a --control-repo-url flag, which wins over the
+// environment and config.yaml.
+func (c *Config) OverrideControlRepoURL(value string) {
+	if value != "" {
+		c.ControlRepoURL, c.ControlRepoURLSource = value, "--control-repo-url"
+	}
+}
+
+// ControlRepoPath is where the control repo's checkout is: control_repo when
+// set, otherwise <workspace>/control when a URL is set, otherwise "" (not
+// configured).
+func (c Config) ControlRepoPath() string {
+	switch {
+	case c.ControlRepo != "":
+		return c.ControlRepo
+	case c.ControlRepoURL != "":
+		return filepath.Join(c.Workspace, ControlRepoDir)
+	default:
+		return ""
+	}
+}
+
+// ControlRepoConfigured says whether a control repo path or URL is set.
+func (c Config) ControlRepoConfigured() bool {
+	return c.ControlRepoPath() != ""
+}
+
+// ControlRepoURLWarning explains a flag or environment URL that replaces a
+// different one saved in config.yaml, or is "" when there is none.
+func (c Config) ControlRepoURLWarning() string {
+	if c.SavedControlRepoURL == "" || c.ControlRepoURL == "" || c.ControlRepoURL == c.SavedControlRepoURL {
+		return ""
+	}
+	return fmt.Sprintf("the control repo URL from %s (%s) differs from the one saved in config.yaml (%s); using %s. The saved URL is unchanged: update or remove one of them so they agree.",
+		c.ControlRepoURLSource, c.ControlRepoURL, c.SavedControlRepoURL, c.ControlRepoURLSource)
+}
+
+// SaveControlRepoURL saves url as control_repo_url in the workspace's
+// config.yaml, leaving the rest of the file as it is. It reads the file itself
+// rather than a loaded Config, so no flag or environment value is written.
+func SaveControlRepoURL(workspace, url string) error {
+	saved, err := readConfig(filepath.Join(workspace, "config.yaml"))
+	if err != nil {
+		return err
+	}
+	saved.Workspace = workspace
+	saved.SavedControlRepoURL = url
+	return Save(saved)
+}
+
 func Save(cfg Config) error {
 	if cfg.Workspace == "" {
 		return fmt.Errorf("workspace path is empty")
@@ -223,6 +293,7 @@ func Save(cfg Config) error {
 	configPath := filepath.Join(cfg.Workspace, "config.yaml")
 	data, err := yaml.Marshal(struct {
 		ControlRepo       string                `yaml:"control_repo,omitempty"`
+		ControlRepoURL    string                `yaml:"control_repo_url,omitempty"`
 		BaseURL           string                `yaml:"base_url,omitempty"`
 		AuthTokenRef      string                `yaml:"auth_token_ref,omitempty"`
 		DatabaseURL       string                `yaml:"database_url,omitempty"`
@@ -241,7 +312,7 @@ func Save(cfg Config) error {
 		Maintenance       MaintenanceConfig     `yaml:"maintenance,omitempty"`
 		Operational       OperationalConfig     `yaml:"operational,omitempty"`
 	}{
-		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
+		ControlRepo: cfg.ControlRepo, ControlRepoURL: cfg.SavedControlRepoURL, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef,
 		DatabaseURL:  cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,

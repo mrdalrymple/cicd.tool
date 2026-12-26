@@ -562,7 +562,7 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 	for name, page := range map[string]string{
 		"builds": indexPage, "repository": repositoryPage, "api": apiDocsPage, "run": runPage, "packages": packagesPage,
-		"credentials": credentialsPage,
+		"credentials": credentialsPage, "setup": setupPage,
 	} {
 		if strings.Contains(page, "max-width:1") || strings.Contains(page, "margin:2rem auto") {
 			t.Errorf("%s page sets its own body width; use the shared layout in writeNavigation", name)

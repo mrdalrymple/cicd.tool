@@ -274,3 +274,87 @@ func TestCredentialAuditRetentionDefaultsAndExplicitNever(t *testing.T) {
 		t.Fatalf("round trip = %+v, %v", cfg.CredentialAudit, err)
 	}
 }
+
+func TestControlRepoURLOverridesAreUsedButNeverSaved(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "config.yaml"),
+		[]byte("control_repo_url: https://example.com/saved.git\nqueue_size: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environmentURL := "https://example.com/environment.git"
+	lookup := func(key string) (string, bool) {
+		if key == product.EnvControlRepoURL {
+			return environmentURL, true
+		}
+		return "", false
+	}
+	cfg, err := Load(workspace, "", lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ControlRepoURL != environmentURL || cfg.ControlRepoURLSource != product.EnvControlRepoURL {
+		t.Fatalf("ControlRepoURL = %q from %q, want the environment's", cfg.ControlRepoURL, cfg.ControlRepoURLSource)
+	}
+	warning := cfg.ControlRepoURLWarning()
+	if !strings.Contains(warning, environmentURL) || !strings.Contains(warning, "https://example.com/saved.git") {
+		t.Fatalf("warning = %q, want both URLs", warning)
+	}
+	if got, want := cfg.ControlRepoPath(), filepath.Join(workspace, ControlRepoDir); got != want {
+		t.Fatalf("ControlRepoPath = %q, want %q", got, want)
+	}
+
+	cfg.OverrideControlRepoURL("https://example.com/flag.git")
+	if cfg.ControlRepoURL != "https://example.com/flag.git" || !strings.Contains(cfg.ControlRepoURLWarning(), "--control-repo-url") {
+		t.Fatalf("flag override = %q, warning %q", cfg.ControlRepoURL, cfg.ControlRepoURLWarning())
+	}
+	if err := Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(workspace, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ControlRepoURL != "https://example.com/saved.git" || reloaded.ControlRepoURLWarning() != "" {
+		t.Fatalf("after Save, config.yaml holds %q; an override was saved", reloaded.ControlRepoURL)
+	}
+}
+
+func TestSaveControlRepoURLKeepsTheRestOfTheFile(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("queue_size: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(key string) (string, bool) {
+		if key == product.EnvBaseURL {
+			return "https://from-environment", true
+		}
+		return "", false
+	}
+	if err := SaveControlRepoURL(workspace, "https://example.com/control.git"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(workspace, "", lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ControlRepoURL != "https://example.com/control.git" || cfg.ControlRepoURLSource != "config.yaml" || cfg.QueueSize != 7 {
+		t.Fatalf("config after saving the URL = %+v", cfg)
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "from-environment") {
+		t.Fatalf("an environment value was written to config.yaml: %s", data)
+	}
+}
+
+func TestControlRepoPathPrefersTheGivenPath(t *testing.T) {
+	cfg := Config{Workspace: "workspace", ControlRepo: "elsewhere", ControlRepoURL: "https://example.com/c.git"}
+	if cfg.ControlRepoPath() != "elsewhere" {
+		t.Fatalf("ControlRepoPath = %q", cfg.ControlRepoPath())
+	}
+	if (Config{Workspace: "workspace"}).ControlRepoConfigured() {
+		t.Fatal("a config with neither a path nor a URL reads as configured")
+	}
+}

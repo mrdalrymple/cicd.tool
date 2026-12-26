@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"app/internal/artifact"
@@ -44,6 +45,9 @@ type serveOptions struct {
 	statusAPITokenEnv string
 	// webhookSecret is resolved at startup, when the webhook component runs.
 	webhookSecret string
+	// controlRepoURL is --control-repo-url, which wins over the environment
+	// and config.yaml.
+	controlRepoURL string
 }
 
 func runServeComponents(args []string, workspaceFlag string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -65,10 +69,15 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	if err != nil {
 		return err
 	}
+	workspacePath, err = filepath.Abs(workspacePath)
+	if err != nil {
+		return fmt.Errorf("resolve workspace path: %w", err)
+	}
 	cfg, err := config.Load(workspacePath, "", lookup)
 	if err != nil {
 		return err
 	}
+	cfg.OverrideControlRepoURL(options.controlRepoURL)
 	authToken := ""
 	if cfg.AuthTokenRef == "env:"+product.EnvAuthToken {
 		authToken = env(lookup, product.EnvAuthToken)
@@ -76,14 +85,39 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	if err := validateStatusAPIToken(*options, lookup, authToken); err != nil {
 		return err
 	}
-	if options.components["ui"] {
-		workspace, err := filepath.Abs(workspacePath)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	statusNeedsStore := options.components["status"] && options.statusSurface != web.StatusPage
+	needsStore := options.components["ui"] || options.components["packages"] || options.components["webhook"] ||
+		options.components["poll"] || options.components["worker"] || options.components["maintenance"] || statusNeedsStore
+	var store *localdata.Store
+	if needsStore {
+		store, _, err = openStore(workspacePath)
 		if err != nil {
-			return fmt.Errorf("resolve workspace path: %w", err)
+			return err
 		}
-		if err := os.MkdirAll(workspace, 0o700); err != nil {
-			return fmt.Errorf("create workspace %q: %w", workspace, err)
+		defer store.Close()
+	}
+
+	needsControlRepo := options.components["ui"] || options.components["packages"] ||
+		options.components["webhook"] || options.components["poll"] || options.components["worker"]
+	if needsControlRepo && !cfg.ControlRepoConfigured() {
+		if !options.components["ui"] {
+			return fmt.Errorf("control repo is not configured; set "+product.EnvControlRepoURL+" or --control-repo-url (or "+
+				product.EnvControlRepo+" for an existing checkout), or include the ui component to set it up in the browser at %s", options.addr)
 		}
+		return serveSetupThenAll(ctx, options, cfg, store, lookup, authToken, out, live)
+	}
+	switch {
+	case cfg.ControlRepoURL != "" && needsControlRepo:
+		if err := checkoutControlRepo(ctx, cfg, out); err != nil {
+			return err
+		}
+	case options.components["ui"]:
+		// A path with no URL works as it always has: a missing checkout is
+		// cloned from a remote asked for on the terminal.
 		if err := configureControlRepo(&cfg, bufio.NewReader(in), out); err != nil {
 			return err
 		}
@@ -91,53 +125,118 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return err
 		}
 	}
+	plan, err := prepareServe(options, cfg, store, workspacePath, lookup, authToken, out, live)
+	if err != nil {
+		return err
+	}
+	runners := plan.runners
+	if plan.serveHTTP {
+		runners = append([]func(context.Context) error{func(ctx context.Context) error {
+			return runHTTPServer(ctx, options.addr, plan.mux)
+		}}, runners...)
+	}
+	return runServeRunners(ctx, runners)
+}
 
+// serveSetupThenAll serves the setup page until a control repo is set, then
+// starts everything else on the same address without a restart.
+func serveSetupThenAll(
+	ctx context.Context,
+	options *serveOptions,
+	unconfigured config.Config,
+	store *localdata.Store,
+	lookup config.LookupEnv,
+	authToken string,
+	out io.Writer,
+	live *liveLine,
+) error {
+	workspace := unconfigured.Workspace
+	setup, err := newControlRepoSetup(workspace, authToken, out)
+	if err != nil {
+		return err
+	}
+	var status http.Handler
+	if options.components["status"] {
+		status = statusHandler(options, store, unconfigured, lookup, authToken, false, nil)
+	}
+	handler := &swappableHandler{}
+	handler.set(web.SetupHandler{Setup: setup, AuthToken: authToken, Status: status})
+	fmt.Fprintf(out, "[setup] No control repo is configured. Open http://%s/ to set one up, with this setup code: %s\n", options.addr, setup.code)
+	fmt.Fprintln(out, "[setup] Or restart with "+product.EnvControlRepoURL+" or --control-repo-url set.")
+	fmt.Fprintln(out, "Press Ctrl+C to exit.")
+	return runServeRunners(ctx, []func(context.Context) error{
+		func(ctx context.Context) error { return runHTTPServer(ctx, options.addr, handler) },
+		func(ctx context.Context) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-setup.Done():
+			}
+			cfg, err := config.Load(workspace, "", lookup)
+			if err != nil {
+				return err
+			}
+			cfg.OverrideControlRepoURL(options.controlRepoURL)
+			plan, err := prepareServe(options, cfg, store, workspace, lookup, authToken, out, live)
+			if err != nil {
+				return err
+			}
+			handler.set(plan.mux)
+			return runServeRunners(ctx, plan.runners)
+		},
+	})
+}
+
+// servePlan is what serve runs once its control repo is ready: the HTTP
+// handler, whether any component listens, and the background services.
+type servePlan struct {
+	mux       http.Handler
+	serveHTTP bool
+	runners   []func(context.Context) error
+}
+
+func prepareServe(
+	options *serveOptions,
+	cfg config.Config,
+	store *localdata.Store,
+	workspace string,
+	lookup config.LookupEnv,
+	authToken string,
+	out io.Writer,
+	live *liveLine,
+) (servePlan, error) {
+	var err error
 	needsControlRepo := options.components["ui"] || options.components["packages"] ||
 		options.components["webhook"] || options.components["poll"]
 	var controlRepository *controlrepo.Repository
 	if needsControlRepo {
-		if cfg.ControlRepo == "" {
-			return fmt.Errorf("control repo is not configured; run '"+product.Name+" %s' or set "+product.EnvControlRepo, workspacePath)
+		if !cfg.ControlRepoConfigured() {
+			return servePlan{}, fmt.Errorf("control repo is not configured; set "+product.EnvControlRepoURL+" or "+product.EnvControlRepo+" for workspace %s", workspace)
 		}
-		controlRepository, err = controlrepo.Open(cfg.ControlRepo)
+		controlRepository, err = controlrepo.Open(cfg.ControlRepoPath())
 		if err != nil {
-			return err
+			return servePlan{}, err
 		}
 		if err := controlRepository.Sync(context.Background()); err != nil {
-			return err
+			return servePlan{}, err
 		}
 		if err := logEffectiveSettings(out, cfg, controlRepository); err != nil {
-			return err
+			return servePlan{}, err
 		}
 	}
-
-	statusNeedsStore := options.components["status"] && options.statusSurface != web.StatusPage
-	needsStore := options.components["ui"] || options.components["packages"] || options.components["webhook"] ||
-		options.components["poll"] || options.components["worker"] || options.components["maintenance"] || statusNeedsStore
-	var store *localdata.Store
-	var workspace string
-	if needsStore {
-		store, workspace, err = openStore(workspacePath)
-		if err != nil {
-			return err
-		}
-		defer store.Close()
+	if store != nil {
 		indexPackages(context.Background(), cfg, store, out)
 	}
 	var credentialSettings credentialDefiner
 	if controlRepository != nil {
 		credentialSettings = controlRepository
 	}
-	absWorkspace, err := filepath.Abs(workspacePath)
-	if err != nil {
-		return fmt.Errorf("resolve workspace path: %w", err)
-	}
-	liveCreds := liveCredentials(absWorkspace, credentialSettings, lookup, auditRecorder(store, out))
+	liveCreds := liveCredentials(workspace, credentialSettings, lookup, auditRecorder(store, out))
 	webhookSkipped, webhookReason, err := configureServeWebhook(options, func() (string, error) {
 		return webhookSecret(liveCreds, credentialSettings)
 	})
 	if err != nil {
-		return err
+		return servePlan{}, err
 	}
 
 	var repositoryGit *source.Git
@@ -154,14 +253,14 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		if err := refreshConfiguredRepositories(
 			context.Background(), controlRepository, store, repositoryGit, duplicateWarningOutput,
 		); err != nil {
-			return err
+			return servePlan{}, err
 		}
 	}
 
 	if webhookSkipped {
 		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); polling will continue. Name the webhook secret under internal_credentials.webhook_secret in the control repo to enable webhooks.\n", webhookReason)
 	}
-	mux := serveMux(options, cfg, store, queue, repositoryGit, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)
+	plan := servePlan{mux: serveMux(options, cfg, store, queue, repositoryGit, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)}
 
 	if options.components["ui"] {
 		fmt.Fprintf(out, "[ui] "+product.DisplayName+" local web UI: http://%s/\n", options.addr)
@@ -181,13 +280,10 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		fmt.Fprintf(out, "[webhook] GitHub webhook listener: http://%s/github/webhook\n", options.addr)
 	}
 
-	var runners []func(context.Context) error
 	if options.components["ui"] || options.components["packages"] || options.components["status"] ||
 		options.components["webhook"] {
 		fmt.Fprintln(out, "Press Ctrl+C to exit.")
-		runners = append(runners, func(ctx context.Context) error {
-			return runHTTPServer(ctx, options.addr, mux)
-		})
+		plan.serveHTTP = true
 	}
 	if options.components["poll"] {
 		poller := polling.Poller{
@@ -199,7 +295,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			Concurrency: polling.DefaultConcurrency,
 			Log:         out,
 		}
-		runners = append(runners, func(ctx context.Context) error {
+		plan.runners = append(plan.runners, func(ctx context.Context) error {
 			return runPollService(ctx, &poller, options.pollInterval, out, live.Status)
 		})
 	}
@@ -213,13 +309,13 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 		hostname, err := os.Hostname()
 		if err != nil {
-			return fmt.Errorf("read worker hostname: %w", err)
+			return servePlan{}, fmt.Errorf("read worker hostname: %w", err)
 		}
-		images, err := buildSettings(cfg.ControlRepo)
+		images, err := buildSettings(cfg.ControlRepoPath())
 		if err != nil {
-			return err
+			return servePlan{}, err
 		}
-		runners = append(runners, func(ctx context.Context) error {
+		plan.runners = append(plan.runners, func(ctx context.Context) error {
 			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg, images, lookup, out)
 		})
 	}
@@ -227,22 +323,22 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		var control reliabilitySource
 		if controlRepository != nil {
 			control = controlRepository
-		} else if cfg.ControlRepo != "" {
+		} else if cfg.ControlRepoConfigured() {
 			// Maintenance needs only the control repo's narrowing of retention.
-			opened, err := controlrepo.Open(cfg.ControlRepo)
+			opened, err := controlrepo.Open(cfg.ControlRepoPath())
 			if err != nil {
-				return err
+				return servePlan{}, err
 			}
 			control = opened
 		}
 		cleanup := maintenance{store: store, cfg: cfg, out: out, now: time.Now,
 			artifactRoot: filepath.Join(workspace, "artifacts"),
 			reliability:  reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"})}
-		runners = append(runners, func(ctx context.Context) error {
+		plan.runners = append(plan.runners, func(ctx context.Context) error {
 			return runMaintenanceService(ctx, cleanup)
 		})
 	}
-	return runServeRunners(runners)
+	return plan, nil
 }
 
 func parseServeOptions(args []string) (*serveOptions, error) {
@@ -261,6 +357,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	valueFlags := map[string]bool{
 		"addr": true, "poll-interval": true, "worker-concurrency": true,
 		"status-surface": true, "status-api-url": true, "status-api-token-env": true,
+		"control-repo-url": true,
 	}
 	var selected []string
 	var positional []string
@@ -296,6 +393,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	statusSurface := flags.String("status-surface", string(options.statusSurface), "status surfaces: both, api, or page")
 	flags.StringVar(&options.statusAPIURL, "status-api-url", "", "status API a page-only status component reads")
 	flags.StringVar(&options.statusAPITokenEnv, "status-api-token-env", "", "environment variable containing the upstream status API bearer token")
+	flags.StringVar(&options.controlRepoURL, "control-repo-url", "", "control repo's Git URL, cloned into the workspace when there is no checkout")
 	if err := flags.Parse(flagArgs); err != nil {
 		return nil, err
 	}
@@ -432,23 +530,9 @@ func serveMux(
 		}
 		packagesHandler = handler
 	}
-	var statusHandler http.Handler
+	var status http.Handler
 	if options.components["status"] {
-		var reporter web.OperationalReporter
-		if options.statusSurface != web.StatusPage {
-			reporter = store
-		}
-		apiToken := ""
-		if options.statusAPITokenEnv != "" {
-			apiToken = env(lookup, options.statusAPITokenEnv)
-		}
-		statusHandler = web.StatusHandler{
-			Surface: options.statusSurface, Operations: reporter, QueueLimit: queueLimit(cfg),
-			AuthToken: authToken, UpstreamURL: options.statusAPIURL, UpstreamToken: apiToken,
-			ShowNavigation:  options.components["ui"] && options.statusSurface != web.StatusAPI,
-			ShowCredentials: credentialsShown,
-			ShowReliability: showReliability,
-		}
+		status = statusHandler(options, store, cfg, lookup, authToken, credentialsShown, showReliability)
 	}
 	var webhookHandler http.Handler
 	if options.components["webhook"] {
@@ -460,7 +544,35 @@ func serveMux(
 			},
 		}
 	}
-	return composeServeMux(options, uiHandler, packagesHandler, statusHandler, webhookHandler)
+	return composeServeMux(options, uiHandler, packagesHandler, status, webhookHandler)
+}
+
+// statusHandler serves the Status tab and its API.
+func statusHandler(
+	options *serveOptions,
+	store *localdata.Store,
+	cfg config.Config,
+	lookup config.LookupEnv,
+	authToken string,
+	credentialsShown bool,
+	showReliability func() bool,
+) http.Handler {
+	var reporter web.OperationalReporter
+	// A nil store in the interface would not compare equal to nil.
+	if options.statusSurface != web.StatusPage && store != nil {
+		reporter = store
+	}
+	apiToken := ""
+	if options.statusAPITokenEnv != "" {
+		apiToken = env(lookup, options.statusAPITokenEnv)
+	}
+	return web.StatusHandler{
+		Surface: options.statusSurface, Operations: reporter, QueueLimit: queueLimit(cfg),
+		AuthToken: authToken, UpstreamURL: options.statusAPIURL, UpstreamToken: apiToken,
+		ShowNavigation:  options.components["ui"] && options.statusSurface != web.StatusAPI,
+		ShowCredentials: credentialsShown,
+		ShowReliability: showReliability,
+	}
 }
 
 func composeServeMux(
@@ -530,8 +642,10 @@ func runHTTPServer(ctx context.Context, addr string, handler http.Handler) error
 	}
 }
 
-func runServeRunners(runners []func(context.Context) error) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+// runServeRunners runs every runner until ctx ends or one fails, which stops
+// the others.
+func runServeRunners(parent context.Context, runners []func(context.Context) error) error {
+	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	errorsFound := make(chan error, len(runners))
 	var group sync.WaitGroup

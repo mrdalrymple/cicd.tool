@@ -81,13 +81,14 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 	flags := flag.NewFlagSet(product.Name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {
-		fmt.Fprintln(out, "Usage: "+product.Name+" -w <workspace> [--control-repo PATH]")
+		fmt.Fprintln(out, "Usage: "+product.Name+" -w <workspace> [--control-repo PATH] [--control-repo-url URL]")
 		flags.VisitAll(func(option *flag.Flag) {
 			fmt.Fprintf(out, "  --%s: %s\n", option.Name, option.Usage)
 		})
 	}
-	var controlRepo string
+	var controlRepo, controlRepoURL string
 	flags.StringVar(&controlRepo, "control-repo", "", "local control-repo checkout path")
+	flags.StringVar(&controlRepoURL, "control-repo-url", "", "control repo's Git URL, cloned when there is no checkout")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -112,11 +113,12 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 	if err != nil {
 		return err
 	}
+	cfg.OverrideControlRepoURL(controlRepoURL)
 	setupInput := bufio.NewReader(in)
 	if err := configureControlRepo(&cfg, setupInput, out); err != nil {
 		return err
 	}
-	controlRepository, err := controlrepo.Open(cfg.ControlRepo)
+	controlRepository, err := controlrepo.Open(cfg.ControlRepoPath())
 	if err != nil {
 		return err
 	}
@@ -145,7 +147,7 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 	}
 
 	fmt.Fprintf(out, "Local workspace ready.\nWorkspace: %s\nControl repo: %s\nArtifacts: %s\nSQLite cache: %s\nConfig: %s\n",
-		workspace, cfg.ControlRepo, artifactDir, databasePath, filepath.Join(workspace, "config.yaml"))
+		workspace, cfg.ControlRepoPath(), artifactDir, databasePath, filepath.Join(workspace, "config.yaml"))
 	return nil
 }
 
@@ -201,10 +203,10 @@ func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.Lo
 		if err != nil {
 			return err
 		}
-		if cfg.ControlRepo == "" {
-			return fmt.Errorf("control repo is not configured; run '"+product.Name+" -w %s' or set "+product.EnvControlRepo, workspacePath)
+		if !cfg.ControlRepoConfigured() {
+			return fmt.Errorf("control repo is not configured; run '"+product.Name+" -w %s' or set "+product.EnvControlRepo+" or "+product.EnvControlRepoURL, workspacePath)
 		}
-		controlRepository, err = controlrepo.Open(cfg.ControlRepo)
+		controlRepository, err = controlrepo.Open(cfg.ControlRepoPath())
 		if err != nil {
 			return err
 		}
@@ -302,7 +304,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	if err != nil {
 		return err
 	}
-	images, err := buildSettings(cfg.ControlRepo)
+	images, err := buildSettings(cfg.ControlRepoPath())
 	if err != nil {
 		return err
 	}
@@ -770,7 +772,13 @@ func promptControlRepoRemote(in *bufio.Reader, out io.Writer) (string, error) {
 	return remote, nil
 }
 
+// configureControlRepo makes sure the control repo has a checkout: cloned from
+// its URL when one is set, otherwise prompting for a path (and a remote to clone
+// when the path holds no checkout).
 func configureControlRepo(cfg *config.Config, in *bufio.Reader, out io.Writer) error {
+	if cfg.ControlRepoURL != "" {
+		return checkoutControlRepo(context.Background(), *cfg, out)
+	}
 	if cfg.ControlRepo == "" {
 		path, err := promptControlRepo(in, out)
 		if err != nil {
@@ -784,6 +792,25 @@ func configureControlRepo(cfg *config.Config, in *bufio.Reader, out io.Writer) e
 	}
 	cfg.ControlRepo = absolutePath
 	return ensureControlRepo(cfg.ControlRepo, in, out)
+}
+
+// checkoutControlRepo clones or replaces the checkout at the configured path
+// from the configured URL, and warns about a URL that differs from the saved
+// one and about a checkout it replaced.
+func checkoutControlRepo(ctx context.Context, cfg config.Config, out io.Writer) error {
+	if warning := cfg.ControlRepoURLWarning(); warning != "" {
+		fmt.Fprintln(out, "[control-repo] Warning: "+warning)
+	}
+	path := cfg.ControlRepoPath()
+	replaced, err := controlrepo.EnsureCheckout(ctx, path, cfg.ControlRepoURL)
+	if err != nil {
+		return err
+	}
+	if replaced != "" {
+		fmt.Fprintf(out, "[control-repo] Warning: the checkout at %s was a clone of %s; it was replaced with a clone of %s.\n",
+			path, replaced, cfg.ControlRepoURL)
+	}
+	return nil
 }
 
 func ensureControlRepo(path string, in *bufio.Reader, out io.Writer) error {
@@ -825,7 +852,7 @@ func queueLimit(cfg config.Config) int {
 
 func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  `+product.Name+` -w <workspace> [--control-repo PATH]
+  `+product.Name+` -w <workspace> [--control-repo PATH] [--control-repo-url URL]
   `+product.Name+` version
   `+product.Name+` validate <pipeline.yaml>
   `+product.Name+` -w <workspace> setup docker [flags]
@@ -912,6 +939,11 @@ Flags:
   --status-api-url URL      Upstream status API for --status-surface page
   --status-api-token-env NAME
                             Environment variable with the upstream API token
+  --control-repo-url URL    Control repo's Git URL, cloned into <workspace>/control
+                            when there is no checkout (or `+product.EnvControlRepoURL+`)
+
+With no control repo configured, serve with the ui component shows a setup
+page instead: paste the control repo's URL and the setup code from the log.
 
 Examples:
   `+product.Name+` serve

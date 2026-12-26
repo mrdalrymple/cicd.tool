@@ -179,8 +179,8 @@ func runMaintenance(args []string, workspaceArg string, out io.Writer, lookup co
 		return err
 	}
 	var control reliabilitySource
-	if cfg.ControlRepo != "" {
-		opened, err := controlrepo.Open(cfg.ControlRepo)
+	if cfg.ControlRepoConfigured() {
+		opened, err := controlrepo.Open(cfg.ControlRepoPath())
 		if err != nil {
 			return err
 		}

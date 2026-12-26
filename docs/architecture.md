@@ -78,6 +78,8 @@ Workspace-local defaults:
 - Conditional integrations: prompt for registry credentials, proxy/custom CA settings, PostgreSQL, Kubernetes, or worker registration only when the chosen workflow requires them.
 - Kubernetes and remote worker pools: optional advanced configuration, requested only when the user selects those backends.
 
+A server that starts with no control repo (no path and no URL) and runs the `ui` component serves a setup page in place of everything else: the HTTP server keeps its port while its handler is swapped from the setup handler to the full one, once the submitted URL is cloned, validated and saved to `config.yaml`. The components that need the control repo are built only then. This keeps a container deployment headless: it can start with nothing but a workspace volume, or with `CICD_CONTROL_REPO_URL` set.
+
 The workspace path is provided with `-w`/`--workspace` or through `CICD_WORKSPACE`. The setup flow should be resumable: gather settings incrementally, persist safe selections in the workspace, and validate a configured backend when it is first selected or used. Do not silently substitute a backend when configuration is invalid.
 
 ## Main runtime flow

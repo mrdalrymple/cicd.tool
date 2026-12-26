@@ -1,0 +1,75 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Set up - __PRODUCT__</title>
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+form{display:grid;gap:.5rem;max-width:40rem}
+label{font-weight:600}
+input{padding:.35rem .5rem}
+button{justify-self:start;padding:.35rem 1rem}
+code{font-size:.9rem}
+</style></head><body><!--nav--><main>
+<h1>Not configured yet</h1>
+<p>This server has no control repo, the Git repository that says which repositories are built and how.
+Builds, packages and the API wait until one is set.</p>
+<form id="setup">
+<label for="url">Control repo Git URL</label>
+<input id="url" name="url" type="text" required autocomplete="off" spellcheck="false"
+  placeholder="https://github.com/owner/control.git">
+<label for="code">Setup code</label>
+<input id="code" name="code" type="password" required autocomplete="off">
+<p class="metadata">The setup code is printed in this server's log when it starts unconfigured
+(<code>docker logs</code> or <code>kubectl logs</code>). It works once.</p>
+<button id="submit" type="submit">Clone and start</button>
+</form>
+<p id="error" class="build-error" role="status"></p>
+<p class="metadata">The URL is saved to the workspace <code>config.yaml</code> and used on every start.
+A <code>--control-repo-url</code> flag or the <code>__ENV_CONTROL_REPO_URL__</code> environment variable
+overrides it. Only public repositories can be cloned this way for now.</p>
+<script>
+const form = document.getElementById('setup');
+const error = document.getElementById('error');
+const submit = document.getElementById('submit');
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  error.textContent = '';
+  submit.disabled = true;
+  submit.textContent = 'Cloning...';
+  try {
+    const response = await fetch('/api/setup', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url: form.url.value, code: form.code.value}),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(body.error || response.statusText);
+    }
+    submit.textContent = 'Starting...';
+    waitUntilStarted();
+  } catch (failure) {
+    error.textContent = failure.message;
+    submit.disabled = false;
+    submit.textContent = 'Clone and start';
+  }
+});
+// The setup page answers /api/setup until the server has started everything
+// else; then that path is gone and the Builds page is served instead.
+async function waitUntilStarted() {
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    let response;
+    try {
+      response = await fetch('/api/setup');
+    } catch (failure) {
+      error.textContent = 'The server stopped while starting; see its log.';
+      return;
+    }
+    if (response.status !== 200) {
+      window.location.assign('/');
+      return;
+    }
+  }
+}
+</script>
+</main></body></html>
