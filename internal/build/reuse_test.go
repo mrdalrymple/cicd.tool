@@ -163,3 +163,47 @@ func TestReuseAtTheDefaultBranchHeadMovesTheVersionLabel(t *testing.T) {
 		t.Fatalf("stage runs %v, want one", f.docker.runs)
 	}
 }
+
+func TestRebuildBuildsAgainWithAMarkedIdentity(t *testing.T) {
+	f := newReuseFixture(t, "")
+	first := f.trigger(t)
+	rebuild := func() Run {
+		t.Helper()
+		run, err := f.service.TriggerRequest(context.Background(), TriggerRequest{
+			RepositoryURL: f.repo.URL, Commit: f.commit, RebuildReason: " base image patched "})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	second, third := rebuild(), rebuild()
+	if len(f.docker.runs) != 3 {
+		t.Fatalf("stage runs %v, want every rebuild to build", f.docker.runs)
+	}
+	for _, run := range []Run{second, third} {
+		if run.ReusedRun != "" || run.RebuildReason != "base image patched" || run.BaseIdentity != first.EffectiveIdentity {
+			t.Fatalf("rebuild = %+v, want a build with the reason and the first run's base identity", run)
+		}
+	}
+	if second.EffectiveIdentity == first.EffectiveIdentity || third.EffectiveIdentity == second.EffectiveIdentity {
+		t.Fatalf("identities %s %s %s, want every rebuild distinct", first.EffectiveIdentity, second.EffectiveIdentity, third.EffectiveIdentity)
+	}
+	if first.BaseIdentity != first.EffectiveIdentity {
+		t.Fatalf("ordinary run base %s effective %s, want them equal", first.BaseIdentity, first.EffectiveIdentity)
+	}
+	// An ordinary trigger afterwards reuses the newest build, the last rebuild.
+	if next := f.trigger(t); next.ReusedRun != third.ID {
+		t.Fatalf("next run reused %q, want the newest rebuild %s", next.ReusedRun, third.ID)
+	}
+}
+
+func TestRebuildNeedsAReason(t *testing.T) {
+	for _, reason := range []string{"  ", "two\nlines", strings.Repeat("x", maxRebuildReason+1)} {
+		if _, err := CheckRebuildReason(reason); err == nil {
+			t.Errorf("reason %q accepted", reason)
+		}
+	}
+	if reason, err := CheckRebuildReason("  signer renewed "); err != nil || reason != "signer renewed" {
+		t.Fatalf("reason = %q, %v", reason, err)
+	}
+}

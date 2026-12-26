@@ -31,6 +31,11 @@ type Manifest struct {
 	// the steps see.
 	BuildVersion string               `json:"build_version,omitempty"`
 	Packages     []ManifestDependency `json:"packages,omitempty"`
+	// Rebuild is set only on a build someone asked for again although the
+	// same inputs had built: it holds that run's own ID, so every rebuild is
+	// a distinct build that deduplication never skips. Without it the field
+	// is left out, so ordinary fingerprints are unchanged.
+	Rebuild string `json:"rebuild,omitempty"`
 }
 
 // ManifestDependency is one package placed in a build's inbox, as resolved.

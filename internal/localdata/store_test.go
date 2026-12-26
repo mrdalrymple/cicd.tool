@@ -436,6 +436,13 @@ func TestBuiltRunsFindsSucceededBuildsOfAnIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A run recorded before base identities existed is matched on its
+	// effective identity; a rebuild is matched on its base identity.
+	if err := store.SaveRun(ctx, build.Run{ID: "rebuild", Repository: "git:1", Commit: "abc", Status: "succeeded",
+		Trigger: "manual", StartedAt: start.Add(time.Minute), EffectiveIdentity: "sha256:marked",
+		BaseIdentity: "sha256:1", RebuildReason: "base image patched"}); err != nil {
+		t.Fatal(err)
+	}
 	save("older", "succeeded", "sha256:1", "", 0)
 	save("newer", "succeeded", "sha256:1", "", 2)
 	save("failed", "failed", "sha256:1", "", 3)
@@ -450,8 +457,11 @@ func TestBuiltRunsFindsSucceededBuildsOfAnIdentity(t *testing.T) {
 	for _, run := range built {
 		ids = append(ids, run.ID)
 	}
-	if strings.Join(ids, ",") != "newer,older" {
-		t.Fatalf("built runs = %v, want newer,older", ids)
+	if strings.Join(ids, ",") != "newer,rebuild,older" {
+		t.Fatalf("built runs = %v, want newer,rebuild,older", ids)
+	}
+	if built[1].RebuildReason != "base image patched" || built[1].BaseIdentity != "sha256:1" {
+		t.Fatalf("rebuild read back as %+v", built[1])
 	}
 	runs, err := store.Runs(ctx, "reuse")
 	if err != nil || len(runs) != 1 || runs[0].ReusedRun != "newer" {

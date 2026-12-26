@@ -55,6 +55,7 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 </div>
 <section id="builds-section" hidden><h2>Builds for <code id="selected-commit"></code></h2>
 <button id="start-build" type="button" hidden>Build this commit</button>
+<button id="rebuild" type="button" hidden title="Build these inputs again even though they built before. Asks for a reason, which is recorded on the build.">Build again anyway</button>
 <p id="builds-status" role="status"></p><div id="builds"></div></section>
 <script src="/assets/app.js"></script>
 <script>
@@ -74,6 +75,7 @@ const buildsSection = document.getElementById('builds-section');
 const buildsStatus = document.getElementById('builds-status');
 const builds = document.getElementById('builds');
 const startBuildButton = document.getElementById('start-build');
+const rebuildButton = document.getElementById('rebuild');
 let repositories = [];
 let selectedRepository;
 let selectedBranch = '';
@@ -109,6 +111,8 @@ function clearBuilds() {
   selectedCommitSHA = '';
   startBuildButton.hidden = true;
   startBuildButton.disabled = false;
+  rebuildButton.hidden = true;
+  rebuildButton.disabled = false;
   buildsStatus.textContent = '';
   builds.replaceChildren();
 }
@@ -346,7 +350,8 @@ function showCommitBuilds(sha, data) {
   if (icon) setBuildIcon(icon, status);
   showBuilds(builds, data.builds, true);
   startBuildButton.hidden = data.active || data.builds.length > 0;
-  if (!data.active) startBuildButton.disabled = false;
+  rebuildButton.hidden = data.active || data.builds.length === 0;
+  if (!data.active) startBuildButton.disabled = rebuildButton.disabled = false;
   const again = data.builds.length ? 'A new build of this commit' : 'This build';
   if (data.state === 'blocked') {
     buildsStatus.textContent = again + ' is blocked. Retry or dismiss it at the top of the page.';
@@ -358,14 +363,18 @@ function showCommitBuilds(sha, data) {
     buildsStatus.textContent = data.builds.length ? '' : 'No builds recorded for this commit.';
   }
 }
-async function enqueueBuild(sha, request) {
-  startBuildButton.disabled = true;
+// enqueueBuild queues a build of a commit; a rebuild reason builds it again
+// even if the same inputs already built.
+async function enqueueBuild(sha, request, rebuildReason) {
+  startBuildButton.disabled = rebuildButton.disabled = true;
   buildsStatus.textContent = 'Queueing build...';
+  const body = {repository_url: selectedRepository.URL, commit: sha};
+  if (rebuildReason !== undefined) body.rebuild_reason = rebuildReason;
   try {
     const response = await fetch('/api/builds', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({repository_url: selectedRepository.URL, commit: sha})
+      body: JSON.stringify(body)
     });
     if (!response.ok) {
       if (response.status === 409) {
@@ -378,18 +387,29 @@ async function enqueueBuild(sha, request) {
     }
     if (request !== buildRequest) return;
     buildsStatus.textContent = 'Build queued.';
-    startBuildButton.hidden = true;
+    startBuildButton.hidden = rebuildButton.hidden = true;
     buildsWatch.refresh();
   } catch (cause) {
     if (request !== buildRequest) return;
     buildsStatus.textContent = 'Could not start build: ' + cause.message;
-    startBuildButton.disabled = false;
+    startBuildButton.disabled = rebuildButton.disabled = false;
   }
 }
 startBuildButton.addEventListener('click', () => {
   if (selectedRepository && selectedCommitSHA) {
     enqueueBuild(selectedCommitSHA, buildRequest);
   }
+});
+rebuildButton.addEventListener('click', () => {
+  if (!selectedRepository || !selectedCommitSHA) return;
+  const reason = window.prompt('These inputs built before, so a normal build would reuse that build. ' +
+    'Why build them again? The reason is recorded on the build.');
+  if (reason === null) return;
+  if (!reason.trim()) {
+    buildsStatus.textContent = 'A rebuild needs a reason.';
+    return;
+  }
+  enqueueBuild(selectedCommitSHA, buildRequest, reason.trim());
 });
 const blockedSection = document.getElementById('blocked');
 let blockedWatch;

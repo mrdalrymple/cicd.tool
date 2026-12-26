@@ -721,7 +721,7 @@ func (*memoryStore) IndexPackage(context.Context, packagestore.Package) error { 
 func (s *memoryStore) BuiltRuns(_ context.Context, identity string) ([]Run, error) {
 	var built []Run
 	for _, run := range s.runs {
-		if identity != "" && run.EffectiveIdentity == identity && run.Status == "succeeded" && run.ReusedRun == "" {
+		if identity != "" && run.BaseIdentity == identity && run.Status == "succeeded" && run.ReusedRun == "" {
 			built = append(built, run)
 		}
 	}

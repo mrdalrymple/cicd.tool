@@ -678,3 +678,26 @@ func TestPolledCommitListShowsQueuedBuilds(t *testing.T) {
 		t.Fatalf("commits = %d %v %s", response.Code, response.Header(), response.Body.String())
 	}
 }
+
+func TestBuildRequestCarriesARebuildReason(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	post := func(queue *testQueue, reason string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		Handler{Store: testStore{}, Queue: queue}.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/builds",
+			strings.NewReader(`{"repository_url":"https://github.com/acme/tool.git","commit":"`+commit+`","rebuild_reason":`+reason+`}`)))
+		return response
+	}
+	queue := &testQueue{}
+	if response := post(queue, `"  base image patched "`); response.Code != http.StatusAccepted {
+		t.Fatalf("rebuild response = %d %q", response.Code, response.Body.String())
+	}
+	if len(queue.requests) != 1 || queue.requests[0].RebuildReason != "base image patched" {
+		t.Fatalf("queued %+v, want the trimmed reason", queue.requests)
+	}
+	for _, reason := range []string{`""`, `"  "`, `"two\nlines"`} {
+		queue := &testQueue{}
+		if response := post(queue, reason); response.Code != http.StatusBadRequest || len(queue.requests) != 0 {
+			t.Errorf("reason %s: response %d, queued %d; want it refused", reason, response.Code, len(queue.requests))
+		}
+	}
+}

@@ -275,10 +275,34 @@ func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.Lo
 }
 
 func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
-	if len(args) != 2 {
-		return fmt.Errorf("usage: " + product.Name + " -w <workspace> run <repository-url> <ref>")
+	usage := fmt.Errorf("usage: " + product.Name + " -w <workspace> run <repository-url> <ref> [--rebuild <reason>]")
+	var positional []string
+	rebuild, rebuildReason := false, ""
+	for index := 0; index < len(args); index++ {
+		switch argument := args[index]; {
+		case argument == "--rebuild":
+			if index+1 >= len(args) {
+				return usage
+			}
+			index++
+			rebuild, rebuildReason = true, args[index]
+		case strings.HasPrefix(argument, "--rebuild="):
+			rebuild, rebuildReason = true, strings.TrimPrefix(argument, "--rebuild=")
+		default:
+			positional = append(positional, argument)
+		}
 	}
-	repositoryURL, commit := args[0], args[1]
+	if len(positional) != 2 {
+		return usage
+	}
+	if rebuild {
+		reason, err := build.CheckRebuildReason(rebuildReason)
+		if err != nil {
+			return err
+		}
+		rebuildReason = reason
+	}
+	repositoryURL, commit := positional[0], positional[1]
 	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
 	if err != nil {
 		return err
@@ -318,7 +342,9 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		fmt.Fprintf(out, "Resolved %s to %s\n", commit, resolved)
 		commit = resolved
 	}
-	run, err := service.Trigger(context.Background(), repositoryURL, commit, "manual")
+	run, err := service.TriggerRequest(context.Background(), build.TriggerRequest{
+		RepositoryURL: repositoryURL, Commit: commit, Trigger: "manual", RebuildReason: rebuildReason,
+	})
 	if run.ID != "" {
 		fmt.Fprintf(out, "Run %s: %s (%s)\n", run.ID, run.Status, run.Commit)
 		if run.ReusedRun != "" {
@@ -381,6 +407,9 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 		}
 		if run.ReusedRun != "" {
 			fmt.Fprintf(out, "  reused: run %s (same inputs; nothing was built)\n", run.ReusedRun)
+		}
+		if run.RebuildReason != "" {
+			fmt.Fprintf(out, "  rebuild: %s\n", run.RebuildReason)
 		}
 		stages, err := store.Stages(context.Background(), run.ID)
 		if err != nil {
@@ -745,7 +774,7 @@ func printUsage(out io.Writer) {
   `+product.Name+` -w <workspace> setup docker [flags]
   `+product.Name+` [-w <workspace>] status [category]
   `+product.Name+` -w <workspace> repo <add|refresh|list> [github-url]
-  `+product.Name+` -w <workspace> run <repository-url> <ref>
+  `+product.Name+` -w <workspace> run <repository-url> <ref> [--rebuild <reason>]
   `+product.Name+` -w <workspace> runs [run-id]
   `+product.Name+` -w <workspace> package <list|label|transfer>
   `+product.Name+` -w <workspace> secret <set|delete|list>

@@ -306,6 +306,7 @@ function buildCard(build, linkToPage) {
     reused.append(link, ', which built the same inputs. Nothing was built.');
     card.append(reused);
   }
+  if (build.run.RebuildReason) card.append(element('p', 'metadata', 'Rebuilt on request: ' + build.run.RebuildReason));
   if (build.link_error) card.append(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
   if (build.run.Error) card.append(element('p', 'build-error', 'Build error: ' + build.run.Error));
   if (build.run.EffectiveIdentity) card.append(element('p', '', 'Effective identity: ' + build.run.EffectiveIdentity));

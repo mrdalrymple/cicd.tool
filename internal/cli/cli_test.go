@@ -1022,3 +1022,24 @@ func TestExecutionBackendFollowsTheConfiguredBackend(t *testing.T) {
 		t.Fatalf("kubernetes backend = %+v, want pods in the configured context and namespace with Docker building images", cluster)
 	}
 }
+
+func TestRunCommandChecksTheRebuildReasonFirst(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	for args, want := range map[string][]string{
+		"blank reason":   {"run", "https://github.com/acme/tool.git", commit, "--rebuild", "  "},
+		"missing reason": {"run", "https://github.com/acme/tool.git", commit, "--rebuild"},
+		"equals form":    {"run", "https://github.com/acme/tool.git", commit, "--rebuild="},
+	} {
+		err := Run(want, strings.NewReader(""), &bytes.Buffer{},
+			testEnv(map[string]string{product.EnvWorkspace: t.TempDir()}))
+		if err == nil || strings.Contains(err.Error(), product.EnvControlRepo) {
+			t.Errorf("%s: error = %v, want the reason refused before anything else", args, err)
+		}
+	}
+	// A valid reason gets as far as the missing control repo.
+	err := Run([]string{"run", "--rebuild", "base image patched", "https://github.com/acme/tool.git", commit},
+		strings.NewReader(""), &bytes.Buffer{}, testEnv(map[string]string{product.EnvWorkspace: t.TempDir()}))
+	if err == nil || !strings.Contains(err.Error(), product.EnvControlRepo) {
+		t.Fatalf("error = %v, want the missing control repo", err)
+	}
+}

@@ -36,14 +36,14 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 		retry = 1
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO build_queue
-		(event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,status,created_at)
-		SELECT ?,?,?,?,?,?,?,'queued',?
+		(event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,status,created_at)
+		SELECT ?,?,?,?,?,?,?,?,'queued',?
 		WHERE (SELECT COUNT(*) FROM build_queue WHERE status IN ('queued','blocked')) < ?
 		AND NOT EXISTS (SELECT 1 FROM build_queue
 			WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked'))
 		ON CONFLICT(event_id) DO NOTHING`,
 		request.EventID, request.RepositoryURL, request.Ref, request.Commit, request.EventType,
-		request.Trigger, retry, time.Now().UTC().Format(time.RFC3339Nano), maxQueued,
+		request.Trigger, retry, request.RebuildReason, time.Now().UTC().Format(time.RFC3339Nano), maxQueued,
 		request.RepositoryURL, request.Commit)
 	if err != nil {
 		return false, fmt.Errorf("enqueue build: %w", err)
@@ -129,12 +129,13 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 		finished_at='',attempts=attempts+1
 		WHERE id=(SELECT id FROM build_queue WHERE status='queued' ORDER BY id LIMIT 1)
 		AND status='queued'
-		RETURNING id,event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,attempts`,
+		RETURNING id,event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,attempts,rebuild_reason`,
 		workerID, token, leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), nowText)
 	var job BuildJob
 	var retry int
 	err = row.Scan(&job.ID, &job.Request.EventID, &job.Request.RepositoryURL, &job.Request.Ref,
-		&job.Request.Commit, &job.Request.EventType, &job.Request.Trigger, &retry, &job.Attempts)
+		&job.Request.Commit, &job.Request.EventType, &job.Request.Trigger, &retry, &job.Attempts,
+		&job.Request.RebuildReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BuildJob{}, false, nil
 	}

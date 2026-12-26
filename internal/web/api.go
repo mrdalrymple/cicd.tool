@@ -335,6 +335,9 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 	var input struct {
 		RepositoryURL string `json:"repository_url"`
 		Commit        string `json:"commit"`
+		// RebuildReason, when present, builds the commit again even if the
+		// same inputs already built. It must not be blank.
+		RebuildReason *string `json:"rebuild_reason"`
 	}
 	if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
 		http.Error(writer, "invalid JSON request", http.StatusBadRequest)
@@ -350,6 +353,14 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 		RepositoryURL: input.RepositoryURL,
 		Commit:        input.Commit,
 		Trigger:       "web",
+	}
+	if input.RebuildReason != nil {
+		reason, err := build.CheckRebuildReason(*input.RebuildReason)
+		if err != nil {
+			http.Error(writer, err.Error(), http.StatusBadRequest)
+			return
+		}
+		triggerRequest.RebuildReason = reason
 	}
 	added, err := h.Queue.EnqueueBuild(request.Context(), triggerRequest, h.QueueLimit)
 	if err != nil {

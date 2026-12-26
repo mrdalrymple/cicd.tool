@@ -127,6 +127,9 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE runs ADD COLUMN effective_identity TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN build_version TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN reused_run TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN base_identity TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE build_queue ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE stage_runs ADD COLUMN phases_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,
@@ -138,11 +141,19 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			}
 		}
 	}
-	// Needs the migrated columns, so it comes after them.
-	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS runs_identity
-		ON runs(effective_identity) WHERE status='succeeded' AND reused_run=''`); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("initialize build cache schema: %w", err)
+	// These need the migrated columns, so they come after them. Runs recorded
+	// before rebuilds existed have no base identity; their effective identity
+	// stands in for it.
+	for _, statement := range []string{
+		`CREATE INDEX IF NOT EXISTS runs_identity
+			ON runs(effective_identity) WHERE status='succeeded' AND reused_run=''`,
+		`CREATE INDEX IF NOT EXISTS runs_base_identity
+			ON runs(base_identity) WHERE status='succeeded' AND reused_run=''`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("initialize build cache schema: %w", err)
+		}
 	}
 	return &Store{db: db}, nil
 }
@@ -276,13 +287,14 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runs
 		(`+runColumns+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
 		finished_at=excluded.finished_at,error=excluded.error,attempts=excluded.attempts,
 		effective_identity=excluded.effective_identity,build_version=excluded.build_version,
-		reused_run=excluded.reused_run`,
+		reused_run=excluded.reused_run,base_identity=excluded.base_identity,
+		rebuild_reason=excluded.rebuild_reason`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
 		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
-		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun)
+		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun, run.BaseIdentity, run.RebuildReason)
 	if err != nil {
 		return fmt.Errorf("save run %q: %w", run.ID, err)
 	}
@@ -328,15 +340,17 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 	return scanRuns(rows, "runs")
 }
 
-// BuiltRuns returns the succeeded runs with an effective identity that built
-// their outputs themselves (not reuses of another run), newest first.
+// BuiltRuns returns the succeeded runs with a base identity that built their
+// outputs themselves (not reuses of another run), newest first. Rebuilds count:
+// their base identity is that of the inputs they built again.
 func (s *Store) BuiltRuns(ctx context.Context, identity string) ([]build.Run, error) {
 	if identity == "" {
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs
-		WHERE effective_identity=? AND status='succeeded' AND reused_run=''
-		ORDER BY julianday(started_at) DESC`, identity)
+		WHERE status='succeeded' AND reused_run=''
+		AND (base_identity=? OR (base_identity='' AND effective_identity=?))
+		ORDER BY julianday(started_at) DESC`, identity, identity)
 	if err != nil {
 		return nil, fmt.Errorf("find builds with identity %q: %w", identity, err)
 	}
@@ -344,7 +358,7 @@ func (s *Store) BuiltRuns(ctx context.Context, identity string) ([]build.Run, er
 }
 
 // runColumns are the columns of a run, in the order scanRuns reads them.
-const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run`
+const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason`
 
 // scanRuns reads and closes rows selected with runColumns.
 func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
@@ -354,7 +368,8 @@ func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
 		var run build.Run
 		var started, finished string
 		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
-			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun); err != nil {
+			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun,
+			&run.BaseIdentity, &run.RebuildReason); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		var err error

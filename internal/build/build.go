@@ -80,6 +80,29 @@ type TriggerRequest struct {
 	EventType     string
 	Trigger       string
 	Retry         bool
+	// RebuildReason, when set, builds the commit even if the same inputs have
+	// already built, and is recorded on the run. Check it with
+	// CheckRebuildReason first.
+	RebuildReason string
+}
+
+// maxRebuildReason bounds a rebuild reason, which is shown on build pages.
+const maxRebuildReason = 500
+
+// CheckRebuildReason returns a rebuild reason ready to record, or an error
+// saying why it cannot be used. A rebuild always needs a reason.
+func CheckRebuildReason(reason string) (string, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return "", fmt.Errorf("a rebuild needs a reason, such as the input that changed outside the build's identity")
+	}
+	if len(reason) > maxRebuildReason {
+		return "", fmt.Errorf("the rebuild reason is longer than %d characters", maxRebuildReason)
+	}
+	if strings.ContainsFunc(reason, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		return "", fmt.Errorf("the rebuild reason must be a single line of text")
+	}
+	return reason, nil
 }
 
 type QueueStats struct {
@@ -143,6 +166,13 @@ type Run struct {
 	// building, because both have the same effective identity. A reuse runs no
 	// stages; it is empty for a run that built.
 	ReusedRun string
+	// BaseIdentity is the effective identity without a rebuild marker, which
+	// is what deduplication matches. It equals EffectiveIdentity except on a
+	// rebuild.
+	BaseIdentity string
+	// RebuildReason says why someone asked for this build although the same
+	// inputs had built; empty for an ordinary build.
+	RebuildReason string
 }
 
 type StageRun struct {
@@ -211,8 +241,8 @@ type Store interface {
 	ClaimDelivery(context.Context, string) (bool, error)
 	SaveRunPackage(context.Context, RunPackage) error
 	IndexPackage(context.Context, packagestore.Package) error
-	// BuiltRuns returns the succeeded runs with an effective identity that
-	// built their outputs themselves, newest first.
+	// BuiltRuns returns the succeeded runs with a base identity that built
+	// their outputs themselves (rebuilds included), newest first.
 	BuiltRuns(ctx context.Context, identity string) ([]Run, error)
 	// RunPackages returns what a run consumed and published.
 	RunPackages(ctx context.Context, runID string) ([]RunPackage, error)
@@ -437,6 +467,11 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		StartedAt:  started,
 		Attempts:   1,
 	}
+	if request.RebuildReason != "" {
+		if run.RebuildReason, err = CheckRebuildReason(request.RebuildReason); err != nil {
+			return Run{}, err
+		}
+	}
 	if request.Retry {
 		if runs, runErr := s.Store.Runs(ctx, ""); runErr == nil {
 			for _, previous := range runs {
@@ -457,17 +492,19 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 			return Run{}, errors.Join(prepareErr, prepared.remove())
 		}
 		if prepareErr == nil {
-			run.EffectiveIdentity, prepareErr = NewManifest(repo.ID, run.Commit, run.Version, prepared.dependencies).Fingerprint()
+			run.BaseIdentity, run.EffectiveIdentity, prepareErr = identities(repo, run, prepared)
 		}
 	}
-	if prepareErr == nil {
-		original, published, err := s.findReusable(ctx, run.EffectiveIdentity, prepared.spec)
+	if prepareErr == nil && run.RebuildReason == "" {
+		original, published, err := s.findReusable(ctx, run.BaseIdentity, prepared.spec)
 		if err != nil {
 			return Run{}, errors.Join(err, prepared.remove())
 		}
 		if original != nil {
 			return s.reuse(ctx, repo, prepared, run, *original, published)
 		}
+	}
+	if prepareErr == nil {
 		// Check every engine before recording the run, so an outage never
 		// leaves a failed build or half-run pipeline behind. A reuse needs none.
 		if err := s.checkStageEngines(ctx, prepared); err != nil {
@@ -501,7 +538,19 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	return run, err
 }
 
-// findReusable returns the newest earlier run with this effective identity
+// identities fingerprints a run's inputs: the base identity, and the effective
+// identity, which a rebuild marks with its own run ID.
+func identities(repo Repository, run Run, prepared preparedRun) (base, effective string, err error) {
+	manifest := NewManifest(repo.ID, run.Commit, run.Version, prepared.dependencies)
+	if base, err = manifest.Fingerprint(); err != nil || run.RebuildReason == "" {
+		return base, base, err
+	}
+	manifest.Rebuild = run.ID
+	effective, err = manifest.Fingerprint()
+	return base, effective, err
+}
+
+// findReusable returns the newest earlier run with this base identity
 // whose published packages are all still stored, and those packages. It
 // returns nil when there is none, so the commit is built.
 func (s *Service) findReusable(ctx context.Context, identity string, spec *pipeline.Pipeline) (*Run, []RunPackage, error) {

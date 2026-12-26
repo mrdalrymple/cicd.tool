@@ -349,6 +349,14 @@ Every package the build publishes takes its version, so leave `version` out of `
 
 A build of inputs that already built successfully is not built again. When a trigger's effective identity (the commit, its version and the digests of the packages it consumes) matches an earlier succeeded build, the new run reuses that build's packages: it runs no stages and finishes at once, and if the commit is now the default branch's head it moves the version labels to the earlier packages. The build page and `cicd runs` show which run was reused. A failed run is never reused, and neither is a build whose packages are no longer in the package store; those commits build again. A changed dependency makes a new identity, so the commit builds again.
 
+To build the same inputs again anyway, for example after a base image or tool changed in a way the identity does not track, give a reason. It is required, recorded on the build and shown with it:
+
+```text
+cicd -w <workspace> run <repository-url> <ref> --rebuild "base image patched"
+```
+
+On the build page, use **Build again anyway** on a commit that has builds; the API takes `rebuild_reason` in `POST /api/builds`. Later ordinary triggers reuse the newest build, so after a rebuild they reuse the rebuild.
+
 ### Storage and downloads
 
 The control repo's `repositories.yaml` sets how package files are stored and downloaded, to trade compute against storage space. Without it, files are stored loose.

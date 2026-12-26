@@ -279,3 +279,21 @@ func TestBuildJobStatesCoverOneRepository(t *testing.T) {
 		t.Fatalf("states = %v, %v", states, err)
 	}
 }
+
+func TestBuildQueueKeepsTheRebuildReason(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	request := build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool.git", Commit: "commit-a",
+		Trigger: "web", RebuildReason: "base image patched"}
+	if added, err := store.EnqueueBuild(ctx, request, 1); err != nil || !added {
+		t.Fatalf("enqueue = %v, %v", added, err)
+	}
+	job, claimed, err := store.ClaimBuildJob(ctx, "worker", time.Minute)
+	if err != nil || !claimed || job.Request.RebuildReason != "base image patched" {
+		t.Fatalf("claimed %v %+v err=%v; want the reason kept", claimed, job.Request, err)
+	}
+}
