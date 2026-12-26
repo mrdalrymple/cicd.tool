@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -136,6 +137,10 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		// An inline job is a build the run command performs itself. It holds the
 		// commit's slot like a worker's job, but no worker may ever take it.
 		`ALTER TABLE build_queue ADD COLUMN inline INTEGER NOT NULL DEFAULT 0`,
+		// The repository's normalized URL, which decides that two jobs are for
+		// the same repository: a webhook names it by its clone URL, polling and
+		// the UI by its registered URL.
+		`ALTER TABLE build_queue ADD COLUMN repository_key TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE stage_runs ADD COLUMN phases_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,
@@ -146,6 +151,10 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 				return nil, fmt.Errorf("migrate build cache schema: %w", err)
 			}
 		}
+	}
+	if err := backfillRepositoryKeys(ctx, db); err != nil {
+		db.Close()
+		return nil, err
 	}
 	// These need the migrated columns, so they come after them. Runs recorded
 	// before rebuilds existed have no base identity; their effective identity
@@ -813,4 +822,32 @@ func timeText(value time.Time) string {
 		return ""
 	}
 	return value.UTC().Format(time.RFC3339Nano)
+}
+
+// backfillRepositoryKeys sets the repository key of queue jobs recorded before
+// the key existed.
+func backfillRepositoryKeys(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT repository_url FROM build_queue WHERE repository_key=''`)
+	if err != nil {
+		return fmt.Errorf("find queue jobs without a repository key: %w", err)
+	}
+	var urls []string
+	for rows.Next() {
+		var url string
+		if err := rows.Scan(&url); err != nil {
+			rows.Close()
+			return fmt.Errorf("read queue job repository: %w", err)
+		}
+		urls = append(urls, url)
+	}
+	if err := errors.Join(rows.Close(), rows.Err()); err != nil {
+		return fmt.Errorf("list queue job repositories: %w", err)
+	}
+	for _, url := range urls {
+		if _, err := db.ExecContext(ctx, `UPDATE build_queue SET repository_key=? WHERE repository_url=? AND repository_key=''`,
+			build.NormalizeRepositoryURL(url), url); err != nil {
+			return fmt.Errorf("set the repository key of queue jobs for %q: %w", url, err)
+		}
+	}
+	return nil
 }

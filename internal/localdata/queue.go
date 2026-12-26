@@ -31,20 +31,25 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 		}
 		request.EventID = id
 	}
+	// An inline build whose command died still holds its slot until its lease
+	// is recovered; do it here too, so no worker needs to be running.
+	if err := s.recoverExpiredLeases(ctx, time.Now().UTC()); err != nil {
+		return false, err
+	}
 	retry := 0
 	if request.Retry {
 		retry = 1
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO build_queue
-		(event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,status,created_at)
-		SELECT ?,?,?,?,?,?,?,?,'queued',?
+		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,status,created_at)
+		SELECT ?,?,?,?,?,?,?,?,?,'queued',?
 		WHERE (SELECT COUNT(*) FROM build_queue WHERE status IN ('queued','blocked')) < ?
 		AND NOT EXISTS (SELECT 1 FROM build_queue
-			WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked'))
+			WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked'))
 		ON CONFLICT(event_id) DO NOTHING`,
-		request.EventID, request.RepositoryURL, request.Ref, request.Commit, request.EventType,
+		request.EventID, request.RepositoryURL, repositoryKey(request.RepositoryURL), request.Ref, request.Commit, request.EventType,
 		request.Trigger, retry, request.RebuildReason, time.Now().UTC().Format(time.RFC3339Nano), maxQueued,
-		request.RepositoryURL, request.Commit)
+		repositoryKey(request.RepositoryURL), request.Commit)
 	if err != nil {
 		return false, fmt.Errorf("enqueue build: %w", err)
 	}
@@ -71,12 +76,17 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 	return false, build.ErrQueueFull
 }
 
+// repositoryKey is the form of a repository URL that queue jobs are compared by.
+func repositoryKey(repositoryURL string) string {
+	return build.NormalizeRepositoryURL(repositoryURL)
+}
+
 func (s *Store) HasActiveBuild(ctx context.Context, repositoryURL, commit string) (bool, error) {
 	var active bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM build_queue
-		WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked')
-	)`, repositoryURL, commit).Scan(&active); err != nil {
+		WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked')
+	)`, repositoryKey(repositoryURL), commit).Scan(&active); err != nil {
 		return false, fmt.Errorf("check active build for repository %q commit %q: %w", repositoryURL, commit, err)
 	}
 	return active, nil
@@ -86,7 +96,7 @@ func (s *Store) HasActiveBuild(ctx context.Context, repositoryURL, commit string
 // queued, running, or blocked job.
 func (s *Store) BuildJobStates(ctx context.Context, repositoryURL string) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT commit_sha,status FROM build_queue
-		WHERE status IN ('queued','running','blocked') AND repository_url=?`, repositoryURL)
+		WHERE status IN ('queued','running','blocked') AND repository_key=?`, repositoryKey(repositoryURL))
 	if err != nil {
 		return nil, fmt.Errorf("list build jobs of %q: %w", repositoryURL, err)
 	}
@@ -196,15 +206,15 @@ func (s *Store) StartInlineBuild(ctx context.Context, request build.TriggerReque
 	nowText := now.Format(time.RFC3339Nano)
 	leaseUntil := now.Add(lease)
 	row := s.db.QueryRowContext(ctx, `INSERT INTO build_queue
-		(event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,status,
+		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,status,
 		 created_at,started_at,attempts,worker_id,lease_token,lease_until,lease_until_ms,inline)
-		SELECT ?,?,?,?,?,?,0,?,'running',?,?,1,?,?,?,?,1
+		SELECT ?,?,?,?,?,?,?,0,?,'running',?,?,1,?,?,?,?,1
 		WHERE NOT EXISTS (SELECT 1 FROM build_queue
-			WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked'))
+			WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked'))
 		RETURNING id`,
-		eventID, request.RepositoryURL, request.Ref, request.Commit, request.EventType, request.Trigger,
-		request.RebuildReason, nowText, nowText, holder, token, leaseUntil.Format(time.RFC3339Nano),
-		leaseUntil.UnixMilli(), request.RepositoryURL, request.Commit)
+		eventID, request.RepositoryURL, repositoryKey(request.RepositoryURL), request.Ref, request.Commit,
+		request.EventType, request.Trigger, request.RebuildReason, nowText, nowText, holder, token,
+		leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), repositoryKey(request.RepositoryURL), request.Commit)
 	job := BuildJob{Request: request, Attempts: 1, WorkerID: holder, LeaseToken: token}
 	job.Request.EventID = eventID
 	err = row.Scan(&job.ID)
@@ -236,8 +246,8 @@ func (s *Store) ActiveBuild(ctx context.Context, repositoryURL, commit string) (
 	var active ActiveBuild
 	var inline int
 	err := s.db.QueryRowContext(ctx, `SELECT status,trigger_source,inline FROM build_queue
-		WHERE repository_url=? AND commit_sha=? AND status IN ('queued','running','blocked')
-		ORDER BY id LIMIT 1`, repositoryURL, commit).Scan(&active.Status, &active.Trigger, &inline)
+		WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked')
+		ORDER BY id LIMIT 1`, repositoryKey(repositoryURL), commit).Scan(&active.Status, &active.Trigger, &inline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ActiveBuild{}, false, nil
 	}
@@ -349,8 +359,8 @@ func (s *Store) RetryBlockedBuild(ctx context.Context, repositoryURL, commit str
 	// created_at restarts so time spent blocked is not reported as queue wait.
 	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='queued',
 		created_at=?,finished_at='',last_error=''
-		WHERE status='blocked' AND repository_url=? AND commit_sha=?`,
-		time.Now().UTC().Format(time.RFC3339Nano), repositoryURL, commit)
+		WHERE status='blocked' AND repository_key=? AND commit_sha=?`,
+		time.Now().UTC().Format(time.RFC3339Nano), repositoryKey(repositoryURL), commit)
 	if err != nil {
 		return false, fmt.Errorf("retry blocked build: %w", err)
 	}
@@ -366,8 +376,8 @@ func (s *Store) RetryBlockedBuild(ctx context.Context, repositoryURL, commit str
 func (s *Store) DismissBlockedBuild(ctx context.Context, repositoryURL, commit string) (bool, error) {
 	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='cancelled',
 		finished_at=?,last_error='dismissed while blocked'
-		WHERE status='blocked' AND repository_url=? AND commit_sha=?`,
-		time.Now().UTC().Format(time.RFC3339Nano), repositoryURL, commit)
+		WHERE status='blocked' AND repository_key=? AND commit_sha=?`,
+		time.Now().UTC().Format(time.RFC3339Nano), repositoryKey(repositoryURL), commit)
 	if err != nil {
 		return false, fmt.Errorf("dismiss blocked build: %w", err)
 	}

@@ -359,7 +359,8 @@ function showCommitBuilds(sha, data) {
   rebuildCause = '';
   for (const build of data.builds) {
     if (build.run.Status === 'succeeded') { rebuildCause = 'succeeded'; break; }
-    if (build.run.Status === 'failed' && build.run.Failure && build.run.Failure.kind === 'build') {
+    if (build.run.Status === 'failed' && build.run.Failure && build.run.Failure.kind === 'build' &&
+        !build.run.PassedOnRetry) {
       rebuildCause = 'failed';
       break;
     }

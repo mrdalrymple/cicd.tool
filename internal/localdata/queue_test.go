@@ -368,3 +368,49 @@ func TestAnExpiredInlineBuildFailsAndFreesTheSlot(t *testing.T) {
 		t.Fatalf("the dead command's lease renewed: %v %v", owned, err)
 	}
 }
+
+func TestQueueSlotsIgnoreHowTheRepositoryURLIsSpelled(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	// A webhook names the clone URL; polling, the UI and the CLI the registered one.
+	webhook := build.TriggerRequest{RepositoryURL: "https://GitHub.com/acme/tool.git", Commit: "commit-a", EventID: "delivery", Trigger: "webhook"}
+	if added, err := store.EnqueueBuild(ctx, webhook, 5); err != nil || !added {
+		t.Fatalf("webhook enqueue = %v, %v", added, err)
+	}
+	registered := build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool", Commit: "commit-a", Trigger: "poll"}
+	if added, err := store.EnqueueBuild(ctx, registered, 5); err != nil || added {
+		t.Fatalf("poll enqueue of the same commit = %v, %v; want refused", added, err)
+	}
+	if _, err := store.StartInlineBuild(ctx, registered, "inline:host:1", time.Minute); !errors.Is(err, ErrBuildActive) {
+		t.Fatalf("inline build of the same commit: %v, want refused", err)
+	}
+	if states, err := store.BuildJobStates(ctx, "https://github.com/acme/tool/"); err != nil || states["commit-a"] != "queued" {
+		t.Fatalf("job states = %v, %v", states, err)
+	}
+}
+
+func TestEnqueueRecoversAnExpiredInlineBuild(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	request := build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool", Commit: "commit-a", Trigger: "manual"}
+	job, err := store.StartInlineBuild(ctx, request, "inline:host:1", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until_ms=0 WHERE id=?`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	web := request
+	web.Trigger = "web"
+	if added, err := store.EnqueueBuild(ctx, web, 5); err != nil || !added {
+		t.Fatalf("enqueue after the inline lease expired = %v, %v; want queued without a worker running", added, err)
+	}
+}

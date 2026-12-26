@@ -603,7 +603,7 @@ func (s *Service) findRepository(ctx context.Context, repositoryURL string) (Rep
 		return Repository{}, fmt.Errorf("find repository: %v; list repositories: %w", err, listErr)
 	}
 	for _, candidate := range repositories {
-		if normalizeRepositoryURL(candidate.URL) == normalizeRepositoryURL(repositoryURL) {
+		if NormalizeRepositoryURL(candidate.URL) == NormalizeRepositoryURL(repositoryURL) {
 			return candidate, nil
 		}
 	}
@@ -621,7 +621,8 @@ type outcome struct {
 // findOutcome looks through the earlier runs of these inputs, newest first. A
 // succeeded build whose packages are all still stored is reused. A build
 // failure (the pipeline's own) is repeated, unless a build succeeded after
-// it: those inputs passed, so they are not known to fail. Infrastructure and
+// it or it is marked passed on retry: those inputs passed, so they are not
+// known to fail. Infrastructure and
 // killed failures never count. With neither, the commit is built.
 func (s *Service) findOutcome(ctx context.Context, identity string, spec *pipeline.Pipeline) (outcome, error) {
 	if identity == "" {
@@ -644,7 +645,9 @@ func (s *Service) findOutcome(ctx context.Context, identity string, spec *pipeli
 			if usable {
 				return outcome{built: candidate, published: published}, nil
 			}
-		case !succeeded && candidate.Failure != nil && candidate.Failure.Kind == FailureBuild:
+		// A failure that passed on retry is known not to come from the inputs,
+		// even if the run that passed has since been deleted.
+		case !succeeded && candidate.Failure != nil && candidate.Failure.Kind == FailureBuild && candidate.PassedOnRetry == "":
 			return outcome{failed: candidate}, nil
 		}
 	}
@@ -1442,7 +1445,10 @@ func validCommit(commit string) bool {
 	return true
 }
 
-func normalizeRepositoryURL(value string) string {
+// NormalizeRepositoryURL is the form of a repository URL that compares equal
+// for every spelling of the same repository: a lower-case scheme and host, and
+// no trailing slash, ".git", query or fragment.
+func NormalizeRepositoryURL(value string) string {
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(value), "/"), ".git")

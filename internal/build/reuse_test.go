@@ -262,3 +262,23 @@ func TestRebuildNeedsAReason(t *testing.T) {
 		t.Fatalf("reason = %q, %v", reason, err)
 	}
 }
+
+func TestAFailureThatPassedOnRetryIsNotRepeated(t *testing.T) {
+	f := newReuseFixture(t, "")
+	f.docker.failStage = "build"
+	if _, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual"); err == nil {
+		t.Fatal("first run succeeded")
+	}
+	f.docker.failStage = ""
+	rebuild, err := f.service.TriggerRequest(context.Background(), TriggerRequest{
+		RepositoryURL: f.repo.URL, Commit: f.commit, RebuildReason: "flaky test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The run that passed is deleted; the link still says the inputs can pass.
+	delete(f.store.runs, rebuild.ID)
+	next := f.trigger(t)
+	if next.Status != "succeeded" || next.ReusedRun != "" || len(f.docker.runs) != 3 {
+		t.Fatalf("next run = %+v after stage runs %v, want a new build", next, f.docker.runs)
+	}
+}
