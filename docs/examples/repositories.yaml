@@ -17,7 +17,7 @@ source_links:
 
 # How package files are stored and downloaded (see "Storage and downloads").
 package_storage:
-  max_conversions: 4        # default: a quarter of the cores
+  max_conversions: 4        # may only lower the deployment's ceiling (default: a quarter of the cores)
   default:
     method: zip             # none (default), zip, or tar.zst
     level: 6                # zip 1-9, tar.zst 1-22; omit for the method's own

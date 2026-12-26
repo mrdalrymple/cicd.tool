@@ -6,6 +6,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 
 - [Develop locally on Windows](#develop-locally-on-windows)
 - [Control repo](#control-repo)
+- [Who owns which setting](#who-owns-which-setting)
 - [Image names](#image-names)
 - [Run components](#run-components)
 - [Webhooks and polling](#webhooks-and-polling)
@@ -62,6 +63,28 @@ source_links:
 `{path}` is the repository's path on the host without `.git`, and `{sha}` is required. A host without a pattern gets no link. If `repositories.yaml` cannot be read, builds are still shown, without links and with the reason.
 
 A target repository defines its build in `.cicd/pipeline.yaml` (see the [pipeline example](../examples.md); the format is still provisional). Before a build is queued, the app checks that the requested commit contains valid pipeline YAML and that its Dockerfile and build-context paths exist, and reports the missing file or syntax problem. Branches and commits are read through Git and cached as mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private ones, configure Git's credential helper or another supported Git credential mechanism.
+
+## Who owns which setting
+
+Settings come from two places with different owners (the rules are "Settings ownership" in [requirements.md](../requirements.md)):
+
+- **The deployment**: flags, environment variables and `<workspace>/config.yaml`, owned by whoever runs the server and its database. It decides what uses the server's resources and how long data is kept. Keep this file in the repository that stands up the server (Helm values, compose file, infrastructure repo), so a new deployment can be recreated from it.
+- **The control repo**: repositories, pipelines, credentials, images and package format, owned by the CI administrators.
+
+Where both can set something, the control repo can only narrow the deployment's value: a shorter retention, a lower limit, a feature switched off. A wider control-repo value is ignored and logged as a warning, because one control repo may serve deployments with different limits. A deployment can ignore the control repo for a setting altogether:
+
+```yaml
+# config.yaml
+ignore_control_repo: [reliability, package_storage.max_conversions]
+```
+
+`serve` logs each of these settings at startup with its value and source (`default`, `config.yaml` or `control repo`):
+
+```text
+[settings] package_storage.max_conversions: 2 (default)
+```
+
+A command that prints all effective deployment settings as YAML, to commit beside the deployment, is planned and not built.
 
 ## Image names
 
@@ -374,7 +397,7 @@ The control repo's `repositories.yaml` sets how package files are stored and dow
 
 ```yaml
 package_storage:
-  max_conversions: 4  # default: a quarter of the cores
+  max_conversions: 4  # at most the deployment's ceiling (see below)
   default:
     method: none      # none, zip, or tar.zst
     download: raw     # raw, zip, or zip-cached
@@ -399,7 +422,13 @@ package_storage:
 - `zip`: always a zip, made on each download and not kept.
 - `zip-cached`: a zip made on the first download and kept beside the version as `download.zip`, which may be deleted. The `packages` component needs write access to the store.
 
-`max_conversions` limits how many of these zips one `packages` process compresses at the same moment, each using about one core; the rest wait their turn. It protects the website and other work on the machine at the cost of slower downloads during a rush. A download on a slow connection does not count while it is sending. Sending a stored archive or cached zip is not limited, and neither is downloading a single file.
+`max_conversions` limits how many of these zips one `packages` process compresses at the same moment, each using about one core; the rest wait their turn. It protects the website and other work on the machine at the cost of slower downloads during a rush. A download on a slow connection does not count while it is sending. Sending a stored archive or cached zip is not limited, and neither is downloading a single file. The deployment sets the ceiling, by default a quarter of the cores, and the control repo can only lower it; to allow more, set it in the workspace `config.yaml`:
+
+```yaml
+# config.yaml
+package_storage:
+  max_conversions: 8
+```
 
 The first repository to publish a name owns it, so `transfer` is needed after a repository is renamed or moved. There is no command to remove packages yet.
 

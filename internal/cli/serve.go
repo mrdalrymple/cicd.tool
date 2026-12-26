@@ -104,6 +104,9 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		if err := controlRepository.Sync(context.Background()); err != nil {
 			return err
 		}
+		if err := logEffectiveSettings(out, cfg, controlRepository); err != nil {
+			return err
+		}
 	}
 
 	infoNeedsStore := options.components["info"] && options.infoComponent != web.InfoComponentUI
@@ -386,7 +389,8 @@ func serveMux(
 		handler.ShowCredentials = credentialsShown
 		handler.Conversions = &packagestore.Limiter{}
 		if controlRepository != nil {
-			handler.Policies = controlRepository
+			handler.Policies = narrowedPolicies{PackagePolicies: controlRepository, cfg: cfg,
+				notes: &noteLog{out: out, prefix: "[packages]"}}
 		}
 		packagesHandler = handler
 	}

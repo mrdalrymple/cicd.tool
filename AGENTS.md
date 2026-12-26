@@ -4,7 +4,9 @@ Read [requirements.md](requirements.md) before making changes. It is the authori
 
 ## Working agreements
 
-- Keep the product simple and configuration-as-code-first. The control repo is authoritative; the database is a rebuildable cache, not a second source of truth.
+- Keep the product simple and configuration-as-code-first. The control repo is authoritative for what is built and how; the database is a rebuildable cache, not a second source of truth.
+- Follow "Settings ownership" in the requirements for every new setting. The deployment (flags, environment, workspace `config.yaml`) owns the server's resources and how long data is kept; the control repo may only narrow such a setting, the deployment can lock it with `ignore_control_repo`, and any setting that keeps data has a bounded default. Resolve overlapping settings with `config.Narrow`, not ad hoc.
+- Refactor when a better pattern emerges. This product is still being shaped: when new information makes a different structure or name simpler or more intuitive, propose the change (and the renames it implies) rather than bending new work around the old shape.
 - Use Go unless a documented constraint in the requirements demonstrates that another language is a better fit. Prefer a modular monolith and explicit interfaces at external-system boundaries over premature services or frameworks.
 - Keep target-repository configuration high-level. Infrastructure, credentials, artifact destinations, and organization-specific business logic belong in control-repo configuration or external services, not target repos.
 - Keep `README.md` the simplest user entry point: state what the tool is for, its essential prerequisites, and the shortest working path to a first useful action. Keep it high-level and user-friendly; put advanced setup, exhaustive CLI reference, and implementation details in focused documentation. When changing setup or user-facing workflows, update the README's quickstart and overview without turning it into a feature manual.

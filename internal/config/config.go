@@ -35,6 +35,12 @@ type Config struct {
 	Kubernetes       KubernetesConfig `yaml:"kubernetes,omitempty"`
 	// CredentialAudit sets how long credential audit events are kept.
 	CredentialAudit CredentialAuditConfig `yaml:"credential_audit,omitempty"`
+	// Reliability switches the reliability summary and sets how long it is kept.
+	Reliability ReliabilityConfig `yaml:"reliability,omitempty"`
+	// PackageStorage holds this server's ceiling on package conversions.
+	PackageStorage PackageStorageConfig `yaml:"package_storage,omitempty"`
+	// IgnoreControlRepo names settings the control repo may not narrow here.
+	IgnoreControlRepo []string `yaml:"ignore_control_repo,omitempty"`
 }
 
 // KubernetesConfig says which cluster and namespace run stage pods. Both are
@@ -152,6 +158,12 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	default:
 		return Config{}, fmt.Errorf("execution_backend %q is unsupported; use %q or %q", cfg.ExecutionBackend, ExecutionDocker, ExecutionKubernetes)
 	}
+	if cfg.PackageStorage.MaxConversions < 0 {
+		return Config{}, fmt.Errorf("package_storage.max_conversions %d must be at least 1", cfg.PackageStorage.MaxConversions)
+	}
+	if err := validateIgnoreControlRepo(cfg.IgnoreControlRepo); err != nil {
+		return Config{}, err
+	}
 	switch cfg.Docker.Engine {
 	case "", EngineDesktop, EngineNative:
 	default:
@@ -215,6 +227,9 @@ func Save(cfg Config) error {
 		Docker            DockerConfig          `yaml:"docker,omitempty"`
 		Kubernetes        KubernetesConfig      `yaml:"kubernetes,omitempty"`
 		CredentialAudit   CredentialAuditConfig `yaml:"credential_audit,omitempty"`
+		Reliability       ReliabilityConfig     `yaml:"reliability,omitempty"`
+		PackageStorage    PackageStorageConfig  `yaml:"package_storage,omitempty"`
+		IgnoreControlRepo []string              `yaml:"ignore_control_repo,omitempty"`
 	}{
 		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef,
@@ -223,6 +238,8 @@ func Save(cfg Config) error {
 		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize,
 		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
 		CredentialAudit: cfg.CredentialAudit,
+		Reliability:     cfg.Reliability, PackageStorage: cfg.PackageStorage,
+		IgnoreControlRepo: cfg.IgnoreControlRepo,
 	})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)

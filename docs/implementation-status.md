@@ -66,3 +66,7 @@ The Git read credential is built: `internal_credentials.git_read` (a token or ba
 Image push is built and off by default: the control repo's `images.push` (with an `images.prefix` that names a registry host, and an optional `basic` credential in an internal store) makes each build push its stage image and moving `latest` tag. The login goes through a private temporary Docker config directory. It is tested with a fake Docker, not against a real registry or cluster. Not built: pull secrets for the cluster's own pulls from a private registry.
 
 Not built: file-type injection; remote worker agents; the CyberArk provider; `secret rotate-key`; and applying the Git read credential to the control repo's own checkout and to SSH remotes. Credential values for the `env` provider are read from the controller's process environment. Names, YAML keys and the CLI are provisional, like the rest of the pipeline syntax.
+
+## Settings ownership
+
+Built (`internal/config/narrow.go`, `internal/cli/settings.go`): `config.Narrow`, the one resolver for settings the control repo may narrow, with `ignore_control_repo` in the workspace `config.yaml` to lock them; the deployment ceiling for `package_storage.max_conversions` (control-repo values above it are ignored with a warning, logged once); and a `[settings]` startup line per such setting with its value and source. Not built: showing every effective setting on the instance information page, environment-variable sources for these settings, and the command that prints the effective deployment settings as YAML.
