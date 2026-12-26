@@ -285,7 +285,7 @@ Only the digest (`ghcr.io/mrdalrymple/cicd-standalone@sha256:…`) pins an image
 
 `linux/arm64` is built only by a manual run of the **standalone image** workflow with **build_arm64** ticked, from `main`. The next push to `main` replaces `0.1.0` and `latest` with an amd64-only image again, so on arm64 pin the `0.1.0-<sha>` tag of that manual run. Pull requests build the image without publishing it.
 
-**For maintainers:** GitHub creates the package as private on its first publish, and the workflow cannot change that. Make it public once in the package's settings on GitHub, or the `docker pull` above fails with "denied".
+**For maintainers:** the first publish (2026-12-26) created the package as public, matching the public repository. If a fork or a private repository publishes it as private, anonymous pulls fail with "denied"; change it under the package's **Package settings** → **Danger Zone** → **Change visibility** on GitHub.
 
 To build it yourself, from the repository root:
 
