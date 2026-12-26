@@ -284,7 +284,7 @@ func TestHandlerExposesRepositoryRunAndQueuedBuildRoutes(t *testing.T) {
 	if len(queue.requests) != 1 || queue.requests[0].Trigger != "web" {
 		t.Fatalf("queued requests = %#v", queue.requests)
 	}
-	for _, path := range []string{"/info", "/api/diagnostics"} {
+	for _, path := range []string{"/status", "/api/status", "/reliability", "/api/reliability/settings"} {
 		response = httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 		if response.Code != http.StatusNotFound {
@@ -366,18 +366,11 @@ func TestHandlerListsAndRetriesBlockedBuilds(t *testing.T) {
 	}
 }
 
-func TestHandlerExposesDatabaseQueueStatsAndCancellation(t *testing.T) {
+func TestHandlerCancelsQueuedBuilds(t *testing.T) {
 	queue := &testQueue{stats: build.QueueStats{Queued: 3, Running: 1}, cancelled: 2}
 	handler := Handler{Store: testStore{}, Queue: queue}
 
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":3`) ||
-		!strings.Contains(response.Body.String(), `"running":1`) {
-		t.Fatalf("status response = %d %q", response.Code, response.Body.String())
-	}
-
-	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/scheduler/cancel", nil))
 	if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"jobs":2`) {
 		t.Fatalf("cancel response = %d %q", response.Code, response.Body.String())
@@ -396,16 +389,16 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 			CurrentSHA: "old-sha", UpdatedSHA: "new-sha", OccurredAt: time.Unix(1, 0).UTC(),
 		}},
 	}}
-	handler := InfoHandler{Operations: reporter, QueueLimit: 50}
+	handler := StatusHandler{Operations: reporter, QueueLimit: 50}
 
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), product.DisplayName+" instance information") ||
-		!strings.Contains(response.Body.String(), "/api/diagnostics") {
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/status", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "<h1>Status</h1>") ||
+		!strings.Contains(response.Body.String(), `const statusPath = "/api/status"`) {
 		t.Fatalf("dashboard response = %d %q", response.Code, response.Body.String())
 	}
 	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil))
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":2`) ||
 		!strings.Contains(response.Body.String(), `"queue_limit":50`) ||
 		!strings.Contains(response.Body.String(), `"worker_id":"worker-1"`) ||
@@ -413,10 +406,10 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 		!strings.Contains(response.Body.String(), `"weekday":"Monday"`) ||
 		!strings.Contains(response.Body.String(), `"current_sha":"old-sha"`) ||
 		!strings.Contains(response.Body.String(), `"updated_sha":"new-sha"`) {
-		t.Fatalf("diagnostics response = %d %q", response.Code, response.Body.String())
+		t.Fatalf("status API response = %d %q", response.Code, response.Body.String())
 	}
 	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/status", nil))
 	body := response.Body.String()
 	if response.Code != http.StatusOK || !strings.Contains(body, `id="events"`) ||
 		!strings.Contains(body, "Recent events (last 10)") ||
@@ -427,12 +420,12 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 	}
 }
 
-func TestHandlerShowsInfoNavigationWhenEnabled(t *testing.T) {
-	handler := Handler{Store: testStore{}, ShowInfo: true}
+func TestHandlerShowsStatusNavigationWhenEnabled(t *testing.T) {
+	handler := Handler{Store: testStore{}, ShowStatus: true}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
 	if response.Code != http.StatusOK ||
-		!strings.Contains(response.Body.String(), `href="/info/"`) ||
+		!strings.Contains(response.Body.String(), `href="/status"`) ||
 		!strings.Contains(response.Body.String(), `aria-label="Primary navigation"`) ||
 		!strings.Contains(response.Body.String(), `<meta name="viewport" content="width=device-width">`) ||
 		!strings.Contains(response.Body.String(), `max-width:1250px;margin:2rem auto;padding:0 1rem`) {
@@ -440,37 +433,34 @@ func TestHandlerShowsInfoNavigationWhenEnabled(t *testing.T) {
 	}
 }
 
-func TestInfoHandlerSupportsInfoURLPrefixAndNavigation(t *testing.T) {
-	handler := InfoHandler{
+func TestStatusPageShowsTheTabBar(t *testing.T) {
+	handler := StatusHandler{
 		Operations: testOperationalReporter{stats: build.OperationalStats{
 			Queue: build.QueueStats{Queued: 3},
 		}},
-		BasePath: "/info", ShowNavigation: true,
+		ShowNavigation: true, ShowReliability: func() bool { return true },
 	}
-	mux := http.NewServeMux()
-	mux.Handle("/info/", http.StripPrefix("/info", handler))
-
 	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/info/", nil))
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/status", nil))
+	body := response.Body.String()
 	if response.Code != http.StatusOK ||
-		!strings.Contains(response.Body.String(), `fetch(diagnosticsPath`) ||
-		!strings.Contains(response.Body.String(), `const diagnosticsPath = "/info/api/diagnostics"`) ||
-		!strings.Contains(response.Body.String(), `href="/">Builds</a>`) ||
-		!strings.Contains(response.Body.String(), `<meta name="viewport" content="width=device-width">`) ||
-		!strings.Contains(response.Body.String(), `max-width:1250px;margin:2rem auto;padding:0 1rem`) {
-		t.Fatalf("prefixed info dashboard response = %d %q", response.Code, response.Body.String())
+		!strings.Contains(body, `fetch(statusPath`) ||
+		!strings.Contains(body, `href="/">Builds</a>`) ||
+		!strings.Contains(body, `href="/reliability">Reliability</a>`) ||
+		!strings.Contains(body, `href="/status" aria-current="page">Status</a>`) ||
+		!strings.Contains(body, `max-width:1250px;margin:2rem auto;padding:0 1rem`) {
+		t.Fatalf("status page response = %d %q", response.Code, body)
 	}
-
 	response = httptest.NewRecorder()
-	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/info/api/diagnostics", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"queued":3`) {
-		t.Fatalf("prefixed diagnostics response = %d %q", response.Code, response.Body.String())
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("the status handler answered / with %d, want 404", response.Code)
 	}
 }
 
-func TestInfoHandlerSupportsSeparateAPIAndProxyComponents(t *testing.T) {
+func TestStatusHandlerSupportsSeparateAPIAndPageSurfaces(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/api/diagnostics" {
+		if request.URL.Path != "/api/status" {
 			t.Errorf("proxied API path = %q", request.URL.Path)
 		}
 		if request.Header.Get("Authorization") != "Bearer upstream-token" {
@@ -481,40 +471,40 @@ func TestInfoHandlerSupportsSeparateAPIAndProxyComponents(t *testing.T) {
 	}))
 	defer api.Close()
 
-	ui := InfoHandler{
-		Component: InfoComponentUI, AuthToken: "local-token",
-		DiagnosticsURL:   api.URL + "/api/diagnostics",
-		DiagnosticsToken: "upstream-token",
+	ui := StatusHandler{
+		Surface: StatusPage, AuthToken: "local-token",
+		UpstreamURL:   api.URL + "/api/status",
+		UpstreamToken: "upstream-token",
 	}
 	response := httptest.NewRecorder()
-	ui.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), product.DisplayName+" instance information") {
+	ui.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/status", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "<h1>Status</h1>") {
 		t.Fatalf("UI-only page response = %d %q", response.Code, response.Body.String())
 	}
 	response = httptest.NewRecorder()
-	ui.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil))
+	ui.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
 	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated proxied diagnostics status = %d, want 401", response.Code)
+		t.Fatalf("unauthenticated proxied status API status = %d, want 401", response.Code)
 	}
 	response = httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/status", nil)
 	request.Header.Set("Authorization", "Bearer local-token")
 	ui.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json" ||
 		!strings.Contains(response.Body.String(), `"queued":4`) {
-		t.Fatalf("proxied diagnostics response = %d %q", response.Code, response.Body.String())
+		t.Fatalf("proxied status API response = %d %q", response.Code, response.Body.String())
 	}
 
-	apiOnly := InfoHandler{Component: InfoComponentAPI, Operations: testOperationalReporter{}}
+	apiOnly := StatusHandler{Surface: StatusAPI, Operations: testOperationalReporter{}}
 	response = httptest.NewRecorder()
-	apiOnly.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("API-only root status = %d, want 404", response.Code)
+	apiOnly.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/status", nil))
+	if response.Code != http.StatusUnauthorized && response.Code != http.StatusNotFound {
+		t.Fatalf("API-only page status = %d, want no page", response.Code)
 	}
 	response = httptest.NewRecorder()
-	apiOnly.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/diagnostics", nil))
+	apiOnly.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
 	if response.Code != http.StatusOK {
-		t.Fatalf("API-only diagnostics status = %d, want 200", response.Code)
+		t.Fatalf("API-only status API status = %d, want 200", response.Code)
 	}
 }
 
@@ -537,11 +527,14 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 		"/api/repositories/{repositoryId}":                         "get",
 		"/api/repositories/{repositoryId}/commits":                 "get",
 		"/api/repositories/{repositoryId}/commits/{commit}/builds": "get",
-		"/api/runs":             "get",
-		"/api/runs/{runId}":     "get",
-		"/api/builds":           "post",
-		"/api/status":           "get",
-		"/api/scheduler/cancel": "post",
+		"/api/runs":                       "get",
+		"/api/runs/{runId}":               "get",
+		"/api/builds":                     "post",
+		"/api/status":                     "get",
+		"/api/scheduler/cancel":           "post",
+		"/api/reliability/settings":       "get",
+		"/api/reliability/build-failures": "get",
+		"/api/reliability/infrastructure": "get",
 	} {
 		if _, ok := spec.Paths[path][method]; !ok {
 			t.Errorf("openapi is missing %s %s", method, path)
@@ -574,19 +567,20 @@ func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 			t.Errorf("%s page sets its own body width; use the shared layout in writeNavigation", name)
 		}
 	}
-	for _, path := range []string{"/", "/api/docs", "/runs/run-1", "/packages", "/credentials"} {
+	for _, path := range []string{"/", "/api/docs", "/runs/run-1", "/packages", "/credentials", "/reliability", "/reliability/infrastructure"} {
 		response := httptest.NewRecorder()
-		Handler{Store: testStore{}, Packages: packagestore.Local{Root: t.TempDir()}, Credentials: fakeCredentials{}}.ServeHTTP(response,
+		Handler{Store: testStore{}, Packages: packagestore.Local{Root: t.TempDir()}, Credentials: fakeCredentials{},
+			Reliability: fakeReliability{}}.ServeHTTP(response,
 			httptest.NewRequest(http.MethodGet, path, nil))
 		if !strings.Contains(response.Body.String(), "body{max-width:1250px") {
 			t.Errorf("%s does not include the shared layout", path)
 		}
 	}
 	response := httptest.NewRecorder()
-	serveInfoIndex(response, "/api/diagnostics", true, false)
+	serveStatusPage(response, true, navigationTabs{status: true})
 	body := response.Body.String()
 	if strings.Count(body, "max-width:1250px") != 1 {
-		t.Error("info page should get its width only from the shared layout")
+		t.Error("status page should get its width only from the shared layout")
 	}
 }
 

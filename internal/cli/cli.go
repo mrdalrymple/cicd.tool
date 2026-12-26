@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -62,7 +61,7 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runStatus(args[1:], workspace, out, lookup)
 	case "serve":
 		return runServe(args[1:], workspace, in, out, lookup)
-	case "webhook", "ui", "info", "poll", "worker":
+	case "webhook", "ui", "poll", "worker":
 		return fmt.Errorf("use '"+product.Name+" serve %s' to start this server", args[0])
 	case "help":
 		printUsage(out)
@@ -589,16 +588,6 @@ func runServe(args []string, workspace string, in io.Reader, out io.Writer, look
 	return runServeComponents(args, workspace, in, out, lookup)
 }
 
-func validateDiagnosticsURL(value string) error {
-	parsed, err := url.ParseRequestURI(value)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
-		parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" ||
-		parsed.Fragment != "" || parsed.Path != "/api/diagnostics" {
-		return fmt.Errorf("--api-url must be an absolute http(s) URL ending in /api/diagnostics")
-	}
-	return nil
-}
-
 func refreshConfiguredRepositories(
 	ctx context.Context,
 	controlRepository *controlrepo.Repository,
@@ -888,7 +877,7 @@ Examples:
 
 func printServeUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  `+product.Name+` serve [ui] [packages] [info] [webhook] [poll] [worker] [maintenance] [flags]
+  `+product.Name+` serve [ui] [packages] [status] [webhook] [poll] [worker] [maintenance] [flags]
 
 With no components, all available components are started. The webhook listener
 is skipped with a warning when the control repo does not name a webhook secret
@@ -899,7 +888,8 @@ All HTTP components share --addr.
 Components:
   ui       Main web UI at /, with its API under /api
   packages Package pages at /packages, with their API and downloads
-  info     Operational dashboard at /info and API at /info/api/diagnostics
+  status   Status page at /status (queue, workers, control-repo updates) and its
+           API at /api/status
   webhook  Signed GitHub push events at /github/webhook
   poll     Poll registered repositories for updated branch heads
   worker   Execute queued builds from the workspace database
@@ -911,14 +901,16 @@ Flags:
   --addr ADDRESS            Shared HTTP listen address (default 127.0.0.1:8080)
   --poll-interval DURATION  Poll interval (default 5m)
   --worker-concurrency N    Concurrent builds (defaults to workspace config or 2)
-  --component both|api|ui   Info surfaces to serve (default both)
-  --api-url URL             Upstream diagnostics API for info UI-only mode
-  --api-token-env NAME      Environment variable with upstream API token
+  --status-surface both|api|page
+                            Status surfaces to serve (default both)
+  --status-api-url URL      Upstream status API for --status-surface page
+  --status-api-token-env NAME
+                            Environment variable with the upstream API token
 
 Examples:
   `+product.Name+` serve
   `+product.Name+` serve poll webhook --workspace C:\`+product.Name+`-data --poll-interval 1m
-  `+product.Name+` serve ui info --addr 127.0.0.1:8080`)
+  `+product.Name+` serve ui status --addr 127.0.0.1:8080`)
 }
 
 func isHelpArg(arg string) bool {

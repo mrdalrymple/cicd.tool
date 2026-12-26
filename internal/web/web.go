@@ -51,7 +51,8 @@ type Handler struct {
 	Queue      Queue
 	QueueLimit int
 	AuthToken  string
-	ShowInfo   bool
+	// ShowStatus adds the Status tab, when the status page is served.
+	ShowStatus bool
 	// Links is optional; without it only built-in formats are used.
 	Links SourceLinks
 	// Cache is optional; without it every request reads the store.
@@ -69,6 +70,14 @@ type Handler struct {
 	// bar looks the same on every page. A server with Credentials shows it
 	// regardless.
 	ShowCredentials bool
+	// Reliability is optional; without it the Reliability pages are not
+	// served here.
+	Reliability ReliabilityReports
+	// ReliabilitySettings gives the effective reliability settings.
+	ReliabilitySettings func() ReliabilityState
+	// ShowReliability says whether the tab bar shows the Reliability tab: the
+	// ui component serves it on this server and the summary is switched on.
+	ShowReliability func() bool
 }
 
 // commitURL returns "" when there is no link; linkError says if that is
@@ -112,8 +121,6 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		h.serveAPIDocs(writer)
 	case request.URL.Path == "/api/openapi.json" && request.Method == http.MethodGet:
 		h.serveOpenAPI(writer)
-	case request.URL.Path == "/api/status" && request.Method == http.MethodGet:
-		h.status(writer, request)
 	case request.URL.Path == "/api/scheduler/cancel" && request.Method == http.MethodPost:
 		h.cancel(writer, request)
 	case request.URL.Path == "/" && request.Method == http.MethodGet:
@@ -139,6 +146,11 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 		h.servePage(writer, credentialsPage, "credentials")
+	case (request.URL.Path == "/reliability" || request.URL.Path == "/reliability/infrastructure") &&
+		request.Method == http.MethodGet:
+		h.serveReliability(writer, request)
+	case strings.HasPrefix(request.URL.Path, "/api/reliability/") && request.Method == http.MethodGet:
+		h.reliabilityAPI(writer, request)
 	case request.URL.Path == "/api/credentials" && request.Method == http.MethodGet:
 		h.credentialsAPI(writer, request)
 	case strings.HasPrefix(request.URL.Path, "/assets/") && request.Method == http.MethodGet:

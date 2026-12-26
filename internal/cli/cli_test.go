@@ -79,7 +79,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		product.Name + " serve [ui] [packages] [info] [webhook] [poll] [worker] [maintenance] [flags]",
+		product.Name + " serve [ui] [packages] [status] [webhook] [poll] [worker] [maintenance] [flags]",
 		"With no components, all available components are started",
 		"internal_credentials.webhook_secret",
 		"All HTTP components share --addr",
@@ -94,7 +94,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 }
 
 func TestServeSubcommandHelp(t *testing.T) {
-	for _, command := range []string{"ui", "info", "webhook", "poll", "worker"} {
+	for _, command := range []string{"ui", "status", "webhook", "poll", "worker", "maintenance"} {
 		t.Run(command, func(t *testing.T) {
 			var output bytes.Buffer
 			if err := Run([]string{"serve", command, "--help"}, strings.NewReader(""), &output, nil); err != nil {
@@ -162,28 +162,30 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	}
 }
 
-func TestServeMuxMountsInfoAndWebhookAlongsideUI(t *testing.T) {
+func TestServeMuxMountsStatusAndWebhookAlongsideUI(t *testing.T) {
 	options := &serveOptions{
-		components:    map[string]bool{"ui": true, "info": true, "webhook": true},
-		infoComponent: web.InfoComponentBoth,
+		components:    map[string]bool{"ui": true, "status": true, "webhook": true},
+		statusSurface: web.StatusBoth,
 	}
 	ui := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, _ = writer.Write([]byte("ui:" + request.URL.Path))
 	})
-	info := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		_, _ = writer.Write([]byte("info:" + request.URL.Path))
+	status := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, _ = writer.Write([]byte("status:" + request.URL.Path))
 	})
 	webhook := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, _ = writer.Write([]byte("webhook"))
 	})
-	handler := composeServeMux(options, ui, nil, info, webhook)
+	handler := composeServeMux(options, ui, nil, status, webhook)
 
 	for path, expected := range map[string]string{
-		"/":                     "ui:/",
-		"/api/repositories":     "ui:/api/repositories",
-		"/info/":                "info:/",
-		"/info/api/diagnostics": "info:/api/diagnostics",
-		"/github/webhook":       "webhook",
+		"/":                 "ui:/",
+		"/api/repositories": "ui:/api/repositories",
+		"/status":           "status:/status",
+		"/api/status":       "status:/api/status",
+		"/healthz":          "ui:/healthz",
+		"/info/":            "ui:/info/",
+		"/github/webhook":   "webhook",
 	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
@@ -193,16 +195,16 @@ func TestServeMuxMountsInfoAndWebhookAlongsideUI(t *testing.T) {
 	}
 }
 
-func TestServeMuxRedirectsInfoOnlyInstanceToDashboard(t *testing.T) {
+func TestServeMuxRedirectsAStatusOnlyServerToThePage(t *testing.T) {
 	options := &serveOptions{
-		components:    map[string]bool{"info": true},
-		infoComponent: web.InfoComponentBoth,
+		components:    map[string]bool{"status": true},
+		statusSurface: web.StatusBoth,
 	}
 	handler := composeServeMux(options, nil, nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	if response.Code != http.StatusTemporaryRedirect || response.Header().Get("Location") != "/info/" {
-		t.Fatalf("root response = %d with location %q, want redirect to Info dashboard", response.Code, response.Header().Get("Location"))
+	if response.Code != http.StatusTemporaryRedirect || response.Header().Get("Location") != "/status" {
+		t.Fatalf("root response = %d with location %q, want redirect to the status page", response.Code, response.Header().Get("Location"))
 	}
 }
 
@@ -212,7 +214,7 @@ func TestServeMuxRoutesPackagePaths(t *testing.T) {
 			_, _ = writer.Write([]byte(name))
 		})
 	}
-	options := &serveOptions{infoComponent: web.InfoComponentBoth}
+	options := &serveOptions{statusSurface: web.StatusBoth}
 	together := composeServeMux(options, named("ui"), named("packages"), nil, nil)
 	alone := composeServeMux(options, nil, named("packages"), nil, nil)
 	for _, test := range []struct {
@@ -246,7 +248,7 @@ func TestPackagesCommandIsNotTheServeComponent(t *testing.T) {
 }
 
 func TestServersRequireServeGroup(t *testing.T) {
-	for _, command := range []string{"ui", "info", "webhook", "poll", "worker"} {
+	for _, command := range []string{"ui", "webhook", "poll", "worker"} {
 		err := Run([]string{command}, strings.NewReader(""), &bytes.Buffer{}, nil)
 		if err == nil || !strings.Contains(err.Error(), product.Name+" serve "+command) {
 			t.Errorf("Run(%q) error = %v, want serve-group guidance", command, err)
@@ -254,48 +256,48 @@ func TestServersRequireServeGroup(t *testing.T) {
 	}
 }
 
-func TestServeInfoUsesWorkspaceResolution(t *testing.T) {
-	err := Run([]string{"serve", "info"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+func TestServeStatusUsesWorkspaceResolution(t *testing.T) {
+	err := Run([]string{"serve", "status"}, strings.NewReader(""), &bytes.Buffer{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
 		t.Fatalf("Run error = %v, want required-workspace error", err)
 	}
 }
 
-func TestServeInfoStartsWithoutControlRepoSetup(t *testing.T) {
+func TestServeStatusStartsWithoutControlRepoSetup(t *testing.T) {
 	workspace := t.TempDir()
 	var output bytes.Buffer
-	err := Run([]string{"serve", "info", "--workspace", workspace, "--addr", "invalid-address"}, strings.NewReader(""), &output, nil)
+	err := Run([]string{"serve", "status", "--workspace", workspace, "--addr", "invalid-address"}, strings.NewReader(""), &output, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "[info-page] "+product.DisplayName+" instance information: http://invalid-address/info/") ||
+	if !strings.Contains(output.String(), "[status] "+product.DisplayName+" status page: http://invalid-address/status") ||
 		strings.Contains(output.String(), "Control repo") {
-		t.Fatalf("serve info output = %q; want startup without control-repo setup", output.String())
+		t.Fatalf("serve status output = %q; want startup without control-repo setup", output.String())
 	}
 	if _, err := os.Stat(filepath.Join(workspace, localdata.DatabaseFile)); err != nil {
-		t.Fatalf("serve info did not initialize/open the workspace database: %v", err)
+		t.Fatalf("serve status did not initialize/open the workspace database: %v", err)
 	}
 }
 
-func TestServeInfoUIRequiresAPIEndpoint(t *testing.T) {
-	err := Run([]string{"serve", "info", "--component", "ui", "-w", "workspace"}, strings.NewReader(""), &bytes.Buffer{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "--api-url must be an absolute http(s) URL") {
-		t.Fatalf("Run error = %v, want required diagnostics endpoint error", err)
+func TestServeStatusUIRequiresAPIEndpoint(t *testing.T) {
+	err := Run([]string{"serve", "status", "--status-surface", "page", "-w", "workspace"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "--status-api-url must be an absolute http(s) URL") {
+		t.Fatalf("Run error = %v, want required status API error", err)
 	}
 }
 
-func TestServeInfoUIUsesRemoteAPIWithoutOpeningWorkspaceDatabase(t *testing.T) {
+func TestServeStatusUIUsesRemoteAPIWithoutOpeningWorkspaceDatabase(t *testing.T) {
 	workspace := t.TempDir()
 	var output bytes.Buffer
 	err := Run([]string{
-		"serve", "info", "--component", "ui",
-		"--api-url", "http://127.0.0.1:8081/api/diagnostics",
+		"serve", "status", "--status-surface", "page",
+		"--status-api-url", "http://127.0.0.1:8081/api/status",
 		"--workspace", workspace, "--addr", "invalid-address",
 	}, strings.NewReader(""), &output, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), product.DisplayName+" instance information:") {
+	if !strings.Contains(output.String(), product.DisplayName+" status page:") {
 		t.Fatalf("UI-only startup output = %q", output.String())
 	}
 	if _, err := os.Stat(filepath.Join(workspace, localdata.DatabaseFile)); !os.IsNotExist(err) {
@@ -303,40 +305,40 @@ func TestServeInfoUIUsesRemoteAPIWithoutOpeningWorkspaceDatabase(t *testing.T) {
 	}
 }
 
-func TestServeInfoUpstreamTokenRequiresHTTPSAndLocalAuth(t *testing.T) {
+func TestServeStatusUpstreamTokenRequiresHTTPSAndLocalAuth(t *testing.T) {
 	lookup := testEnv(map[string]string{
 		product.EnvAuthToken: "local-token",
 		"UPSTREAM_TOKEN":     "upstream-token",
 	})
 	err := Run([]string{
-		"serve", "info", "--component", "ui",
-		"--api-url", "http://diagnostics.example/api/diagnostics",
-		"--api-token-env", "UPSTREAM_TOKEN", "-w", "workspace",
+		"serve", "status", "--status-surface", "page",
+		"--status-api-url", "http://status.example/api/status",
+		"--status-api-token-env", "UPSTREAM_TOKEN", "-w", "workspace",
 	}, strings.NewReader(""), &bytes.Buffer{}, lookup)
-	if err == nil || !strings.Contains(err.Error(), "--api-token-env requires an https --api-url") {
+	if err == nil || !strings.Contains(err.Error(), "--status-api-token-env requires an https --status-api-url") {
 		t.Fatalf("Run error = %v, want HTTPS requirement", err)
 	}
 
 	lookup = testEnv(map[string]string{"UPSTREAM_TOKEN": "upstream-token"})
 	err = Run([]string{
-		"serve", "info", "--component", "ui",
-		"--api-url", "https://diagnostics.example/api/diagnostics",
-		"--api-token-env", "UPSTREAM_TOKEN", "-w", "workspace",
+		"serve", "status", "--status-surface", "page",
+		"--status-api-url", "https://status.example/api/status",
+		"--status-api-token-env", "UPSTREAM_TOKEN", "-w", "workspace",
 	}, strings.NewReader(""), &bytes.Buffer{}, lookup)
 	if err == nil || !strings.Contains(err.Error(), product.EnvAuthToken+" must be set") {
 		t.Fatalf("Run error = %v, want local proxy authentication requirement", err)
 	}
 }
 
-func TestServeInfoAPIOnlyStartsWithoutDashboard(t *testing.T) {
+func TestServeStatusAPIOnlyStartsWithoutDashboard(t *testing.T) {
 	workspace := t.TempDir()
 	var output bytes.Buffer
-	err := Run([]string{"serve", "info", "--component", "api", "--workspace", workspace, "--addr", "invalid-address"}, strings.NewReader(""), &output, nil)
+	err := Run([]string{"serve", "status", "--status-surface", "api", "--workspace", workspace, "--addr", "invalid-address"}, strings.NewReader(""), &output, nil)
 	if err == nil || !strings.Contains(err.Error(), "missing port in address") {
 		t.Fatalf("Run error = %v, want listener address error", err)
 	}
-	if !strings.Contains(output.String(), "[info-page] "+product.DisplayName+" diagnostics API: http://invalid-address/info/api/diagnostics") {
-		t.Fatalf("serve info API-only output = %q", output.String())
+	if !strings.Contains(output.String(), "[status] "+product.DisplayName+" status API: http://invalid-address/api/status") {
+		t.Fatalf("serve status API-only output = %q", output.String())
 	}
 }
 

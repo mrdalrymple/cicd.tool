@@ -173,7 +173,7 @@ Images are not yet pushed to or pulled from a registry: a host in `prefix` only 
 | --- | --- |
 | `ui` | The Builds web UI and its API. |
 | `packages` | The Packages pages, their API, and downloads. |
-| `info` | The administrator Info dashboard and diagnostics API. |
+| `status` | The Status page (`/status`) and its API (`/api/status`): how the server is doing. |
 | `webhook` | GitHub push webhook listener. |
 | `poll` | Polls registered branch heads. |
 | `worker` | Claims queued jobs and runs pipelines. |
@@ -181,11 +181,11 @@ Images are not yet pushed to or pulled from a registry: a host in `prefix` only 
 
 With no component names, `serve` starts everything available. Naming one or more starts exactly those, for example `.\dev.ps1 serve ui packages info`. Run `cicd serve --help` for every option.
 
-- **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, packages at `/packages` and `/api/packages`, Info at `/info/` (diagnostics at `/info/api/diagnostics`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
+- **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, packages at `/packages` and `/api/packages`, the Status page at `/status` (its API at `/api/status`), the Reliability tab at `/reliability` (served by `ui`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
 - **Packages on its own:** the other components' pages link to `/packages`, so name `packages` along with `ui` (`serve ui packages`) unless a proxy sends `/packages` and `/api/packages` to another process. `ui` alone answers 404 there.
 - **A separate packages pod:** run `serve packages --addr 0.0.0.0:8080`, with `CICD_CONTROL_REPO` and the same workspace as the other processes, and probe `/healthz`. Listening beyond loopback publishes every package to whoever can reach it, so put it behind a proxy that provides TLS and authentication; if `CICD_AUTH_TOKEN` is set, the proxy and the probe must send it as a bearer token. It currently has to be on the same machine or node, sharing the workspace volume: the database is SQLite, which must not be shared over a network. It reads the control repo when it starts, so restart it after changing `package_storage` unless it shares the checkout. Set `package_storage.max_conversions` in its `config.yaml` for a pod with its own CPU limit if a quarter of it is too few.
-- **Info variants:** Info serves its dashboard and diagnostics API by default. `--component api` exposes only the API. `--component ui --api-url https://host/api/diagnostics` serves only the dashboard and proxies API requests.
-- **Protected upstream:** give `--api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token. The upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy.
+- **Status variants:** `status` serves its page and API by default. `--status-surface api` serves only the API. `--status-surface page --status-api-url https://host/api/status` serves only the page and proxies its API requests to that server. On its own, `status` also answers `/healthz`.
+- **Protected upstream:** give `--status-api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token. The upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy.
 - **Webhook secret:** name the secret under `internal_credentials.webhook_secret` in the control repo (see Credentials) to enable webhooks in the default mode. Without it the default mode warns and skips the webhook while everything else continues. Naming `webhook` explicitly without a secret is an error.
 - **Workspace:** pass `--workspace C:\cicd-data` to use a workspace other than `CICD_WORKSPACE`.
 
@@ -396,7 +396,7 @@ On the build page, use **Build again anyway** on a commit whose newest counted b
 
 Failure details live on each run and go when build history is deleted. So that the evidence for a flaky step outlasts that history, every run that actually ran (reuses and repeated failures did not) is also added to the reliability summary in `data.db`: one row per day (UTC), repository, stage and step, counting how often it ran, how often it failed, and how many of those failures a later build of the same inputs overturned. Infrastructure failures are counted by stage and phase. The summary holds no output and no secrets, and identifies a step by the pipeline's own text for it, before `${{ build.version }}` and inbox paths are filled in, so a step keeps its counts across builds and when steps are added before it. Steps of a Windows stage that fails are not counted one by one, because which step failed is not known there.
 
-A report page over it is not built yet. Settings:
+The **Reliability** tab shows it: **Build failures** lists build and killed failures by step, with passes on retry first, each step's failure rate, and the latest failure's output and rebuild reason while its build history lasts; **Infrastructure failures** groups those by stage and phase. Choose the period and, for build failures, a repository and kind; the filters stay in the address, so a link shows the same view. The tab is hidden while the summary is switched off. Settings:
 
 ```yaml
 # config.yaml (the deployment's; see "Who owns which setting")
@@ -562,13 +562,13 @@ For local development, `.\clean.ps1` clears the dev workspace (`.dev\workspace`)
 
 ## Operational information
 
-`serve info` gives an out-of-the-box view of the running instance:
+The Status tab (`serve status`, at `/status`) gives an out-of-the-box view of the running server:
 
 - queue state, queue wait time, and build start patterns,
 - worker readiness and Docker diagnostics,
 - the ten most recent control-repo update events.
 
-Worker health is shared through the workspace database, so separately running worker and Info components report the same status. Info shows each worker's last heartbeat, marks a worker stale after 45 seconds without a check-in, and reports when no worker has checked in during the last 24 hours.
+Worker health is shared through the workspace database, so separately running worker and status components report the same thing. The Status page shows each worker's last heartbeat, marks a worker stale after 45 seconds without a check-in, and reports when no worker has checked in during the last 24 hours.
 
 The design favors useful built-in views with clean reporting boundaries. Future integrations, such as exporting operational data to Splunk, can build on these without delaying current features or requiring users to assemble a monitoring stack.
 

@@ -1,0 +1,254 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Reliability - __PRODUCT__</title>
+<link rel="stylesheet" href="/assets/app.css">
+<style>
+.table-scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+th,td{padding:.4rem .5rem;text-align:left;vertical-align:top;border-bottom:1px solid #ddd;overflow-wrap:anywhere}
+td.number,th.number{text-align:right;white-space:nowrap}
+.sub-tabs{display:flex;gap:.75rem;margin:.5rem 0 1rem}
+.sub-tabs a{padding:.3rem .6rem;border:1px solid #ccc;border-radius:.25rem;color:inherit;text-decoration:none}
+.sub-tabs a[aria-current=page]{border-color:#2463a6;background:#e8f0fa;font-weight:600}
+.filters{display:flex;flex-wrap:wrap;gap:1rem;align-items:end;margin-bottom:1rem}
+.filters label{display:flex;flex-direction:column;font-size:.85rem;gap:.2rem}
+.filters select{font:inherit;padding:.25rem}
+.kind{display:inline-block;padding:0 .35rem;border-radius:.25rem;font-size:.85rem;border:1px solid #ccc}
+.kind-build{background:#fff3e0;border-color:#e0b070}
+.kind-killed{background:#fbe9e9;border-color:#d99}
+.kind-infrastructure{background:#eef2f7;border-color:#aab8c8}
+td pre{max-height:14rem;overflow:auto;margin:.35rem 0 0;padding:.5rem;background:#f6f8fa;border-radius:.25rem;white-space:pre-wrap;font-size:.8rem}
+code{font-size:.9rem}
+.notice{padding:.5rem .75rem;border-left:4px solid #9a6700;background:#fff8e6}
+[hidden]{display:none}
+</style></head><body><!--nav--><main>
+<h1>Reliability</h1>
+<p class="metadata" id="about">Loading settings...</p>
+<p id="notice" class="notice" hidden></p>
+<nav class="sub-tabs" aria-label="Reliability views">
+<a href="/reliability" id="tab-build">Build failures</a>
+<a href="/reliability/infrastructure" id="tab-infrastructure">Infrastructure failures</a>
+</nav>
+<div class="filters">
+<label>Period<select id="period">
+<option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option>
+<option value="90">Last 90 days</option><option value="180">Last 180 days</option><option value="365">Last 365 days</option>
+</select></label>
+<label id="repository-filter">Repository<select id="repository"><option value="">All repositories</option></select></label>
+<label id="kind-filter">Kind<select id="kind">
+<option value="">Build and killed</option><option value="build">Build</option><option value="killed">Killed</option>
+</select></label>
+</div>
+<p id="error" class="build-error" role="status"></p>
+<p id="explain" class="metadata"></p>
+<div id="content"><p>Loading...</p></div>
+<script src="/assets/app.js"></script>
+<script>
+// Two views, by path: failures of the pipelines' own steps, and failures of
+// what they run on. Filters live in the query string, so links and reloads
+// keep them.
+const infrastructure = location.pathname === '/reliability/infrastructure';
+const query = new URLSearchParams(location.search);
+const content = document.getElementById('content');
+const error = document.getElementById('error');
+const period = document.getElementById('period');
+const repository = document.getElementById('repository');
+const kind = document.getElementById('kind');
+
+document.getElementById(infrastructure ? 'tab-infrastructure' : 'tab-build').setAttribute('aria-current', 'page');
+document.getElementById('kind-filter').hidden = infrastructure;
+document.getElementById('repository-filter').hidden = infrastructure;
+period.value = query.get('days') || '30';
+kind.value = query.get('kind') || '';
+document.getElementById('explain').textContent = infrastructure
+  ? 'Failures of what builds run on: the engine, image builds and pulls, copying files, the package store, Git. ' +
+    'Rerunning the same commit may pass. Counted by stage and phase; days are UTC.'
+  : 'Failures of the pipelines\' own steps (build) and steps that were stopped (killed: out of memory, signals, ' +
+    'cancellations). "Passed on retry" counts build failures that a later build of the same inputs passed: ' +
+    'proof the step depends on something outside its inputs, such as the network, the clock or test order. ' +
+    'Steps with the most passes on retry come first. Days are UTC.';
+
+// Keep the tab links carrying the period, and apply filter changes.
+function search(extra) {
+  const next = new URLSearchParams();
+  if (period.value !== '30') next.set('days', period.value);
+  if (!infrastructure && repository.value) next.set('repository', repository.value);
+  if (!infrastructure && kind.value) next.set('kind', kind.value);
+  for (const [name, value] of Object.entries(extra || {})) next.set(name, value);
+  const text = next.toString();
+  return text ? '?' + text : '';
+}
+function syncTabs() {
+  const days = period.value !== '30' ? '?days=' + period.value : '';
+  document.getElementById('tab-build').href = '/reliability' + days;
+  document.getElementById('tab-infrastructure').href = '/reliability/infrastructure' + days;
+}
+for (const control of [period, repository, kind]) {
+  control.addEventListener('change', () => {
+    history.replaceState(null, '', location.pathname + search());
+    syncTabs();
+    load();
+  });
+}
+syncTabs();
+
+function dayOffset(days) {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() - days + 1);
+  return date.toISOString().slice(0, 10);
+}
+function cellText(text, className) {
+  const cell = element('td', className || '', text);
+  return cell;
+}
+function percent(part, whole) {
+  if (!whole) return '';
+  return (100 * part / whole).toFixed(part * 1000 < whole ? 2 : 1) + '%';
+}
+function kindTag(name) { return element('span', 'kind kind-' + name, name); }
+function lastSeen(row) {
+  const cell = element('td');
+  const when = row.last_at ? new Date(row.last_at).toLocaleString() : '';
+  cell.append(element('div', '', when));
+  const run = row.last_run;
+  if (!run || !run.id) return cell;
+  if (run.exists) {
+    cell.append(runLink(run.id));
+  } else {
+    cell.append(element('div', 'metadata', 'Build ' + run.id.slice(0, 12) + ' was deleted with build history.'));
+  }
+  if (run.passed_on_retry) {
+    const line = element('div', 'metadata', 'Passed on retry in ');
+    line.append(runLink(run.passed_on_retry));
+    if (run.rebuild_reason) line.append(' because: "' + run.rebuild_reason + '"');
+    cell.append(line);
+  }
+  if (run.excerpt) {
+    const output = element('details');
+    output.append(element('summary', '', 'End of the failed output'), element('pre', '', run.excerpt));
+    cell.append(output);
+  }
+  return cell;
+}
+function table(headings, rows) {
+  const scroll = element('div', 'table-scroll');
+  const node = element('table');
+  const head = element('tr');
+  for (const heading of headings) {
+    head.append(element('th', heading.number ? 'number' : '', heading.text || heading));
+  }
+  node.append(head);
+  node.append(...rows);
+  scroll.append(node);
+  return scroll;
+}
+
+function showBuildFailures(data) {
+  if (!data.steps.length) {
+    content.replaceChildren(element('p', '', 'No build or killed failures between ' + data.since + ' and ' + data.until + '.'));
+    return;
+  }
+  const rows = data.steps.map(step => {
+    const row = element('tr');
+    const where = element('td');
+    where.append(element('div', '', step.stage || '(outside a stage)'));
+    if (step.step_command) {
+      where.append(element('code', '', step.step_command));
+    } else if (step.phase) {
+      where.append(element('div', 'metadata', step.phase.replaceAll('_', ' ') + '; the step is not known'));
+    }
+    const kindCell = element('td');
+    kindCell.append(kindTag(step.kind));
+    row.append(cellText(step.repository), where, kindCell,
+      cellText(String(step.failures), 'number'),
+      cellText(step.kind === 'build' ? String(step.passed_on_retry) : '', 'number'),
+      cellText(step.runs ? String(step.runs) : '', 'number'),
+      cellText(percent(step.failures, step.runs), 'number'),
+      lastSeen(step));
+    return row;
+  });
+  const parts = [table(['Repository', 'Stage and step', 'Kind', {text: 'Failures', number: true},
+    {text: 'Passed on retry', number: true}, {text: 'Runs', number: true}, {text: 'Failure rate', number: true},
+    'Last failure'], rows)];
+  if (data.truncated) parts.push(element('p', 'metadata', 'Only the first ' + data.steps.length + ' steps are shown.'));
+  content.replaceChildren(...parts);
+}
+
+function showInfrastructure(data) {
+  const total = data.failures.reduce((sum, phase) => sum + phase.failures, 0);
+  const summary = element('p', '', total + ' infrastructure failure' + (total === 1 ? '' : 's') + ' in ' +
+    data.runs + ' build' + (data.runs === 1 ? '' : 's') + ' between ' + data.since + ' and ' + data.until +
+    (data.runs ? ' (' + percent(total, data.runs) + ').' : '.'));
+  if (!data.failures.length) {
+    content.replaceChildren(summary);
+    return;
+  }
+  const rows = data.failures.map(phase => {
+    const row = element('tr');
+    row.append(cellText(phase.stage || '(outside a stage)'),
+      cellText(phase.phase ? phase.phase.replaceAll('_', ' ') : ''),
+      cellText(String(phase.failures), 'number'), cellText(String(phase.repositories), 'number'),
+      lastSeen(phase));
+    return row;
+  });
+  content.replaceChildren(summary, table(['Stage', 'Phase', {text: 'Failures', number: true},
+    {text: 'Repositories', number: true}, 'Last failure'], rows));
+}
+
+let request = 0;
+async function load() {
+  const mine = ++request;
+  const params = new URLSearchParams({since: dayOffset(Number(period.value))});
+  if (!infrastructure && repository.value) params.set('repository', repository.value);
+  if (!infrastructure && kind.value) params.set('kind', kind.value);
+  try {
+    const data = await getJSON('/api/reliability/' + (infrastructure ? 'infrastructure' : 'build-failures') + '?' + params);
+    if (mine !== request) return;
+    error.textContent = '';
+    (infrastructure ? showInfrastructure : showBuildFailures)(data);
+  } catch (cause) {
+    if (mine !== request) return;
+    content.replaceChildren();
+    error.textContent = 'Could not load: ' + cause.message;
+  }
+}
+
+async function loadSettings() {
+  try {
+    const settings = await getJSON('/api/reliability/settings');
+    const kept = settings.external
+      ? 'cleaned up by your organization\'s own tooling (maintenance.external)'
+      : settings.retention_days ? 'kept ' + settings.retention_days + ' days (' + settings.retention_source + ')'
+        : 'kept forever (' + settings.retention_source + ')';
+    document.getElementById('about').textContent = 'Daily counts from the reliability summary, which outlives ' +
+      'build history. Data is ' + kept + (settings.oldest_day ? '; the oldest day held is ' + settings.oldest_day : '') + '.';
+    const notice = document.getElementById('notice');
+    const lines = [];
+    if (!settings.enabled) lines.push('The reliability summary is switched off (' + settings.enabled_source +
+      '), so new builds are not counted. What was counted before is still shown.');
+    lines.push(...(settings.notes || []));
+    notice.textContent = lines.join(' ');
+    notice.hidden = !lines.length;
+  } catch (cause) {
+    document.getElementById('about').textContent = 'Could not load the settings: ' + cause.message;
+  }
+}
+
+async function loadRepositories() {
+  try {
+    const repositories = await getJSON('/api/repositories');
+    for (const item of repositories) {
+      const option = element('option', '', item.URL);
+      option.value = item.URL;
+      repository.append(option);
+    }
+    repository.value = query.get('repository') || '';
+  } catch (cause) {
+    // The filter is optional; the report still loads without it.
+  }
+}
+
+loadSettings();
+loadRepositories().then(load);
+</script>
+</main></body></html>

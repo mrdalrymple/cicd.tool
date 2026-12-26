@@ -15,58 +15,70 @@ type OperationalReporter interface {
 	BuildOperationalStats(context.Context, time.Time) (build.OperationalStats, error)
 }
 
-type InfoComponent string
+// StatusSurface says which parts of the status component a server serves.
+type StatusSurface string
 
 const (
-	InfoComponentBoth InfoComponent = "both"
-	InfoComponentAPI  InfoComponent = "api"
-	InfoComponentUI   InfoComponent = "ui"
+	StatusBoth StatusSurface = "both"
+	StatusAPI  StatusSurface = "api"
+	// StatusPage serves the page alone, reading the API of another server.
+	StatusPage StatusSurface = "page"
 )
 
-type InfoHandler struct {
-	Component        InfoComponent
-	Operations       OperationalReporter
-	QueueLimit       int
-	AuthToken        string
-	DiagnosticsURL   string
-	DiagnosticsToken string
-	BasePath         string
-	ShowNavigation   bool
+// Paths of the status page and its API.
+const (
+	StatusPath    = "/status"
+	StatusAPIPath = "/api/status"
+)
+
+// StatusHandler serves the Status tab: how this server is doing (the queue,
+// workers, control-repo updates and build start patterns) and its API.
+type StatusHandler struct {
+	Surface    StatusSurface
+	Operations OperationalReporter
+	QueueLimit int
+	AuthToken  string
+	// UpstreamURL is the status API a page-only server reads, and
+	// UpstreamToken the bearer token it sends there.
+	UpstreamURL    string
+	UpstreamToken  string
+	ShowNavigation bool
 	// ShowCredentials adds the credentials tab, when this server serves it.
 	ShowCredentials bool
+	// ShowReliability adds the Reliability tab, as on the other pages.
+	ShowReliability func() bool
 }
 
-func (h InfoHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	component := h.Component
-	if component == "" {
-		component = InfoComponentBoth
+func (h StatusHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	surface := h.Surface
+	if surface == "" {
+		surface = StatusBoth
 	}
-	if component != InfoComponentBoth && component != InfoComponentAPI && component != InfoComponentUI {
-		http.Error(writer, "invalid info component configuration", http.StatusInternalServerError)
+	if surface != StatusBoth && surface != StatusAPI && surface != StatusPage {
+		http.Error(writer, "invalid status surface configuration", http.StatusInternalServerError)
 		return
 	}
-	servesUI := component != InfoComponentAPI
-	if !(request.URL.Path == "/" && request.Method == http.MethodGet && servesUI) &&
+	servesUI := surface != StatusAPI
+	if !(request.URL.Path == StatusPath && request.Method == http.MethodGet && servesUI) &&
 		!authorized(request, h.AuthToken) {
 		writer.Header().Set("WWW-Authenticate", `Bearer`)
 		http.Error(writer, "authentication required", http.StatusUnauthorized)
 		return
 	}
-	servesAPI := component != InfoComponentUI
 	switch {
 	case request.URL.Path == "/healthz" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
-	case request.URL.Path == "/" && request.Method == http.MethodGet && servesUI:
-		serveInfoIndex(writer, h.BasePath+"/api/diagnostics", h.ShowNavigation, h.ShowCredentials)
-	case request.URL.Path == "/api/diagnostics" && request.Method == http.MethodGet &&
-		(servesAPI || component == InfoComponentUI):
-		h.diagnostics(writer, request)
+	case request.URL.Path == StatusPath && request.Method == http.MethodGet && servesUI:
+		serveStatusPage(writer, h.ShowNavigation, navigationTabs{status: true, credentials: h.ShowCredentials,
+			reliability: h.ShowReliability != nil && h.ShowReliability()})
+	case request.URL.Path == StatusAPIPath && request.Method == http.MethodGet:
+		h.status(writer, request)
 	default:
 		http.NotFound(writer, request)
 	}
 }
 
-func (h InfoHandler) diagnostics(writer http.ResponseWriter, request *http.Request) {
+func (h StatusHandler) status(writer http.ResponseWriter, request *http.Request) {
 	if h.Operations != nil {
 		stats, err := h.Operations.BuildOperationalStats(request.Context(), time.Now().UTC().AddDate(0, 0, -30))
 		if err != nil {
@@ -77,23 +89,23 @@ func (h InfoHandler) diagnostics(writer http.ResponseWriter, request *http.Reque
 		writeJSON(writer, http.StatusOK, stats)
 		return
 	}
-	if h.Component != InfoComponentUI || h.DiagnosticsURL == "" {
+	if h.Surface != StatusPage || h.UpstreamURL == "" {
 		http.Error(writer, "operational reporting is not configured", http.StatusNotImplemented)
 		return
 	}
-	proxyRequest, err := http.NewRequestWithContext(request.Context(), http.MethodGet, h.DiagnosticsURL, nil)
+	proxyRequest, err := http.NewRequestWithContext(request.Context(), http.MethodGet, h.UpstreamURL, nil)
 	if err != nil {
-		http.Error(writer, fmt.Sprintf("create diagnostics API request: %v", err), http.StatusInternalServerError)
+		http.Error(writer, fmt.Sprintf("create status API request: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if h.DiagnosticsToken != "" {
-		proxyRequest.Header.Set("Authorization", "Bearer "+h.DiagnosticsToken)
+	if h.UpstreamToken != "" {
+		proxyRequest.Header.Set("Authorization", "Bearer "+h.UpstreamToken)
 	} else if authorization := request.Header.Get("Authorization"); authorization != "" {
 		proxyRequest.Header.Set("Authorization", authorization)
 	}
 	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(proxyRequest)
 	if err != nil {
-		http.Error(writer, fmt.Sprintf("request diagnostics API: %v", err), http.StatusBadGateway)
+		http.Error(writer, fmt.Sprintf("request status API: %v", err), http.StatusBadGateway)
 		return
 	}
 	defer response.Body.Close()
@@ -106,12 +118,12 @@ func (h InfoHandler) diagnostics(writer http.ResponseWriter, request *http.Reque
 	}
 }
 
-func serveInfoIndex(writer http.ResponseWriter, diagnosticsPath string, showNavigation, showCredentials bool) {
+func serveStatusPage(writer http.ResponseWriter, showNavigation bool, tabs navigationTabs) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(`<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>` + product.DisplayName + ` instance information</title>
+<title>` + product.DisplayName + ` status</title>
 <style>
 body{font:16px system-ui,sans-serif;color:#222}
 section{margin:1.5rem 0}dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
@@ -121,10 +133,10 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 </style></head>
 <body>`))
 	if showNavigation {
-		writeNavigation(writer, "info", true, showCredentials)
+		writeNavigation(writer, "status", tabs)
 	}
-	_, _ = fmt.Fprintf(writer, `<main><h1>`+product.DisplayName+` instance information</h1>
-<p>Operational activity for this application instance. Build start times are shown in UTC.</p>
+	_, _ = fmt.Fprintf(writer, `<main><h1>Status</h1>
+<p>How this server is doing: its build queue, workers and recent control-repo updates. Times are in UTC.</p>
 <p id="error" role="status"></p>
 <form id="auth-form" hidden>
 <label for="auth-token">Bearer token</label>
@@ -142,7 +154,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 <section><h2>Queue time (last 30 days)</h2>
 <p id="queue-time"></p></section>
 <script>
-const diagnosticsPath = %q;
+const statusPath = %q;
 const error = document.getElementById('error');
 const events = document.getElementById('events');
 const queue = document.getElementById('queue');
@@ -166,10 +178,10 @@ function addMetric(label, value) {
 async function refresh() {
   try {
     const headers = authToken ? {Authorization: 'Bearer ' + authToken} : {};
-    const response = await fetch(diagnosticsPath, {headers});
+    const response = await fetch(statusPath, {headers});
     if (response.status === 401) {
       authForm.hidden = false;
-      error.textContent = 'Enter a bearer token to view instance information.';
+      error.textContent = 'Enter a bearer token to view the status.';
       return;
     }
     if (!response.ok) throw new Error('Request failed (' + response.status + ')');
@@ -235,10 +247,10 @@ async function refresh() {
         stats.queue_wait_samples + ' started builds)'
       : 'No queue-time samples recorded in this period.';
   } catch (cause) {
-    error.textContent = 'Could not load instance information: ' + cause.message;
+    error.textContent = 'Could not load the status: ' + cause.message;
   }
 }
 refresh();
 setInterval(refresh, 30000);
-</script></main></body></html>`, diagnosticsPath)
+</script></main></body></html>`, StatusAPIPath)
 }

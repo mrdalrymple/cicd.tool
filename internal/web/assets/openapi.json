@@ -3,13 +3,15 @@
   "info": {
     "title": "__PRODUCT__ tool UI API",
     "version": "0.1.0",
-    "description": "HTTP APIs served by the UI component and consumed by the web UI. When an API bearer token is configured, every request needs an Authorization: Bearer header. Operations marked x-used-by-ui are called by the shipped pages."
+    "description": "HTTP APIs served by the ui, packages and status components and consumed by the web UI. When an API bearer token is configured, every request needs an Authorization: Bearer header. Operations marked x-used-by-ui are called by the shipped pages."
   },
   "tags": [
     {"name": "Repositories", "description": "Configured repositories, their branches, and commit history."},
     {"name": "Builds", "description": "Build runs and build triggering."},
     {"name": "Packages", "description": "Published packages, read from the package store."},
-    {"name": "Scheduler", "description": "Queue status and control."},
+    {"name": "Scheduler", "description": "Queue control."},
+    {"name": "Reliability", "description": "The reliability summary: daily counts of what ran and what failed, which outlive build history."},
+    {"name": "Status", "description": "How the server is doing, served by the status component."},
     {"name": "Health", "description": "Liveness."}
   ],
   "paths": {
@@ -21,9 +23,60 @@
     },
     "/api/status": {
       "get": {
-        "tags": ["Scheduler"], "summary": "Service and build queue status", "operationId": "getStatus",
+        "tags": ["Status"], "summary": "How the server is doing: queue, workers, control-repo updates, build start patterns", "operationId": "getStatus",
+        "description": "Served by the status component. A page-only status server (--status-surface page) proxies this from another server's API.",
+        "x-used-by-ui": true,
         "responses": {
-          "200": {"description": "Status; build_queue is present when a queue is configured.", "content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string", "example": "ok"}, "build_queue": {"$ref": "#/components/schemas/QueueStats"}}}}}},
+          "200": {"description": "Operational status over the last 30 days.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Status"}}}},
+          "500": {"$ref": "#/components/responses/Error"},
+          "501": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/reliability/settings": {
+      "get": {
+        "tags": ["Reliability"], "summary": "Effective reliability summary settings and the oldest day held", "operationId": "getReliabilitySettings",
+        "x-used-by-ui": true,
+        "responses": {
+          "200": {"description": "Settings with their sources.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReliabilitySettings"}}}},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/reliability/build-failures": {
+      "get": {
+        "tags": ["Reliability"], "summary": "Build and killed failures by step, most passed on retry first", "operationId": "listBuildFailures",
+        "x-used-by-ui": true,
+        "parameters": [
+          {"name": "repository", "in": "query", "schema": {"type": "string"}, "description": "Repository URL; any spelling of it."},
+          {"name": "since", "in": "query", "schema": {"type": "string", "format": "date"}, "description": "First UTC day; default 29 days before until."},
+          {"name": "until", "in": "query", "schema": {"type": "string", "format": "date"}, "description": "Last UTC day; default today."},
+          {"name": "kind", "in": "query", "schema": {"type": "string", "enum": ["build", "killed"]}}
+        ],
+        "responses": {
+          "200": {"description": "At most 200 steps.", "content": {"application/json": {"schema": {"type": "object", "properties": {
+            "since": {"type": "string", "format": "date"}, "until": {"type": "string", "format": "date"}, "truncated": {"type": "boolean"},
+            "steps": {"type": "array", "items": {"$ref": "#/components/schemas/StepFailures"}}}}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/reliability/infrastructure": {
+      "get": {
+        "tags": ["Reliability"], "summary": "Infrastructure failures by stage and phase", "operationId": "listInfrastructureFailures",
+        "x-used-by-ui": true,
+        "parameters": [
+          {"name": "since", "in": "query", "schema": {"type": "string", "format": "date"}},
+          {"name": "until", "in": "query", "schema": {"type": "string", "format": "date"}}
+        ],
+        "responses": {
+          "200": {"description": "Failures and the number of runs in the period.", "content": {"application/json": {"schema": {"type": "object", "properties": {
+            "since": {"type": "string", "format": "date"}, "until": {"type": "string", "format": "date"}, "runs": {"type": "integer"},
+            "failures": {"type": "array", "items": {"type": "object", "properties": {
+              "stage": {"type": "string"}, "phase": {"type": "string"}, "failures": {"type": "integer"}, "repositories": {"type": "integer"},
+              "last_run_id": {"type": "string"}, "last_at": {"type": "string"}, "last_run": {"$ref": "#/components/schemas/ReliabilityRun"}}}}}}}}},
+          "400": {"$ref": "#/components/responses/Error"},
           "500": {"$ref": "#/components/responses/Error"}
         }
       }
@@ -282,6 +335,29 @@
       "Error": {"description": "Error; the body is a plain-text message.", "content": {"text/plain": {"schema": {"type": "string"}}}}
     },
     "schemas": {
+      "Status": {"type": "object", "properties": {
+        "window_start": {"type": "string", "format": "date-time"}, "queue": {"$ref": "#/components/schemas/QueueStats"},
+        "queue_limit": {"type": "integer"},
+        "workers": {"type": "array", "items": {"type": "object", "properties": {"worker_id": {"type": "string"}, "status": {"type": "string"}, "detail": {"type": "string"}, "last_seen_at": {"type": "string", "format": "date-time"}, "reporting": {"type": "boolean"}}}},
+        "build_starts_by_hour": {"type": "array", "items": {"type": "object", "properties": {"weekday": {"type": "string"}, "hour": {"type": "integer"}, "count": {"type": "integer"}}}},
+        "average_queue_time_seconds": {"type": "number"}, "queue_wait_samples": {"type": "integer"},
+        "events": {"type": "array", "items": {"type": "object"}}}},
+      "ReliabilitySettings": {"type": "object", "properties": {
+        "enabled": {"type": "boolean"}, "enabled_source": {"type": "string", "enum": ["default", "config.yaml", "control repo"]},
+        "retention_days": {"type": "integer", "description": "0 when kept forever."}, "retention_source": {"type": "string"},
+        "notes": {"type": "array", "items": {"type": "string"}, "description": "Control-repo values that were not used, and why."},
+        "external": {"type": "boolean", "description": "Cleaned up by the organization's own tooling (maintenance.external)."},
+        "oldest_day": {"type": "string", "format": "date"}}},
+      "ReliabilityRun": {"type": "object", "properties": {
+        "id": {"type": "string"}, "exists": {"type": "boolean", "description": "False once the run was deleted with build history."},
+        "summary": {"type": "string"}, "excerpt": {"type": "string"}, "passed_on_retry": {"type": "string"}, "rebuild_reason": {"type": "string"}}},
+      "StepFailures": {"type": "object", "properties": {
+        "repository": {"type": "string"}, "stage": {"type": "string"}, "step_key": {"type": "string"},
+        "step_command": {"type": "string", "description": "The pipeline's text for the step, before substitution; empty when the step is not known."},
+        "kind": {"type": "string", "enum": ["build", "killed"]}, "phase": {"type": "string"},
+        "failures": {"type": "integer"}, "passed_on_retry": {"type": "integer"},
+        "runs": {"type": "integer", "description": "How many times the step ran in the period."},
+        "last_run_id": {"type": "string"}, "last_at": {"type": "string"}, "last_run": {"$ref": "#/components/schemas/ReliabilityRun"}}},
       "QueueStats": {"type": "object", "properties": {"queued": {"type": "integer"}, "running": {"type": "integer"}, "blocked": {"type": "integer"}, "succeeded": {"type": "integer"}, "failed": {"type": "integer"}, "cancelled": {"type": "integer"}}},
       "Repository": {"type": "object", "properties": {"ID": {"type": "string"}, "URL": {"type": "string"}, "FullName": {"type": "string"}, "Branches": {"type": "array", "items": {"$ref": "#/components/schemas/Branch"}}, "UpdatedAt": {"type": "string", "format": "date-time"}}},
       "Branch": {"type": "object", "properties": {"Name": {"type": "string"}, "Head": {"type": "string", "description": "Head commit SHA."}}},

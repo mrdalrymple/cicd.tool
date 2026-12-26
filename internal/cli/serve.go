@@ -37,9 +37,11 @@ type serveOptions struct {
 	addr              string
 	pollInterval      time.Duration
 	workerConcurrency int
-	infoComponent     web.InfoComponent
-	apiURL            string
-	apiTokenEnv       string
+	statusSurface     web.StatusSurface
+	// statusAPIURL and statusAPITokenEnv let a page-only status component
+	// read another server's status API.
+	statusAPIURL      string
+	statusAPITokenEnv string
 	// webhookSecret is resolved at startup, when the webhook component runs.
 	webhookSecret string
 }
@@ -71,7 +73,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	if cfg.AuthTokenRef == "env:"+product.EnvAuthToken {
 		authToken = env(lookup, product.EnvAuthToken)
 	}
-	if err := validateServeInfoURLToken(*options, lookup, authToken); err != nil {
+	if err := validateStatusAPIToken(*options, lookup, authToken); err != nil {
 		return err
 	}
 	if options.components["ui"] {
@@ -109,9 +111,9 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 	}
 
-	infoNeedsStore := options.components["info"] && options.infoComponent != web.InfoComponentUI
+	statusNeedsStore := options.components["status"] && options.statusSurface != web.StatusPage
 	needsStore := options.components["ui"] || options.components["packages"] || options.components["webhook"] ||
-		options.components["poll"] || options.components["worker"] || options.components["maintenance"] || infoNeedsStore
+		options.components["poll"] || options.components["worker"] || options.components["maintenance"] || statusNeedsStore
 	var store *localdata.Store
 	var workspace string
 	if needsStore {
@@ -167,11 +169,12 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	if options.components["packages"] {
 		fmt.Fprintf(out, "[packages] "+product.DisplayName+" package pages: http://%s/packages\n", options.addr)
 	}
-	if options.components["info"] {
-		if options.infoComponent == web.InfoComponentAPI {
-			fmt.Fprintf(out, "[info-page] "+product.DisplayName+" diagnostics API: http://%s/info/api/diagnostics\n", options.addr)
-		} else {
-			fmt.Fprintf(out, "[info-page] "+product.DisplayName+" instance information: http://%s/info/\n", options.addr)
+	if options.components["status"] {
+		if options.statusSurface != web.StatusPage {
+			fmt.Fprintf(out, "[status] "+product.DisplayName+" status API: http://%s%s\n", options.addr, web.StatusAPIPath)
+		}
+		if options.statusSurface != web.StatusAPI {
+			fmt.Fprintf(out, "[status] "+product.DisplayName+" status page: http://%s%s\n", options.addr, web.StatusPath)
 		}
 	}
 	if options.components["webhook"] {
@@ -179,7 +182,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 
 	var runners []func(context.Context) error
-	if options.components["ui"] || options.components["packages"] || options.components["info"] ||
+	if options.components["ui"] || options.components["packages"] || options.components["status"] ||
 		options.components["webhook"] {
 		fmt.Fprintln(out, "Press Ctrl+C to exit.")
 		runners = append(runners, func(ctx context.Context) error {
@@ -249,15 +252,15 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	options := &serveOptions{
 		addr:          "127.0.0.1:8080",
 		pollInterval:  5 * time.Minute,
-		infoComponent: web.InfoComponentBoth,
+		statusSurface: web.StatusBoth,
 	}
 	componentNames := map[string]bool{
-		"ui": true, "info": true, "webhook": true, "poll": true, "worker": true,
+		"ui": true, "status": true, "webhook": true, "poll": true, "worker": true,
 		"packages": true, "maintenance": true,
 	}
 	valueFlags := map[string]bool{
 		"addr": true, "poll-interval": true, "worker-concurrency": true,
-		"component": true, "api-url": true, "api-token-env": true,
+		"status-surface": true, "status-api-url": true, "status-api-token-env": true,
 	}
 	var selected []string
 	var positional []string
@@ -290,9 +293,9 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	flags.StringVar(&options.addr, "addr", options.addr, "shared HTTP listen address")
 	pollInterval := flags.Duration("poll-interval", options.pollInterval, "poll interval (for example, 5m)")
 	flags.IntVar(&options.workerConcurrency, "worker-concurrency", -1, "number of concurrent build workers")
-	infoComponent := flags.String("component", string(options.infoComponent), "info surface: both, api, or ui")
-	flags.StringVar(&options.apiURL, "api-url", "", "diagnostics API endpoint used by info UI-only mode")
-	flags.StringVar(&options.apiTokenEnv, "api-token-env", "", "environment variable containing the upstream API bearer token")
+	statusSurface := flags.String("status-surface", string(options.statusSurface), "status surfaces: both, api, or page")
+	flags.StringVar(&options.statusAPIURL, "status-api-url", "", "status API a page-only status component reads")
+	flags.StringVar(&options.statusAPITokenEnv, "status-api-token-env", "", "environment variable containing the upstream status API bearer token")
 	if err := flags.Parse(flagArgs); err != nil {
 		return nil, err
 	}
@@ -320,22 +323,22 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	if options.workerConcurrency == 0 || options.workerConcurrency < -1 {
 		return nil, fmt.Errorf("worker concurrency must be a positive integer")
 	}
-	options.infoComponent = web.InfoComponent(*infoComponent)
-	if options.infoComponent != web.InfoComponentBoth &&
-		options.infoComponent != web.InfoComponentAPI &&
-		options.infoComponent != web.InfoComponentUI {
-		return nil, fmt.Errorf("invalid info component %q; choose both, api, or ui", *infoComponent)
+	options.statusSurface = web.StatusSurface(*statusSurface)
+	if options.statusSurface != web.StatusBoth &&
+		options.statusSurface != web.StatusAPI &&
+		options.statusSurface != web.StatusPage {
+		return nil, fmt.Errorf("invalid --status-surface %q; choose both, api, or page", *statusSurface)
 	}
-	if !options.components["info"] && (options.apiURL != "" || options.apiTokenEnv != "" ||
-		options.infoComponent != web.InfoComponentBoth) {
-		return nil, fmt.Errorf("--component, --api-url, and --api-token-env require the info component")
+	if !options.components["status"] && (options.statusAPIURL != "" || options.statusAPITokenEnv != "" ||
+		options.statusSurface != web.StatusBoth) {
+		return nil, fmt.Errorf("--status-surface, --status-api-url, and --status-api-token-env require the status component")
 	}
-	if options.components["info"] && options.infoComponent == web.InfoComponentUI {
-		if err := validateDiagnosticsURL(options.apiURL); err != nil {
+	if options.components["status"] && options.statusSurface == web.StatusPage {
+		if err := validateStatusAPIURL(options.statusAPIURL); err != nil {
 			return nil, err
 		}
-	} else if options.apiURL != "" || options.apiTokenEnv != "" {
-		return nil, fmt.Errorf("--api-url and --api-token-env are only valid with --component ui")
+	} else if options.statusAPIURL != "" || options.statusAPITokenEnv != "" {
+		return nil, fmt.Errorf("--status-api-url and --status-api-token-env are only valid with --status-surface page")
 	}
 	return options, nil
 }
@@ -371,14 +374,31 @@ func serveMux(
 	authToken string,
 	out io.Writer,
 ) http.Handler {
+	var control reliabilitySource
+	if controlRepository != nil {
+		control = controlRepository
+	}
+	settings := reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[ui]"})
+	reliabilityState := func() web.ReliabilityState {
+		effective := settings()
+		return web.ReliabilityState{
+			Enabled: effective.Enabled.Value, EnabledSource: effective.Enabled.Source,
+			RetentionDays: effective.RetentionDays.Value, RetentionSource: effective.RetentionDays.Source,
+			Notes: effective.Notes(), External: cfg.Maintenance.IsExternal(config.CleanupReliability),
+		}
+	}
+	// The ui component serves the Reliability tab; it is hidden while the
+	// summary is switched off.
+	showReliability := func() bool { return options.components["ui"] && settings().Enabled.Value }
 	// The build pages and the package pages are one kind of handler; only the
 	// latter reads the package store and converts downloads.
 	pages := func() web.Handler {
 		handler := web.Handler{
 			Store: store, Queue: queue, QueueLimit: queueLimit(cfg), AuthToken: authToken,
-			Git:      repositoryGit,
-			ShowInfo: options.components["info"] && options.infoComponent != web.InfoComponentAPI,
-			Cache:    web.NewResponseCache(time.Second),
+			Git:             repositoryGit,
+			ShowStatus:      options.components["status"] && options.statusSurface != web.StatusAPI,
+			Cache:           web.NewResponseCache(time.Second),
+			ShowReliability: showReliability,
 		}
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {
@@ -396,6 +416,8 @@ func serveMux(
 			settings = controlRepository
 		}
 		handler.Credentials = newCredentialPage(workspace, settings, store, lookup)
+		handler.Reliability = store
+		handler.ReliabilitySettings = reliabilityState
 		uiHandler = handler
 	}
 	if options.components["packages"] {
@@ -410,22 +432,22 @@ func serveMux(
 		}
 		packagesHandler = handler
 	}
-	var infoHandler http.Handler
-	if options.components["info"] {
+	var statusHandler http.Handler
+	if options.components["status"] {
 		var reporter web.OperationalReporter
-		if options.infoComponent != web.InfoComponentUI {
+		if options.statusSurface != web.StatusPage {
 			reporter = store
 		}
 		apiToken := ""
-		if options.apiTokenEnv != "" {
-			apiToken = env(lookup, options.apiTokenEnv)
+		if options.statusAPITokenEnv != "" {
+			apiToken = env(lookup, options.statusAPITokenEnv)
 		}
-		infoHandler = web.InfoHandler{
-			Component: options.infoComponent, Operations: reporter, QueueLimit: queueLimit(cfg),
-			AuthToken: authToken, DiagnosticsURL: options.apiURL, DiagnosticsToken: apiToken,
-			BasePath:        "/info",
-			ShowNavigation:  options.components["ui"] && options.infoComponent != web.InfoComponentAPI,
+		statusHandler = web.StatusHandler{
+			Surface: options.statusSurface, Operations: reporter, QueueLimit: queueLimit(cfg),
+			AuthToken: authToken, UpstreamURL: options.statusAPIURL, UpstreamToken: apiToken,
+			ShowNavigation:  options.components["ui"] && options.statusSurface != web.StatusAPI,
 			ShowCredentials: credentialsShown,
+			ShowReliability: showReliability,
 		}
 	}
 	var webhookHandler http.Handler
@@ -438,22 +460,24 @@ func serveMux(
 			},
 		}
 	}
-	return composeServeMux(options, uiHandler, packagesHandler, infoHandler, webhookHandler)
+	return composeServeMux(options, uiHandler, packagesHandler, statusHandler, webhookHandler)
 }
 
 func composeServeMux(
 	options *serveOptions,
 	uiHandler http.Handler,
 	packagesHandler http.Handler,
-	infoHandler http.Handler,
+	statusHandler http.Handler,
 	webhookHandler http.Handler,
 ) http.Handler {
 	mux := http.NewServeMux()
-	if infoHandler != nil {
-		mux.HandleFunc("/info", func(writer http.ResponseWriter, request *http.Request) {
-			http.Redirect(writer, request, "/info/", http.StatusTemporaryRedirect)
-		})
-		mux.Handle("/info/", http.StripPrefix("/info", infoHandler))
+	if statusHandler != nil {
+		mux.Handle(web.StatusPath, statusHandler)
+		mux.Handle(web.StatusAPIPath, statusHandler)
+		// On its own, the status component also answers the health check.
+		if uiHandler == nil && packagesHandler == nil {
+			mux.Handle("/healthz", statusHandler)
+		}
 	}
 	if webhookHandler != nil {
 		mux.Handle("/github/webhook", webhookHandler)
@@ -472,10 +496,8 @@ func composeServeMux(
 		mux.Handle("/", uiHandler)
 	} else if packagesHandler != nil {
 		mux.Handle("/{$}", http.RedirectHandler("/packages", http.StatusTemporaryRedirect))
-	} else if infoHandler != nil && options.infoComponent != web.InfoComponentAPI {
-		mux.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
-			http.Redirect(writer, request, "/info/", http.StatusTemporaryRedirect)
-		})
+	} else if statusHandler != nil && options.statusSurface != web.StatusAPI {
+		mux.Handle("/{$}", http.RedirectHandler(web.StatusPath, http.StatusTemporaryRedirect))
 	} else {
 		mux.HandleFunc("/", http.NotFound)
 	}
@@ -714,20 +736,30 @@ func logWorkerReadiness(out io.Writer, workerID string, err error) {
 	fmt.Fprintf(out, "[worker] Build worker %s can run builds.\n", workerID)
 }
 
-func validateServeInfoURLToken(options serveOptions, lookup config.LookupEnv, authToken string) error {
-	if options.apiTokenEnv == "" {
+func validateStatusAPIToken(options serveOptions, lookup config.LookupEnv, authToken string) error {
+	if options.statusAPITokenEnv == "" {
 		return nil
 	}
-	apiToken := env(lookup, options.apiTokenEnv)
+	apiToken := env(lookup, options.statusAPITokenEnv)
 	if apiToken == "" {
-		return fmt.Errorf("upstream API token environment variable %q is not set", options.apiTokenEnv)
+		return fmt.Errorf("upstream status API token environment variable %q is not set", options.statusAPITokenEnv)
 	}
 	if authToken == "" {
-		return fmt.Errorf(product.EnvAuthToken + " must be set to protect the UI-only proxy when --api-token-env is used")
+		return fmt.Errorf(product.EnvAuthToken + " must be set to protect the page-only status proxy when --status-api-token-env is used")
 	}
-	endpoint, _ := url.Parse(options.apiURL)
+	endpoint, _ := url.Parse(options.statusAPIURL)
 	if endpoint.Scheme != "https" {
-		return fmt.Errorf("--api-token-env requires an https --api-url")
+		return fmt.Errorf("--status-api-token-env requires an https --status-api-url")
+	}
+	return nil
+}
+
+func validateStatusAPIURL(value string) error {
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" ||
+		parsed.Fragment != "" || parsed.Path != web.StatusAPIPath {
+		return fmt.Errorf("--status-api-url must be an absolute http(s) URL ending in " + web.StatusAPIPath)
 	}
 	return nil
 }

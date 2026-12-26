@@ -10,19 +10,6 @@ import (
 	"app/internal/build"
 )
 
-func (h Handler) status(writer http.ResponseWriter, request *http.Request) {
-	status := map[string]any{"status": "ok"}
-	if h.Queue != nil {
-		stats, err := h.Queue.BuildQueueStats(request.Context())
-		if err != nil {
-			http.Error(writer, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		status["build_queue"] = stats
-	}
-	writeJSON(writer, http.StatusOK, status)
-}
-
 func (h Handler) cancel(writer http.ResponseWriter, request *http.Request) {
 	if h.Queue == nil {
 		http.Error(writer, "build queue is not configured", http.StatusNotImplemented)

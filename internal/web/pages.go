@@ -127,22 +127,33 @@ func navigationLink(writer http.ResponseWriter, href, label string, current bool
 }
 
 func (h Handler) writeNavigation(writer http.ResponseWriter, active string) {
-	writeNavigation(writer, active, h.ShowInfo, h.Credentials != nil || h.ShowCredentials)
+	writeNavigation(writer, active, navigationTabs{
+		status: h.ShowStatus, credentials: h.Credentials != nil || h.ShowCredentials,
+		reliability: h.reliabilityShown(),
+	})
 }
 
-// writeNavigation writes the tab bar. The credentials tab only appears on a
-// server that serves that page.
-func writeNavigation(writer http.ResponseWriter, active string, showInfo, showCredentials bool) {
+// navigationTabs says which optional tabs a server shows: only those of pages
+// it serves.
+type navigationTabs struct {
+	status, credentials, reliability bool
+}
+
+// writeNavigation writes the tab bar.
+func writeNavigation(writer http.ResponseWriter, active string, tabs navigationTabs) {
 	_, _ = writer.Write([]byte(`<nav class="serve-tabs" aria-label="Primary navigation">
 `))
 	navigationLink(writer, "/", "Builds", active == "builds")
 	navigationLink(writer, "/packages", "Packages", active == "packages")
-	if showCredentials {
+	if tabs.reliability {
+		navigationLink(writer, "/reliability", "Reliability", active == "reliability")
+	}
+	if tabs.credentials {
 		navigationLink(writer, "/credentials", "Credentials", active == "credentials")
 	}
 	navigationLink(writer, "/api/docs", "API", active == "api")
-	if showInfo {
-		navigationLink(writer, "/info/", "Instance info", active == "info")
+	if tabs.status {
+		navigationLink(writer, StatusPath, "Status", active == "status")
 	}
 	_, _ = writer.Write([]byte(`<style>
 html{overflow-y:scroll}body{max-width:1250px;margin:2rem auto;padding:0 1rem}
