@@ -179,7 +179,7 @@ Images are not yet pushed to or pulled from a registry: a host in `prefix` only 
 | `worker` | Claims queued jobs and runs pipelines. |
 | `maintenance` | Cleans up data past its retention at start and every `maintenance.interval` (see [Data cleanup](#data-cleanup)). |
 
-With no component names, `serve` starts everything available. Naming one or more starts exactly those, for example `.\dev.ps1 serve ui packages info`. Run `cicd serve --help` for every option.
+With no component names, `serve` starts everything available. Naming one or more starts exactly those, for example `.\dev.ps1 serve ui packages status`. Run `cicd serve --help` for every option.
 
 - **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, packages at `/packages` and `/api/packages`, the Status page at `/status` (its API at `/api/status`), the Reliability tab at `/reliability` (served by `ui`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
 - **Packages on its own:** the other components' pages link to `/packages`, so name `packages` along with `ui` (`serve ui packages`) unless a proxy sends `/packages` and `/api/packages` to another process. `ui` alone answers 404 there.
