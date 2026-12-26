@@ -52,6 +52,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runSecret(args[1:], workspace, in, out, lookup)
 	case "runs":
 		return runRuns(args[1:], workspace, in, out, lookup)
+	case "maintenance":
+		return runMaintenance(args[1:], workspace, out, lookup)
 	case "setup":
 		return runSetup(args[1:], workspace, in, out, lookup)
 	case "status":
@@ -124,29 +126,11 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 	if err := config.Save(cfg); err != nil {
 		return err
 	}
-	if cfg.ArtifactRetention > 0 {
-		store, err := localdata.OpenStore(context.Background(), databasePath)
-		if err != nil {
-			return err
-		}
-		cutoff := time.Now().UTC().AddDate(0, 0, -cfg.ArtifactRetention)
-		if _, err := store.PruneBefore(context.Background(), cutoff); err != nil {
-			store.Close()
-			return err
-		}
-		if err := store.Close(); err != nil {
-			return err
-		}
-	}
 	store, err := localdata.OpenStore(context.Background(), databasePath)
 	if err != nil {
 		return err
 	}
 	indexPackages(context.Background(), cfg, store, out)
-	if err := pruneCredentialAudit(context.Background(), store, cfg, out); err != nil {
-		store.Close()
-		return err
-	}
 	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, newGit(workspace, controlRepository, lookup, store, out), out); err != nil {
 		store.Close()
 		return err
@@ -853,6 +837,7 @@ func printUsage(out io.Writer) {
   `+product.Name+` -w <workspace> runs [run-id]
   `+product.Name+` -w <workspace> package <list|label|transfer>
   `+product.Name+` -w <workspace> secret <set|delete|list>
+  `+product.Name+` -w <workspace> maintenance run
   `+product.Name+` -w <workspace> serve [components...] [flags]
 
 Every command that uses a workspace takes it as -w/--workspace <path>, or from
@@ -868,6 +853,7 @@ Commands:
   runs         List, delete, or clear completed run history and stored artifacts
   package      List published packages, label them, or transfer ownership
   secret       Set, delete or list credential values in the encrypted workspace store
+  maintenance  Clean up data past its retention once (serve does it daily)
   serve        Start all services or the selected components; use '`+product.Name+` serve --help' for details`)
 }
 
@@ -896,7 +882,7 @@ Examples:
 
 func printServeUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  `+product.Name+` serve [ui] [packages] [info] [webhook] [poll] [worker] [flags]
+  `+product.Name+` serve [ui] [packages] [info] [webhook] [poll] [worker] [maintenance] [flags]
 
 With no components, all available components are started. The webhook listener
 is skipped with a warning when the control repo does not name a webhook secret
@@ -911,6 +897,8 @@ Components:
   webhook  Signed GitHub push events at /github/webhook
   poll     Poll registered repositories for updated branch heads
   worker   Execute queued builds from the workspace database
+  maintenance  Clean up data past its retention at start and every
+           maintenance.interval (default 24h); see `+"`"+product.Name+` maintenance help`+"`"+`
 
 Flags:
   --workspace PATH          Workspace directory (defaults to `+product.EnvWorkspace+`)

@@ -41,6 +41,9 @@ type Config struct {
 	PackageStorage PackageStorageConfig `yaml:"package_storage,omitempty"`
 	// IgnoreControlRepo names settings the control repo may not narrow here.
 	IgnoreControlRepo []string `yaml:"ignore_control_repo,omitempty"`
+	// Maintenance says how often data is cleaned up and what is cleaned up
+	// outside this application.
+	Maintenance MaintenanceConfig `yaml:"maintenance,omitempty"`
 }
 
 // KubernetesConfig says which cluster and namespace run stage pods. Both are
@@ -164,6 +167,9 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	if err := validateIgnoreControlRepo(cfg.IgnoreControlRepo); err != nil {
 		return Config{}, err
 	}
+	if err := cfg.Maintenance.validate(); err != nil {
+		return Config{}, err
+	}
 	switch cfg.Docker.Engine {
 	case "", EngineDesktop, EngineNative:
 	default:
@@ -230,6 +236,7 @@ func Save(cfg Config) error {
 		Reliability       ReliabilityConfig     `yaml:"reliability,omitempty"`
 		PackageStorage    PackageStorageConfig  `yaml:"package_storage,omitempty"`
 		IgnoreControlRepo []string              `yaml:"ignore_control_repo,omitempty"`
+		Maintenance       MaintenanceConfig     `yaml:"maintenance,omitempty"`
 	}{
 		ControlRepo: cfg.ControlRepo, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef,
@@ -239,7 +246,7 @@ func Save(cfg Config) error {
 		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
 		CredentialAudit: cfg.CredentialAudit,
 		Reliability:     cfg.Reliability, PackageStorage: cfg.PackageStorage,
-		IgnoreControlRepo: cfg.IgnoreControlRepo,
+		IgnoreControlRepo: cfg.IgnoreControlRepo, Maintenance: cfg.Maintenance,
 	})
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)

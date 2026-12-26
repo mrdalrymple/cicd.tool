@@ -115,7 +115,7 @@ In the UI, use **Build again anyway** on the commit. The reason is required and 
 ## More detail
 
 - [Packages](docs/operations.md#packages): build one repository on another's output
-- [Operations guide](docs/operations.md): `serve` components, webhooks and polling, the build queue, Docker contexts, history cleanup, and the Info dashboard
+- [Operations guide](docs/operations.md): `serve` components, webhooks and polling, the build queue, Docker contexts, data cleanup and retention, who owns which setting, and the Info dashboard
 - [Architecture and delivery plan](docs/architecture.md)
 - [Requirements and open decisions](requirements.md)
 - [Implementation status](docs/implementation-status.md)

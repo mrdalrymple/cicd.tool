@@ -70,3 +70,7 @@ Not built: file-type injection; remote worker agents; the CyberArk provider; `se
 ## Settings ownership
 
 Built (`internal/config/narrow.go`, `internal/cli/settings.go`): `config.Narrow`, the one resolver for settings the control repo may narrow, with `ignore_control_repo` in the workspace `config.yaml` to lock them; the deployment ceiling for `package_storage.max_conversions` (control-repo values above it are ignored with a warning, logged once); and a `[settings]` startup line per such setting with its value and source. Not built: showing every effective setting on the instance information page, environment-variable sources for these settings, and the command that prints the effective deployment settings as YAML.
+
+## Data maintenance
+
+Built (`internal/cli/maintenance.go`, `internal/config/maintenance.go`): the `maintenance` serve component, cleaning up build history (`artifact_retention_days`) and the credential audit at start and every `maintenance.interval`; `maintenance run` for one pass; `maintenance.external` to leave kinds to an organization's own tooling. Startup no longer cleans up. Not built: the last cleanup on the instance information page.

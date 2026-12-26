@@ -111,7 +111,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 
 	infoNeedsStore := options.components["info"] && options.infoComponent != web.InfoComponentUI
 	needsStore := options.components["ui"] || options.components["packages"] || options.components["webhook"] ||
-		options.components["poll"] || options.components["worker"] || infoNeedsStore
+		options.components["poll"] || options.components["worker"] || options.components["maintenance"] || infoNeedsStore
 	var store *localdata.Store
 	var workspace string
 	if needsStore {
@@ -121,9 +121,6 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 		defer store.Close()
 		indexPackages(context.Background(), cfg, store, out)
-		if err := pruneCredentialAudit(context.Background(), store, cfg, out); err != nil {
-			return err
-		}
 	}
 	var credentialSettings credentialDefiner
 	if controlRepository != nil {
@@ -223,6 +220,12 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg, images, lookup, out)
 		})
 	}
+	if options.components["maintenance"] {
+		cleanup := maintenance{store: store, cfg: cfg, out: out, now: time.Now}
+		runners = append(runners, func(ctx context.Context) error {
+			return runMaintenanceService(ctx, cleanup)
+		})
+	}
 	return runServeRunners(runners)
 }
 
@@ -237,7 +240,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	}
 	componentNames := map[string]bool{
 		"ui": true, "info": true, "webhook": true, "poll": true, "worker": true,
-		"packages": true,
+		"packages": true, "maintenance": true,
 	}
 	valueFlags := map[string]bool{
 		"addr": true, "poll-interval": true, "worker-concurrency": true,

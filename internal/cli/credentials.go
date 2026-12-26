@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"time"
 
 	"app/internal/config"
 	"app/internal/controlrepo"
@@ -99,22 +98,6 @@ func auditRecorder(store *localdata.Store, out io.Writer) credentials.Recorder {
 	return localdata.CredentialRecorder{Store: store, OnError: func(err error) {
 		fmt.Fprintf(out, "[credentials] Warning: audit event was not recorded: %v\n", err)
 	}}
-}
-
-// pruneCredentialAudit applies the configured audit retention.
-func pruneCredentialAudit(ctx context.Context, store *localdata.Store, cfg config.Config, out io.Writer) error {
-	r := cfg.CredentialAudit.Retention()
-	pruned, err := store.PruneCredentialAudit(ctx, time.Now(), localdata.AuditRetention{
-		ChangeDays: r.ChangeDays, ResolveDays: r.ResolveDays, MaxResolveRows: r.MaxResolveRows,
-	})
-	if err != nil {
-		return err
-	}
-	if pruned.Changes+pruned.Resolves+pruned.UsageRollups > 0 {
-		fmt.Fprintf(out, "Credential audit pruned: %d change events, %d resolves rolled up, %d old rollups.\n",
-			pruned.Changes, pruned.Resolves, pruned.UsageRollups)
-	}
-	return nil
 }
 
 // The Git read credential is internal_credentials.git_read: a token or basic

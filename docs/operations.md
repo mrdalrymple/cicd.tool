@@ -15,7 +15,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 - [Docker contexts](#docker-contexts)
 - [Packages](#packages)
 - [Credentials](#credentials)
-- [Build-history cleanup](#build-history-cleanup)
+- [Data cleanup](#data-cleanup)
 - [Operational information](#operational-information)
 - [API reference](#api-reference)
 
@@ -177,12 +177,13 @@ Images are not yet pushed to or pulled from a registry: a host in `prefix` only 
 | `webhook` | GitHub push webhook listener. |
 | `poll` | Polls registered branch heads. |
 | `worker` | Claims queued jobs and runs pipelines. |
+| `maintenance` | Cleans up data past its retention at start and every `maintenance.interval` (see [Data cleanup](#data-cleanup)). |
 
 With no component names, `serve` starts everything available. Naming one or more starts exactly those, for example `.\dev.ps1 serve ui packages info`. Run `cicd serve --help` for every option.
 
 - **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, packages at `/packages` and `/api/packages`, Info at `/info/` (diagnostics at `/info/api/diagnostics`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
 - **Packages on its own:** the other components' pages link to `/packages`, so name `packages` along with `ui` (`serve ui packages`) unless a proxy sends `/packages` and `/api/packages` to another process. `ui` alone answers 404 there.
-- **A separate packages pod:** run `serve packages --addr 0.0.0.0:8080`, with `CICD_CONTROL_REPO` and the same workspace as the other processes, and probe `/healthz`. Listening beyond loopback publishes every package to whoever can reach it, so put it behind a proxy that provides TLS and authentication; if `CICD_AUTH_TOKEN` is set, the proxy and the probe must send it as a bearer token. It currently has to be on the same machine or node, sharing the workspace volume: the database is SQLite, which must not be shared over a network. It reads the control repo when it starts, so restart it after changing `package_storage` unless it shares the checkout. Set `max_conversions` for a pod with its own CPU limit if a quarter of it is too few.
+- **A separate packages pod:** run `serve packages --addr 0.0.0.0:8080`, with `CICD_CONTROL_REPO` and the same workspace as the other processes, and probe `/healthz`. Listening beyond loopback publishes every package to whoever can reach it, so put it behind a proxy that provides TLS and authentication; if `CICD_AUTH_TOKEN` is set, the proxy and the probe must send it as a bearer token. It currently has to be on the same machine or node, sharing the workspace volume: the database is SQLite, which must not be shared over a network. It reads the control repo when it starts, so restart it after changing `package_storage` unless it shares the checkout. Set `package_storage.max_conversions` in its `config.yaml` for a pod with its own CPU limit if a quarter of it is too few.
 - **Info variants:** Info serves its dashboard and diagnostics API by default. `--component api` exposes only the API. `--component ui --api-url https://host/api/diagnostics` serves only the dashboard and proxies API requests.
 - **Protected upstream:** give `--api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token. The upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy.
 - **Webhook secret:** name the secret under `internal_credentials.webhook_secret` in the control repo (see Credentials) to enable webhooks in the default mode. Without it the default mode warns and skips the webhook while everything else continues. Naming `webhook` explicitly without a secret is an error.
@@ -481,7 +482,7 @@ A repository that names no store can use no credentials, and no repository can n
 
 **Webhook secret.** Name it under `internal_credentials.webhook_secret` (a token in an internal store). There is no environment-variable default and no `CICD_WEBHOOK_SECRET`: without this setting the webhook listener is skipped with a warning that says so (and is an error if you named the webhook component). To keep the secret in the environment, use an `env` store that reads it. A leftover `webhook_secret_ref` in `config.yaml` is ignored. The startup warning or error names what was consulted.
 
-**Audit.** Each resolve, `set` and `delete`, denial and failure is recorded in `data.db` with the credential name, who asked and the outcome, never a value. Because the database is a rebuildable cache, the trail is operational and not tamper-proof. Retention is set in `config.yaml` and applied at startup and when `serve` starts:
+**Audit.** Each resolve, `set` and `delete`, denial and failure is recorded in `data.db` with the credential name, who asked and the outcome, never a value. Because the database is a rebuildable cache, the trail is operational and not tamper-proof. Retention is set in `config.yaml` and applied by the `maintenance` component (see [Data cleanup](#data-cleanup)):
 
 ```yaml
 credential_audit:
@@ -492,7 +493,36 @@ credential_audit:
 
 Each value is a positive number or `never`; zero or less is an error. Before detailed resolves are removed, they are rolled up into one row per credential per day (count, last consumer, last use), which is what `secret list` uses for "last used".
 
-## Build-history cleanup
+## Data cleanup
+
+Data past its retention is cleaned up only by the `maintenance` component, which `cicd serve` with no component names includes, so a single-user setup needs nothing more. It cleans up when it starts and then every `maintenance.interval` (default `24h`), and logs one `[maintenance]` line per kind of data. A failed kind is logged and tried again next time. Other commands, including startup, never clean up.
+
+| Kind | Retention setting | Default |
+| --- | --- | --- |
+| `build_history`: completed runs, their stages and stored outputs, webhook delivery IDs and finished queue jobs | `artifact_retention_days` | kept forever |
+| `credential_audit`: change events, routine resolves and their daily rollups | `credential_audit` (see [Credentials](#credentials)) | 365 / 30 days |
+
+For a larger deployment, run maintenance on its own instead: `serve maintenance` as a separate process with the same workspace, or `cicd -w <workspace> maintenance run` from a scheduler (cron, a Kubernetes CronJob), which cleans up once and exits non-zero if any kind failed. Then start the other processes with their components named, so they leave maintenance out. Running it in more than one place is harmless but redundant.
+
+An organization that cleans up data with its own tooling can turn off any kind here:
+
+```yaml
+# config.yaml
+maintenance:
+  interval: 24h                     # a Go duration, at least 1m
+  external: [build_history]         # build_history, credential_audit
+```
+
+A kind listed in `external` is never deleted by this application; each run logs that it was skipped. What external tooling may delete from `<workspace>/data.db`:
+
+| Kind | Rows | Age column |
+| --- | --- | --- |
+| `build_history` | `runs` with a non-empty `finished_at`, and the `stage_runs` and `run_packages` rows with the same `run_id`; `webhook_deliveries`; `build_queue` rows with status `succeeded`, `failed` or `cancelled` | `runs.started_at`, `webhook_deliveries.received_at`, `build_queue.finished_at` (RFC 3339 text) |
+| `credential_audit` | `credential_events`; `credential_usage` | `occurred_at`; `day` (`YYYY-MM-DD`) |
+
+Never delete a `runs` row without a `finished_at`, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them. Published packages live in the package store, not the database, and are not part of any kind.
+
+### Deleting build history by hand
 
 Cleanup is an administrator CLI operation. The UI has no delete action or role-based permissions. The workspace defaults to `CICD_WORKSPACE`; run `cicd runs --help` for syntax and examples.
 

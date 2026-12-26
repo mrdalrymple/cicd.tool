@@ -79,7 +79,7 @@ func TestServeHelpListsServerCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, expected := range []string{
-		product.Name + " serve [ui] [packages] [info] [webhook] [poll] [worker] [flags]",
+		product.Name + " serve [ui] [packages] [info] [webhook] [poll] [worker] [maintenance] [flags]",
 		"With no components, all available components are started",
 		"internal_credentials.webhook_secret",
 		"All HTTP components share --addr",
@@ -112,8 +112,8 @@ func TestServeComponentSelectionDefaultsToAllOrUsesExactSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all.components) != 6 || !all.components["packages"] {
-		t.Fatalf("default components = %v, want all six components", all.components)
+	if len(all.components) != 7 || !all.components["packages"] || !all.components["maintenance"] {
+		t.Fatalf("default components = %v, want all seven components", all.components)
 	}
 	if !all.allComponents {
 		t.Fatal("no component selection should use default-all behavior")
