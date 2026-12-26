@@ -1,0 +1,165 @@
+package build
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"app/internal/artifact"
+	"app/internal/packagestore"
+	"app/internal/version"
+)
+
+// reuseFixture is a versioned repository whose pipeline builds one stage and
+// publishes one package, with a clock that moves on with every reading.
+type reuseFixture struct {
+	commit   string
+	repo     Repository
+	store    *memoryStore
+	git      *fakeGit
+	docker   *fakeDocker
+	packages packagestore.Local
+	service  Service
+}
+
+func newReuseFixture(t *testing.T, head string) *reuseFixture {
+	t.Helper()
+	workspace := t.TempDir()
+	f := &reuseFixture{commit: strings.Repeat("a", 40), docker: &fakeDocker{}, packages: packagestore.Local{Root: t.TempDir()}}
+	if head == "" {
+		head = f.commit
+	}
+	f.repo = Repository{ID: "git:1", URL: "https://example.com/acme/tool", FullName: "acme/tool", DefaultBranch: "main",
+		Branches: []Branch{{Name: "main", Head: head}}}
+	f.store = &memoryStore{repo: f.repo}
+	f.git = &fakeGit{
+		repo:    f.repo,
+		files:   map[string]string{version.DefaultFile: "1.4.12\n"},
+		version: version.Build{Number: version.Number{Major: 1, Minor: 4, Hotfix: 12}, Height: 7},
+		spec: `stages:
+  build:
+    container: {dockerfile: build/Dockerfile}
+    steps: [build]
+    outbox: [app.bin]
+packages:
+  acme/tool:
+    files: [{from: build/app.bin, to: /}]
+`,
+	}
+	clock := time.Unix(1000, 0).UTC()
+	f.service = Service{
+		Images: fakeImages{}, Workspace: workspace, Store: f.store, Docker: f.docker, Git: f.git,
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  f.packages,
+		Now: func() time.Time {
+			clock = clock.Add(time.Second)
+			return clock
+		},
+	}
+	return f
+}
+
+func (f *reuseFixture) trigger(t *testing.T) Run {
+	t.Helper()
+	run, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+func (f *reuseFixture) published(runID string) []RunPackage {
+	var records []RunPackage
+	for _, record := range f.store.used {
+		if record.RunID == runID && record.Role == PackagePublished {
+			records = append(records, record)
+		}
+	}
+	return records
+}
+
+func TestTriggerReusesAnEarlierBuildOfTheSameInputs(t *testing.T) {
+	f := newReuseFixture(t, "")
+	first := f.trigger(t)
+	second := f.trigger(t)
+	if second.ID == first.ID || second.Status != "succeeded" || second.ReusedRun != first.ID {
+		t.Fatalf("second run = %+v, want a succeeded reuse of %s", second, first.ID)
+	}
+	if second.EffectiveIdentity != first.EffectiveIdentity || second.Version != first.Version {
+		t.Fatalf("reuse identity %s version %s, want %s %s", second.EffectiveIdentity, second.Version, first.EffectiveIdentity, first.Version)
+	}
+	if len(f.docker.runs) != 1 || f.docker.builds != 1 {
+		t.Fatalf("stage runs %v, image builds %d: the reuse must not build", f.docker.runs, f.docker.builds)
+	}
+	if recorded := f.store.runs[second.ID]; recorded.ReusedRun != first.ID || recorded.FinishedAt.IsZero() {
+		t.Fatalf("recorded reuse = %+v", recorded)
+	}
+	built, reused := f.published(first.ID), f.published(second.ID)
+	if len(reused) != 1 || reused[0].Digest != built[0].Digest || reused[0].ProducerRunID != first.ID {
+		t.Fatalf("reuse published %+v, want the first run's package %+v", reused, built)
+	}
+}
+
+func TestTriggerBuildsAgainAfterAFailedRun(t *testing.T) {
+	f := newReuseFixture(t, "")
+	f.docker.failStage = "build"
+	if _, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual"); err == nil {
+		t.Fatal("first run succeeded, want the failure")
+	}
+	f.docker.failStage = ""
+	second := f.trigger(t)
+	if second.ReusedRun != "" || len(f.docker.runs) != 2 {
+		t.Fatalf("second run = %+v after stage runs %v, want a new build", second, f.docker.runs)
+	}
+}
+
+func TestTriggerBuildsAgainWhenAnEarlierPackageIsGone(t *testing.T) {
+	f := newReuseFixture(t, "")
+	first := f.trigger(t)
+	record := f.published(first.ID)[0]
+	entry, err := f.packages.Entry(context.Background(), record.Package, packagestore.EntryName(record.Commit, record.Digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(entry.Dir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.packages.Entry(context.Background(), record.Package, entry.Name); err == nil {
+		t.Fatal("the entry is still there; the test removed the wrong directory")
+	}
+	second := f.trigger(t)
+	if second.ReusedRun != "" || len(f.docker.runs) != 2 {
+		t.Fatalf("second run = %+v after stage runs %v, want a new build", second, f.docker.runs)
+	}
+}
+
+func TestReuseAtTheDefaultBranchHeadMovesTheVersionLabel(t *testing.T) {
+	f := newReuseFixture(t, strings.Repeat("b", 40))
+	first := f.trigger(t)
+	if _, err := f.packages.Resolve(context.Background(), "acme/tool", "1.4.12.7"); err == nil {
+		t.Fatal("a build away from the default branch head moved the label")
+	}
+	// The commit reaches the default branch, for example by a fast-forward.
+	f.git.repo.Branches = []Branch{{Name: "main", Head: f.commit}}
+	second := f.trigger(t)
+	if second.ReusedRun != first.ID {
+		t.Fatalf("second run = %+v, want a reuse of %s", second, first.ID)
+	}
+	labelled, err := f.packages.Resolve(context.Background(), "acme/tool", "1.4.12.7")
+	if err != nil {
+		t.Fatalf("the reuse did not move the label: %v", err)
+	}
+	if built := f.published(first.ID)[0]; labelled.Digest != built.Digest || labelled.Commit != f.commit {
+		t.Fatalf("label points at %s %s, want the first run's entry", labelled.Commit, labelled.Digest)
+	}
+	if reused := f.published(second.ID); len(reused) != 1 || reused[0].Selector != "1.4.12.7" {
+		t.Fatalf("reuse published %+v, want the moved label recorded", reused)
+	}
+	if !slices.Equal(f.docker.runs, []string{"build"}) {
+		t.Fatalf("stage runs %v, want one", f.docker.runs)
+	}
+}

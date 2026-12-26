@@ -139,6 +139,10 @@ type Run struct {
 	// Version is the build's numeric version, such as "1.4.12.7", or "" when
 	// the commit has no version file.
 	Version string
+	// ReusedRun names the earlier run whose outputs this run reused instead of
+	// building, because both have the same effective identity. A reuse runs no
+	// stages; it is empty for a run that built.
+	ReusedRun string
 }
 
 type StageRun struct {
@@ -207,6 +211,11 @@ type Store interface {
 	ClaimDelivery(context.Context, string) (bool, error)
 	SaveRunPackage(context.Context, RunPackage) error
 	IndexPackage(context.Context, packagestore.Package) error
+	// BuiltRuns returns the succeeded runs with an effective identity that
+	// built their outputs themselves, newest first.
+	BuiltRuns(ctx context.Context, identity string) ([]Run, error)
+	// RunPackages returns what a run consumed and published.
+	RunPackages(ctx context.Context, runID string) ([]RunPackage, error)
 }
 
 // PackageStore publishes and finds packages shared between repositories.
@@ -216,6 +225,9 @@ type PackageStore interface {
 	SetLabel(ctx context.Context, name, label, entry string) error
 	Resolve(ctx context.Context, name, selector string) (packagestore.Entry, error)
 	Load(ctx context.Context, name string) (packagestore.Package, error)
+	// Entry returns one stored entry by name, failing with
+	// packagestore.ErrNotFound when it is no longer there.
+	Entry(ctx context.Context, name, entry string) (packagestore.Entry, error)
 }
 
 type RepositoryGit interface {
@@ -439,11 +451,6 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		run.Version = prepared.version.String()
 	}
 	if prepareErr == nil {
-		// Check every engine before recording the run, so an outage never
-		// leaves a failed build or half-run pipeline behind.
-		if err := s.checkStageEngines(ctx, prepared); err != nil {
-			return Run{}, errors.Join(err, prepared.remove())
-		}
 		// Resolve once, so every stage of the run sees the same packages.
 		prepared.dependencies, prepareErr = s.resolveDependencies(ctx, prepared.spec)
 		if errors.Is(prepareErr, ErrDependencyUnavailable) {
@@ -451,6 +458,20 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		}
 		if prepareErr == nil {
 			run.EffectiveIdentity, prepareErr = NewManifest(repo.ID, run.Commit, run.Version, prepared.dependencies).Fingerprint()
+		}
+	}
+	if prepareErr == nil {
+		original, published, err := s.findReusable(ctx, run.EffectiveIdentity, prepared.spec)
+		if err != nil {
+			return Run{}, errors.Join(err, prepared.remove())
+		}
+		if original != nil {
+			return s.reuse(ctx, repo, prepared, run, *original, published)
+		}
+		// Check every engine before recording the run, so an outage never
+		// leaves a failed build or half-run pipeline behind. A reuse needs none.
+		if err := s.checkStageEngines(ctx, prepared); err != nil {
+			return Run{}, errors.Join(err, prepared.remove())
 		}
 	}
 	if err := s.Store.SaveRun(ctx, run); err != nil {
@@ -478,6 +499,124 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		return run, fmt.Errorf("record final run state: %w", saveErr)
 	}
 	return run, err
+}
+
+// findReusable returns the newest earlier run with this effective identity
+// whose published packages are all still stored, and those packages. It
+// returns nil when there is none, so the commit is built.
+func (s *Service) findReusable(ctx context.Context, identity string, spec *pipeline.Pipeline) (*Run, []RunPackage, error) {
+	if identity == "" {
+		return nil, nil, nil
+	}
+	candidates, err := s.Store.BuiltRuns(ctx, identity)
+	if err != nil {
+		return nil, nil, fmt.Errorf("look for an earlier build of the same inputs: %w", err)
+	}
+	for index := range candidates {
+		published, usable, err := s.storedOutputs(ctx, candidates[index].ID, spec)
+		if err != nil {
+			return nil, nil, err
+		}
+		if usable {
+			return &candidates[index], published, nil
+		}
+	}
+	return nil, nil, nil
+}
+
+// storedOutputs returns what a run published and whether all of it, covering
+// every package the pipeline declares, is still in the package store.
+func (s *Service) storedOutputs(ctx context.Context, runID string, spec *pipeline.Pipeline) ([]RunPackage, bool, error) {
+	records, err := s.Store.RunPackages(ctx, runID)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the packages of run %s: %w", runID, err)
+	}
+	var published []RunPackage
+	seen := map[string]bool{}
+	for _, record := range records {
+		if record.Role != PackagePublished {
+			continue
+		}
+		_, err := s.Packages.Entry(ctx, record.Package, packagestore.EntryName(record.Commit, record.Digest))
+		if errors.Is(err, packagestore.ErrNotFound) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("check package %q of run %s: %w", record.Package, runID, err)
+		}
+		published = append(published, record)
+		seen[record.Package] = true
+	}
+	for name := range spec.Packages {
+		if !seen[name] {
+			return nil, false, nil
+		}
+	}
+	return published, true, nil
+}
+
+// reuse records a run that takes an earlier run's outputs instead of building:
+// it runs no stages, records the same consumed and published packages, and
+// moves version labels to the earlier run's entries when this commit is the
+// default branch's head.
+func (s *Service) reuse(ctx context.Context, repo Repository, prepared preparedRun, run Run, original Run, published []RunPackage) (Run, error) {
+	run.ReusedRun = original.ID
+	if err := s.Store.SaveRun(ctx, run); err != nil {
+		return Run{}, errors.Join(fmt.Errorf("record run: %w", err), prepared.remove())
+	}
+	err := s.recordDependencies(ctx, run.ID, prepared)
+	if err == nil {
+		err = s.relabel(ctx, repo, run, packageVersions(prepared.spec.Packages, run.Version), published)
+	}
+	err = errors.Join(err, prepared.remove())
+	run.FinishedAt = s.now()
+	if err != nil {
+		run.Status = "failed"
+		run.Error = err.Error()
+	} else {
+		run.Status = "succeeded"
+	}
+	if saveErr := s.Store.SaveRun(ctx, run); saveErr != nil {
+		return run, errors.Join(err, fmt.Errorf("record final run state: %w", saveErr))
+	}
+	return run, err
+}
+
+// relabel records a reuse's published packages, pointing version labels at the
+// earlier entries when the commit is still the default branch's head.
+func (s *Service) relabel(ctx context.Context, repo Repository, run Run, packages map[string]pipeline.Package, published []RunPackage) error {
+	moveLabels, err := s.stillDefaultBranchHead(ctx, repo, run.Commit, packages)
+	if err != nil {
+		return err
+	}
+	for _, record := range published {
+		label := ""
+		if version := packages[record.Package].Version; version != "" && moveLabels {
+			entry := packagestore.EntryName(record.Commit, record.Digest)
+			if err := s.Packages.SetLabel(ctx, record.Package, version, entry); err != nil {
+				return err
+			}
+			label = version
+		}
+		if err := s.Store.SaveRunPackage(ctx, RunPackage{
+			RunID: run.ID, Role: PackagePublished, Package: record.Package, Selector: label,
+			Digest: record.Digest, Commit: record.Commit, Repository: record.Repository,
+			ProducerRunID: record.ProducerRunID,
+		}); err != nil {
+			return fmt.Errorf("record package %q: %w", record.Package, err)
+		}
+		if label == "" {
+			continue
+		}
+		stored, err := s.Packages.Load(ctx, record.Package)
+		if err != nil {
+			return fmt.Errorf("read package %q: %w", record.Package, err)
+		}
+		if err := s.Store.IndexPackage(ctx, stored); err != nil {
+			return fmt.Errorf("index package %q: %w", record.Package, err)
+		}
+	}
+	return nil
 }
 
 type preparedRun struct {

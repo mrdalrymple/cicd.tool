@@ -109,6 +109,12 @@ async function loadBuilds(sha) {
         ' | Started: ' + new Date(build.run.StartedAt).toLocaleString() +
         (build.run.FinishedAt ? ' | Finished: ' + new Date(build.run.FinishedAt).toLocaleString() : '');
       card.append(heading, metadata);
+      if (build.run.ReusedRun) {
+        const reused = document.createElement('p');
+        reused.className = 'metadata';
+        reused.textContent = 'Reused the outputs of build ' + build.run.ReusedRun + ', which built the same inputs.';
+        card.append(reused);
+      }
       if (build.run.Error) {
         const runError = document.createElement('p');
         runError.className = 'build-error';

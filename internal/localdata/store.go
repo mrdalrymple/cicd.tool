@@ -126,6 +126,7 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE runs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE runs ADD COLUMN effective_identity TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN build_version TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN reused_run TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE stage_runs ADD COLUMN phases_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,
@@ -136,6 +137,12 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 				return nil, fmt.Errorf("migrate build cache schema: %w", err)
 			}
 		}
+	}
+	// Needs the migrated columns, so it comes after them.
+	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS runs_identity
+		ON runs(effective_identity) WHERE status='succeeded' AND reused_run=''`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize build cache schema: %w", err)
 	}
 	return &Store{db: db}, nil
 }
@@ -268,13 +275,14 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 		run.Attempts = 1
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runs
-		(id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+		(`+runColumns+`)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
 		finished_at=excluded.finished_at,error=excluded.error,attempts=excluded.attempts,
-		effective_identity=excluded.effective_identity,build_version=excluded.build_version`,
+		effective_identity=excluded.effective_identity,build_version=excluded.build_version,
+		reused_run=excluded.reused_run`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
 		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
-		run.Attempts, run.EffectiveIdentity, run.Version)
+		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun)
 	if err != nil {
 		return fmt.Errorf("save run %q: %w", run.ID, err)
 	}
@@ -306,7 +314,7 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 }
 
 func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
-	query := `SELECT id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version FROM runs`
+	query := `SELECT ` + runColumns + ` FROM runs`
 	args := []any{}
 	if id != "" {
 		query += ` WHERE id=?`
@@ -317,43 +325,39 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list runs: %w", err)
 	}
-	defer rows.Close()
-	var result []build.Run
-	for rows.Next() {
-		var run build.Run
-		var started, finished string
-		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger, &started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version); err != nil {
-			return nil, err
-		}
-		if run.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
-			return nil, err
-		}
-		if finished != "" {
-			if run.FinishedAt, err = time.Parse(time.RFC3339Nano, finished); err != nil {
-				return nil, err
-			}
-		}
-		result = append(result, run)
-	}
-	return result, rows.Err()
+	return scanRuns(rows, "runs")
 }
 
-func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) ([]build.Run, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,repository_id,commit_sha,status,trigger_source,
-		started_at,finished_at,error,attempts,effective_identity,build_version FROM runs
-		WHERE repository_id=? AND commit_sha=? ORDER BY started_at DESC`, repositoryID, commit)
-	if err != nil {
-		return nil, fmt.Errorf("list builds for repository %q commit %q: %w", repositoryID, commit, err)
+// BuiltRuns returns the succeeded runs with an effective identity that built
+// their outputs themselves (not reuses of another run), newest first.
+func (s *Store) BuiltRuns(ctx context.Context, identity string) ([]build.Run, error) {
+	if identity == "" {
+		return nil, nil
 	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs
+		WHERE effective_identity=? AND status='succeeded' AND reused_run=''
+		ORDER BY julianday(started_at) DESC`, identity)
+	if err != nil {
+		return nil, fmt.Errorf("find builds with identity %q: %w", identity, err)
+	}
+	return scanRuns(rows, "builds with identity "+identity)
+}
+
+// runColumns are the columns of a run, in the order scanRuns reads them.
+const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run`
+
+// scanRuns reads and closes rows selected with runColumns.
+func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
 	defer rows.Close()
 	var result []build.Run
 	for rows.Next() {
 		var run build.Run
 		var started, finished string
 		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
-			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version); err != nil {
-			return nil, fmt.Errorf("read build for commit %q: %w", commit, err)
+			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun); err != nil {
+			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
+		var err error
 		if run.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
 			return nil, fmt.Errorf("parse build start time: %w", err)
 		}
@@ -365,9 +369,18 @@ func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) 
 		result = append(result, run)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate builds for commit %q: %w", commit, err)
+		return nil, fmt.Errorf("iterate %s: %w", what, err)
 	}
 	return result, nil
+}
+
+func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) ([]build.Run, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs
+		WHERE repository_id=? AND commit_sha=? ORDER BY started_at DESC`, repositoryID, commit)
+	if err != nil {
+		return nil, fmt.Errorf("list builds for repository %q commit %q: %w", repositoryID, commit, err)
+	}
+	return scanRuns(rows, "builds for commit "+commit)
 }
 
 // LatestRunStatuses returns the status of the most recently started run of each

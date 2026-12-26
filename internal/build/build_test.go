@@ -718,6 +718,27 @@ func (s *memoryStore) SaveRunPackage(_ context.Context, record RunPackage) error
 }
 func (*memoryStore) IndexPackage(context.Context, packagestore.Package) error { return nil }
 
+func (s *memoryStore) BuiltRuns(_ context.Context, identity string) ([]Run, error) {
+	var built []Run
+	for _, run := range s.runs {
+		if identity != "" && run.EffectiveIdentity == identity && run.Status == "succeeded" && run.ReusedRun == "" {
+			built = append(built, run)
+		}
+	}
+	slices.SortFunc(built, func(a, b Run) int { return b.StartedAt.Compare(a.StartedAt) })
+	return built, nil
+}
+
+func (s *memoryStore) RunPackages(_ context.Context, runID string) ([]RunPackage, error) {
+	var records []RunPackage
+	for _, record := range s.used {
+		if record.RunID == runID {
+			records = append(records, record)
+		}
+	}
+	return records, nil
+}
+
 func (s *memoryStore) SaveRepository(_ context.Context, repo Repository) error {
 	s.repo = repo
 	return nil

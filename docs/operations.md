@@ -345,6 +345,10 @@ steps:
 
 Every package the build publishes takes its version, so leave `version` out of `packages:`; a package that still sets it fails validation. The version is shown on the build page, in `cicd runs`, and is part of the build's identity. A repository without a version file builds as before, with packages labelled by their own `version`.
 
+### Reused builds
+
+A build of inputs that already built successfully is not built again. When a trigger's effective identity (the commit, its version and the digests of the packages it consumes) matches an earlier succeeded build, the new run reuses that build's packages: it runs no stages and finishes at once, and if the commit is now the default branch's head it moves the version labels to the earlier packages. The build page and `cicd runs` show which run was reused. A failed run is never reused, and neither is a build whose packages are no longer in the package store; those commits build again. A changed dependency makes a new identity, so the commit builds again.
+
 ### Storage and downloads
 
 The control repo's `repositories.yaml` sets how package files are stored and downloaded, to trade compute against storage space. Without it, files are stored loose.

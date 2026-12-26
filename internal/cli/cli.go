@@ -321,6 +321,9 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	run, err := service.Trigger(context.Background(), repositoryURL, commit, "manual")
 	if run.ID != "" {
 		fmt.Fprintf(out, "Run %s: %s (%s)\n", run.ID, run.Status, run.Commit)
+		if run.ReusedRun != "" {
+			fmt.Fprintf(out, "Reused the outputs of run %s, which built the same inputs.\n", run.ReusedRun)
+		}
 	}
 	if err != nil {
 		return err
@@ -375,6 +378,9 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 		fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\n", run.ID, run.Repository, run.Commit, run.Status, run.Trigger)
 		if run.Version != "" {
 			fmt.Fprintf(out, "  version: %s\n", run.Version)
+		}
+		if run.ReusedRun != "" {
+			fmt.Fprintf(out, "  reused: run %s (same inputs; nothing was built)\n", run.ReusedRun)
 		}
 		stages, err := store.Stages(context.Background(), run.ID)
 		if err != nil {

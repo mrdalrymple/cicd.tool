@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -413,5 +414,50 @@ func TestPackageConsumersCountsEachBuildOnce(t *testing.T) {
 	// Another commit that published the same contents is a different version.
 	if _, total, err := store.PackageConsumers(ctx, "acme/lib", "digest", "other", 10, 0); err != nil || total != 0 {
 		t.Fatalf("other commit: total = %d, err = %v", total, err)
+	}
+}
+
+func TestBuiltRunsFindsSucceededBuildsOfAnIdentity(t *testing.T) {
+	ctx := context.Background()
+	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
+	if err := Initialize(ctx, databasePath, filepath.Join(t.TempDir(), "artifacts")); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(ctx, databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	start := time.Unix(1000, 0).UTC()
+	save := func(id, status, identity, reused string, minutes int) {
+		t.Helper()
+		if err := store.SaveRun(ctx, build.Run{ID: id, Repository: "git:1", Commit: "abc", Status: status, Trigger: "manual",
+			StartedAt: start.Add(time.Duration(minutes) * time.Minute), EffectiveIdentity: identity, ReusedRun: reused}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("older", "succeeded", "sha256:1", "", 0)
+	save("newer", "succeeded", "sha256:1", "", 2)
+	save("failed", "failed", "sha256:1", "", 3)
+	save("running", "running", "sha256:1", "", 4)
+	save("reuse", "succeeded", "sha256:1", "newer", 5)
+	save("other", "succeeded", "sha256:2", "", 6)
+	built, err := store.BuiltRuns(ctx, "sha256:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, run := range built {
+		ids = append(ids, run.ID)
+	}
+	if strings.Join(ids, ",") != "newer,older" {
+		t.Fatalf("built runs = %v, want newer,older", ids)
+	}
+	runs, err := store.Runs(ctx, "reuse")
+	if err != nil || len(runs) != 1 || runs[0].ReusedRun != "newer" {
+		t.Fatalf("reuse = %+v err=%v", runs, err)
+	}
+	if none, err := store.BuiltRuns(ctx, ""); err != nil || len(none) != 0 {
+		t.Fatalf("empty identity found %v err=%v", none, err)
 	}
 }
