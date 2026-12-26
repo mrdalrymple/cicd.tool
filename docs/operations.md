@@ -355,7 +355,7 @@ To build the same inputs again anyway, for example after a base image or tool ch
 cicd -w <workspace> run <repository-url> <ref> --rebuild "base image patched"
 ```
 
-On the build page, use **Build again anyway** on a commit that has builds; the API takes `rebuild_reason` in `POST /api/builds`. Later ordinary triggers reuse the newest build, so after a rebuild they reuse the rebuild.
+On the build page, use **Build again anyway** on a commit that has a succeeded build (a commit whose builds all failed keeps the ordinary **Build this commit**); the API takes `rebuild_reason` in `POST /api/builds`. Later ordinary triggers reuse the newest build, so after a rebuild they reuse the rebuild.
 
 ### Storage and downloads
 

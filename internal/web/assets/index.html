@@ -349,8 +349,11 @@ function showCommitBuilds(sha, data) {
   const icon = commits.querySelector('button.commit[data-sha="' + CSS.escape(sha) + '"] .build-icon');
   if (icon) setBuildIcon(icon, status);
   showBuilds(builds, data.builds, true);
-  startBuildButton.hidden = data.active || data.builds.length > 0;
-  rebuildButton.hidden = data.active || data.builds.length === 0;
+  // A failed build never stops an ordinary build; only a succeeded one would
+  // be reused, so only then is building again a rebuild that needs a reason.
+  const succeeded = data.builds.some(build => build.run.Status === 'succeeded');
+  startBuildButton.hidden = data.active || succeeded;
+  rebuildButton.hidden = data.active || !succeeded;
   if (!data.active) startBuildButton.disabled = rebuildButton.disabled = false;
   const again = data.builds.length ? 'A new build of this commit' : 'This build';
   if (data.state === 'blocked') {
@@ -379,6 +382,9 @@ async function enqueueBuild(sha, request, rebuildReason) {
     if (!response.ok) {
       if (response.status === 409) {
         if (request !== buildRequest) return;
+        if (rebuildReason !== undefined) {
+          buildsStatus.textContent = 'A build of this commit is already queued, running or blocked; the rebuild was not queued.';
+        }
         buildsWatch.refresh();
         return;
       }
