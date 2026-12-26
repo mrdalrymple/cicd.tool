@@ -14,7 +14,7 @@ import (
 var unprefixedURL = regexp.MustCompile(`(?:href=|assign\()["']/["']|["']/(?:api|assets|runs|packages|reliability|credentials|status|repositories)\b`)
 
 func TestPagesUnderABasePathLinkOnlyBelowIt(t *testing.T) {
-	const base = "/cicd"
+	const base = "/app"
 	pages := StripBasePath(base, Handler{
 		Store: testStore{}, BasePath: base, ShowStatus: true, Packages: packagestore.Local{Root: t.TempDir()},
 		Credentials: fakeCredentials{}, ShowReliability: func() bool { return true },
@@ -44,12 +44,12 @@ func TestPagesUnderABasePathLinkOnlyBelowIt(t *testing.T) {
 }
 
 func TestStripBasePath(t *testing.T) {
-	handler := StripBasePath("/cicd", http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	handler := StripBasePath("/app", http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		_, _ = writer.Write([]byte(request.URL.EscapedPath()))
 	}))
 	for path, want := range map[string]string{
-		"/cicd": "/", "/cicd/": "/", "/cicd/status": "/status", "/cicd/builds/a%2Fb": "/builds/a%2Fb",
-		"/healthz": "/healthz", "/cicd-other": "/cicd-other",
+		"/app": "/", "/app/": "/", "/app/status": "/status", "/app/builds/a%2Fb": "/builds/a%2Fb",
+		"/healthz": "/healthz", "/app-other": "/app-other",
 	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

@@ -51,7 +51,7 @@ type Handler struct {
 	Queue      Queue
 	QueueLimit int
 	AuthToken  string
-	// BasePath is the path browsers reach this server under, such as "/cicd";
+	// BasePath is the path browsers reach this server under, such as "/app";
 	// empty is the root. Every link on the pages starts with it.
 	BasePath string
 	// ShowStatus adds the Status tab, when the status page is served.

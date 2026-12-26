@@ -367,7 +367,7 @@ func TestBaseURLPath(t *testing.T) {
 	}
 	for value, want := range map[string]string{
 		"": "", "https://example.com": "", "https://example.com/": "",
-		"http://home.internal:8080/cicd": "/cicd", "https://example.com/tools/cicd/": "/tools/cicd",
+		"http://home.internal:8080/app": "/app", "https://example.com/tools/app/": "/tools/app",
 	} {
 		cfg, err := load(value)
 		if err != nil || cfg.BasePath() != want {
@@ -375,8 +375,8 @@ func TestBaseURLPath(t *testing.T) {
 		}
 	}
 	for _, value := range []string{
-		"/cicd", "example.com/cicd", "ftp://example.com", "https://user@example.com/", "https://example.com/?a=b",
-		"https://example.com//cicd", "https://example.com/../cicd", "https://example.com/a'b", "https://example.com/a%22b",
+		"/app", "example.com/app", "ftp://example.com", "https://user@example.com/", "https://example.com/?a=b",
+		"https://example.com//app", "https://example.com/../app", "https://example.com/a'b", "https://example.com/a%22b",
 	} {
 		if _, err := load(value); err == nil {
 			t.Errorf("base URL %q was accepted", value)

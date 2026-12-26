@@ -229,7 +229,7 @@ func validateBaseURL(value string) error {
 	parsed, err := url.Parse(value)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("base_url must be an absolute http(s) URL without credentials, a query or a fragment, such as https://example.com/cicd")
+		return fmt.Errorf("base_url must be an absolute http(s) URL without credentials, a query or a fragment, such as https://example.com/app")
 	}
 	if !validBasePath.MatchString(parsed.EscapedPath()) {
 		return fmt.Errorf("base_url path %q is unsupported; use letters, digits, '.', '_', '~' and '-' between single slashes", parsed.EscapedPath())

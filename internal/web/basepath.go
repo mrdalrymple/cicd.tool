@@ -6,7 +6,7 @@ import (
 )
 
 // basePathPlaceholder precedes every root-relative URL in the assets. It
-// becomes the path the server is reached under, such as "/cicd", or nothing.
+// becomes the path the server is reached under, such as "/app", or nothing.
 const basePathPlaceholder = "__BASE_PATH__"
 
 func withBasePath(content, basePath string) string {
