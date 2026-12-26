@@ -233,7 +233,8 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			control = opened
 		}
 		cleanup := maintenance{store: store, cfg: cfg, out: out, now: time.Now,
-			reliability: reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"})}
+			artifactRoot: filepath.Join(workspace, "artifacts"),
+			reliability:  reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"})}
 		runners = append(runners, func(ctx context.Context) error {
 			return runMaintenanceService(ctx, cleanup)
 		})

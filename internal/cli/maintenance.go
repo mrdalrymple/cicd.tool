@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"app/internal/config"
@@ -19,9 +20,11 @@ import (
 // place data is cleaned up automatically.
 type maintenance struct {
 	store *localdata.Store
-	cfg   config.Config
-	out   io.Writer
-	now   func() time.Time
+	// artifactRoot holds each run's stored stage outputs.
+	artifactRoot string
+	cfg          config.Config
+	out          io.Writer
+	now          func() time.Time
 	// reliability returns the effective reliability settings; nil uses the
 	// deployment's alone.
 	reliability func() config.ReliabilitySettings
@@ -68,7 +71,7 @@ func (m maintenance) buildHistory(ctx context.Context, now time.Time) (string, e
 	if days <= 0 {
 		return "kept forever (artifact_retention_days is not set).", nil
 	}
-	removed, err := m.store.PruneBefore(ctx, now.UTC().AddDate(0, 0, -days))
+	removed, err := m.store.PruneBefore(ctx, now.UTC().AddDate(0, 0, -days), m.artifactRoot)
 	if err != nil {
 		return "", err
 	}
@@ -170,6 +173,7 @@ func runMaintenance(args []string, workspaceArg string, out io.Writer, lookup co
 		control = opened
 	}
 	return maintenance{store: store, cfg: cfg, out: out, now: time.Now,
-		reliability: reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"}),
+		artifactRoot: filepath.Join(workspace, "artifacts"),
+		reliability:  reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"}),
 	}.runOnce(context.Background())
 }

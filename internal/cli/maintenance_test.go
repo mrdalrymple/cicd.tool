@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,15 +14,20 @@ import (
 )
 
 func TestMaintenanceCleansUpEachKindUnlessItIsExternal(t *testing.T) {
-	store, _, err := openStore(t.TempDir())
+	store, workspace, err := openStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close()
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	old := now.AddDate(0, 0, -40)
+	oldID := strings.Repeat("0a", 16)
+	outputs := filepath.Join(workspace, "artifacts", oldID)
+	if err := os.MkdirAll(outputs, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.SaveRun(context.Background(), build.Run{
-		ID: "old", Repository: "repo", Commit: strings.Repeat("a", 40), Status: "succeeded",
+		ID: oldID, Repository: "repo", Commit: strings.Repeat("a", 40), Status: "succeeded",
 		Trigger: "manual", StartedAt: old, FinishedAt: old,
 	}); err != nil {
 		t.Fatal(err)
@@ -36,7 +43,8 @@ func TestMaintenanceCleansUpEachKindUnlessItIsExternal(t *testing.T) {
 	var out bytes.Buffer
 	cfg := config.Config{ArtifactRetention: 30,
 		Maintenance: config.MaintenanceConfig{External: []string{config.CleanupBuildHistory}}}
-	cleanup := maintenance{store: store, cfg: cfg, out: &out, now: func() time.Time { return now }}
+	cleanup := maintenance{store: store, cfg: cfg, out: &out, now: func() time.Time { return now },
+		artifactRoot: filepath.Join(workspace, "artifacts")}
 	if err := cleanup.runOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +60,9 @@ func TestMaintenanceCleansUpEachKindUnlessItIsExternal(t *testing.T) {
 	}
 	if runs() != 0 || !strings.Contains(out.String(), "removed 1 completed runs older than 30 days") {
 		t.Fatalf("build history was not cleaned up (%d runs left):\n%s", runs(), out.String())
+	}
+	if _, err := os.Stat(outputs); !os.IsNotExist(err) {
+		t.Fatalf("the pruned run's stored outputs are still on disk: %v", err)
 	}
 }
 

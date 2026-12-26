@@ -538,6 +538,9 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	} else {
 		run.Status = "succeeded"
 	}
+	// A cancelled build (Ctrl+C, a lost lease) still records how it ended,
+	// so what follows must not use the cancelled context.
+	ctx = context.WithoutCancel(ctx)
 	if saveErr := s.Store.SaveRun(ctx, run); saveErr != nil {
 		if err != nil {
 			return run, fmt.Errorf("%v; record final run state: %w", err, saveErr)

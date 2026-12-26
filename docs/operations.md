@@ -536,8 +536,10 @@ A kind listed in `external` is never deleted by this application; each run logs 
 | `build_history` | `runs` with a non-empty `finished_at`, and the `stage_runs` and `run_packages` rows with the same `run_id`; `webhook_deliveries`; `build_queue` rows with status `succeeded`, `failed` or `cancelled` | `runs.started_at`, `webhook_deliveries.received_at`, `build_queue.finished_at` (RFC 3339 text) |
 | `credential_audit` | `credential_events`; `credential_usage` | `occurred_at`; `day` (`YYYY-MM-DD`) |
 | `reliability` | `reliability_daily` | `day` (`YYYY-MM-DD`) |
+| `build_history` (files) | `<workspace>/artifacts/<run-id>/`, each run's stored stage outputs | the `runs` row's `started_at`; delete the directory with its run |
+| not cleaned up by anything yet | `events` (control-repo updates), `worker_health` (one row per worker name, so every new pod name adds one) | `occurred_at`, `last_seen_at` |
 
-Never delete a `runs` row without a `finished_at`, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them; the reliability summary keeps its counts. Published packages live in the package store, not the database, and are not part of any kind.
+Tooling that deletes `runs` rows should delete the run's artifacts directory too, or it stays on disk. Never delete a `runs` row without a `finished_at`, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them; the reliability summary keeps its counts. Published packages live in the package store, not the database, and are not part of any kind.
 
 ### Deleting build history by hand
 

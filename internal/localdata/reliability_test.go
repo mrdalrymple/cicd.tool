@@ -113,7 +113,7 @@ func TestTheReliabilitySummaryCountsEachRunOnceAndItsPassesOnRetry(t *testing.T)
 	}
 
 	// Deleting the run history keeps the summary.
-	if _, err := store.PruneBefore(ctx, at.AddDate(1, 0, 0)); err != nil {
+	if _, err := store.PruneBefore(ctx, at.AddDate(1, 0, 0), t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if kept, err := store.BuildFailures(ctx, ReliabilityFilter{}); err != nil || len(kept) != 2 {
