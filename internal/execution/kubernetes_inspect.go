@@ -3,9 +3,7 @@ package execution
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,7 +59,7 @@ func (k *Kubernetes) Inspect(ctx context.Context) KubernetesStatus {
 	}
 	_ = json.Unmarshal(versionJSON, &versions)
 	status.ClientVersion, status.ServerVersion = versions.Client.GitVersion, versions.Server.GitVersion
-	if errors.Is(versionErr, exec.ErrNotFound) {
+	if executableMissing(versionErr) {
 		status.Problem = "kubectl was not found"
 		status.Fix = "install kubectl (https://kubernetes.io/docs/tasks/tools/) and put it on PATH"
 		return status

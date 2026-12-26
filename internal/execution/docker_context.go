@@ -446,7 +446,7 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 
 	output, err := d.run(ctx, "context", "ls", "--format", "{{.Name}}")
 	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
+		if executableMissing(err) {
 			return dockerEngineContext{}, fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH. %s", err, d.installInstructions())
 		}
 		return dockerEngineContext{}, fmt.Errorf("list Docker contexts: %w", err)
@@ -680,7 +680,7 @@ func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineConte
 
 	output, err := d.run(ctx, "context", "ls", "--format", "{{.Name}}")
 	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
+		if executableMissing(err) {
 			return nil, fmt.Errorf("Docker CLI is unavailable: %w\nInstall Docker and ensure the `docker` command is on PATH. %s", err, d.installInstructions())
 		}
 		return nil, fmt.Errorf("list Docker contexts: %w", err)

@@ -3,7 +3,9 @@ package execution
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -209,6 +211,13 @@ func (d *DockerCLI) CollectOutbox(ctx context.Context, container string, pattern
 
 func (d *DockerCLI) Remove(ctx context.Context, container string) error {
 	return d.ForPlatform("").Remove(ctx, container)
+}
+
+// executableMissing reports whether a command failed because its program does
+// not exist: not found on PATH, or (on Linux and macOS, where a path with a
+// separator is started without a PATH lookup) no file at the path given.
+func executableMissing(err error) bool {
+	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
 }
 
 func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {

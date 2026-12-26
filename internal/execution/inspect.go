@@ -2,9 +2,7 @@ package execution
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
 )
@@ -47,7 +45,7 @@ func (d *DockerCLI) ClientVersion(ctx context.Context) (string, error) {
 func (d *DockerCLI) InspectContexts(ctx context.Context) ([]EngineInfo, error) {
 	output, err := d.run(ctx, "context", "ls", "--format", "{{.Name}}")
 	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
+		if executableMissing(err) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("list Docker contexts: %w", err)
