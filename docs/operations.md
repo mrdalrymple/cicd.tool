@@ -271,6 +271,8 @@ spec:
 
 Add a Service and an Ingress (or another proxy) with TLS and authentication in front of port 8080. With `CICD_AUTH_TOKEN` set, the probe must send it, so use an `exec` probe like the image's own health check instead.
 
+To share one hostname between several applications, serve this one under a path: set `CICD_BASE_URL` (or `base_url` in the workspace `config.yaml`) to the address users open, such as `http://home.internal:8080/cicd`, and route `/cicd` to the server. Every link on the pages then starts with `/cicd`. The proxy may pass the path on or remove it; `/healthz` and the other paths also keep answering at the root, so probes do not change.
+
 ### Image tags
 
 Each push to `main` builds the image with the version in the [`VERSION`](../VERSION) file and publishes three tags (when pushes arrive faster than builds finish, a waiting run is replaced by the newer one, so a commit in between can be skipped):

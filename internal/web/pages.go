@@ -51,7 +51,7 @@ var (
 	indexPage       = productPlaceholders.Replace(indexTemplate)
 	repositoryPage  = productPlaceholders.Replace(repositoryTemplate)
 	apiDocsPage     = productPlaceholders.Replace(apiDocsTemplate)
-	openAPISpec     = []byte(productPlaceholders.Replace(openAPITemplate))
+	openAPISpec     = productPlaceholders.Replace(openAPITemplate)
 	runPage         = productPlaceholders.Replace(runTemplate)
 	packagesPage    = productPlaceholders.Replace(packagesTemplate)
 	credentialsPage = productPlaceholders.Replace(credentialsTemplate)
@@ -70,7 +70,12 @@ func (h Handler) serveAPIDocs(writer http.ResponseWriter) {
 func (h Handler) serveOpenAPI(writer http.ResponseWriter) {
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(http.StatusOK)
-	_, _ = writer.Write(openAPISpec)
+	spec := openAPISpec
+	if h.BasePath != "" {
+		servers := `"servers": [{"url": "` + h.BasePath + `"}],` + "\n  "
+		spec = strings.Replace(spec, `"paths": {`, servers+`"paths": {`, 1)
+	}
+	_, _ = writer.Write([]byte(spec))
 }
 
 func (h Handler) serveRun(writer http.ResponseWriter, request *http.Request) {
@@ -83,7 +88,7 @@ func (h Handler) serveRun(writer http.ResponseWriter, request *http.Request) {
 }
 
 // serveAsset serves the script and styles the pages share.
-func serveAsset(writer http.ResponseWriter, request *http.Request) {
+func serveAsset(writer http.ResponseWriter, request *http.Request, basePath string) {
 	var content, contentType string
 	switch request.URL.Path {
 	case "/assets/app.js":
@@ -97,7 +102,7 @@ func serveAsset(writer http.ResponseWriter, request *http.Request) {
 	writer.Header().Set("Content-Type", contentType)
 	// A new release must not run beside the previous release's script.
 	writer.Header().Set("Cache-Control", "no-cache")
-	_, _ = writer.Write([]byte(content))
+	_, _ = writer.Write([]byte(withBasePath(content, basePath)))
 }
 
 func (h Handler) serveRepository(writer http.ResponseWriter, request *http.Request) {
@@ -110,7 +115,7 @@ func (h Handler) serveRepository(writer http.ResponseWriter, request *http.Reque
 }
 
 func (h Handler) servePage(writer http.ResponseWriter, page, active string) {
-	head, tail, _ := strings.Cut(page, navigationMarker)
+	head, tail, _ := strings.Cut(withBasePath(page, h.BasePath), navigationMarker)
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(head))
@@ -129,7 +134,7 @@ func navigationLink(writer http.ResponseWriter, href, label string, current bool
 func (h Handler) writeNavigation(writer http.ResponseWriter, active string) {
 	writeNavigation(writer, active, navigationTabs{
 		status: h.ShowStatus, credentials: h.Credentials != nil || h.ShowCredentials,
-		reliability: h.reliabilityShown(),
+		reliability: h.reliabilityShown(), basePath: h.BasePath,
 	})
 }
 
@@ -137,23 +142,25 @@ func (h Handler) writeNavigation(writer http.ResponseWriter, active string) {
 // it serves.
 type navigationTabs struct {
 	status, credentials, reliability bool
+	// basePath precedes every link.
+	basePath string
 }
 
 // writeNavigation writes the tab bar.
 func writeNavigation(writer http.ResponseWriter, active string, tabs navigationTabs) {
 	_, _ = writer.Write([]byte(`<nav class="serve-tabs" aria-label="Primary navigation">
 `))
-	navigationLink(writer, "/", "Builds", active == "builds")
-	navigationLink(writer, "/packages", "Packages", active == "packages")
+	navigationLink(writer, tabs.basePath+"/", "Builds", active == "builds")
+	navigationLink(writer, tabs.basePath+"/packages", "Packages", active == "packages")
 	if tabs.reliability {
-		navigationLink(writer, "/reliability", "Reliability", active == "reliability")
+		navigationLink(writer, tabs.basePath+"/reliability", "Reliability", active == "reliability")
 	}
 	if tabs.credentials {
-		navigationLink(writer, "/credentials", "Credentials", active == "credentials")
+		navigationLink(writer, tabs.basePath+"/credentials", "Credentials", active == "credentials")
 	}
-	navigationLink(writer, "/api/docs", "API", active == "api")
+	navigationLink(writer, tabs.basePath+"/api/docs", "API", active == "api")
 	if tabs.status {
-		navigationLink(writer, StatusPath, "Status", active == "status")
+		navigationLink(writer, tabs.basePath+StatusPath, "Status", active == "status")
 	}
 	_, _ = writer.Write([]byte(`<style>
 html{overflow-y:scroll}body{max-width:1250px;margin:2rem auto;padding:0 1rem}

@@ -1,14 +1,14 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Build - __PRODUCT__</title>
-<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="__BASE_PATH__/assets/app.css">
 </head><body><!--nav--><main><h1>Build</h1>
 <p id="context" class="metadata"></p>
 <p id="error" class="build-error" role="status"></p>
 <div id="build"></div>
-<script src="/assets/app.js"></script>
+<script src="__BASE_PATH__/assets/app.js"></script>
 <script>
-const runID = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
+const runID = decodeURIComponent(pagePath().split('/').filter(Boolean)[1] || '');
 const context = document.getElementById('context');
 const error = document.getElementById('error');
 const container = document.getElementById('build');
@@ -16,7 +16,7 @@ function show(build) {
   error.textContent = '';
   if (build.repository) {
     const link = element('a', '', build.repository.full_name || build.repository.url);
-    link.href = '/builds/' + encodeURIComponent(build.repository.id);
+    link.href = '__BASE_PATH__/builds/' + encodeURIComponent(build.repository.id);
     context.replaceChildren('Repository ', link);
   } else {
     context.textContent = 'The repository of this build is no longer registered.';
@@ -24,7 +24,7 @@ function show(build) {
   showBuilds(container, [build], false);
 }
 // A finished build does not change again.
-watch('/api/runs/' + encodeURIComponent(runID),
+watch('__BASE_PATH__/api/runs/' + encodeURIComponent(runID),
   build => build.run.Status === 'running' ? activePace : 0, show,
   cause => {
     if (cause.status === 404) {

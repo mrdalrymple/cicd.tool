@@ -1,4 +1,10 @@
 // Shared by the pages that show builds.
+// The path of this page on the server: without the base path it may be served
+// under.
+function pagePath() {
+  const base = '__BASE_PATH__', path = location.pathname;
+  return base && (path === base || path.startsWith(base + '/')) ? path.slice(base.length) : path;
+}
 function shortSHA(sha) { return sha ? sha.slice(0, 12) : ''; }
 // "sha256:" and the first 12 characters.
 function shortDigest(digest) { return digest.slice(0, 19); }
@@ -187,7 +193,7 @@ async function showStage(detail, runID, stage) {
   const loading = element('p', 'metadata', 'Loading logs...');
   sections.stage_run.append(loading);
   try {
-    const data = await getJSON('/api/runs/' + encodeURIComponent(runID) +
+    const data = await getJSON('__BASE_PATH__/api/runs/' + encodeURIComponent(runID) +
       '/stages/' + encodeURIComponent(stage.Name) + '/logs');
     stageLogs.set(key, {signature, logs: data.logs});
     // Another stage may have been selected meanwhile; these nodes are then detached.
@@ -240,7 +246,7 @@ async function getJSON(url) {
 }
 // The page of a package, or of one of its versions.
 function packagePath(name, version) {
-  const path = '/packages/' + name.split('/').map(encodeURIComponent).join('/');
+  const path = '__BASE_PATH__/packages/' + name.split('/').map(encodeURIComponent).join('/');
   return version ? path + '/versions/' + encodeURIComponent(version) : path;
 }
 // A package a build consumed or published.
@@ -258,7 +264,7 @@ function packageItem(item, consumed) {
   const source = element('p', 'metadata', 'Built by ');
   if (item.producer_exists) {
     const link = element('a', '', 'build ' + item.producer_run_id);
-    link.href = '/runs/' + encodeURIComponent(item.producer_run_id);
+    link.href = '__BASE_PATH__/runs/' + encodeURIComponent(item.producer_run_id);
     source.append(link);
   } else {
     source.append('a build whose record was deleted');
@@ -310,7 +316,7 @@ function failureAdvice(failure) {
 
 function runLink(id) {
   const link = element('a', '', id);
-  link.href = '/runs/' + encodeURIComponent(id);
+  link.href = '__BASE_PATH__/runs/' + encodeURIComponent(id);
   return link;
 }
 
@@ -319,7 +325,7 @@ function buildCard(build, linkToPage) {
   const heading = element('h3');
   if (linkToPage) {
     const link = element('a', '', build.run.ID);
-    link.href = '/runs/' + encodeURIComponent(build.run.ID);
+    link.href = '__BASE_PATH__/runs/' + encodeURIComponent(build.run.ID);
     link.title = 'Open this build\'s page';
     heading.append(link);
   } else {

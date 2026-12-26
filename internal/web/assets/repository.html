@@ -10,15 +10,16 @@ button[aria-pressed=true]{font-weight:700}section{margin:1.5rem 0}article{border
 .stage-phases{margin:.5rem 0 0;padding-left:1.5rem}
 .stage-phase{margin:.4rem 0}
 .stage-phase-error,.build-error{color:#a00}
-</style></head><body><!--nav--><main><a href="/">All repositories</a><h1 id="repository-name">Loading repository...</h1>
+</style></head><body><!--nav--><main><a href="__BASE_PATH__/">All repositories</a><h1 id="repository-name">Loading repository...</h1>
 <p id="repository-meta" class="metadata"></p><p id="error" role="status"></p>
 <section><h2>Branches</h2><p id="branches-status">Loading branches...</p><ul id="branches" class="branch-list"></ul></section>
 <section id="commits-section" hidden><h2>Commits on <span id="selected-branch"></span></h2>
 <p id="commits-status"></p><ul id="commits" class="commit-list"></ul></section>
 <section id="builds-section" hidden><h2>Builds for <code id="selected-commit"></code></h2>
 <p id="builds-status"></p><div id="builds" class="build-list"></div></section>
+<script src="__BASE_PATH__/assets/app.js"></script>
 <script>
-const pathParts = location.pathname.split('/').filter(Boolean);
+const pathParts = pagePath().split('/').filter(Boolean);
 const repositoryId = decodeURIComponent(pathParts[1] || '');
 const repositoryName = document.getElementById('repository-name');
 const repositoryMeta = document.getElementById('repository-meta');
@@ -59,7 +60,7 @@ async function loadBranch(branch) {
     button.setAttribute('aria-pressed', String(button.dataset.branch === branch));
   }
   try {
-    const data = await getJSON('/api/repositories/' + encodeURIComponent(repositoryId) +
+    const data = await getJSON('__BASE_PATH__/api/repositories/' + encodeURIComponent(repositoryId) +
       '/commits?branch=' + encodeURIComponent(branch));
     if (!data.commits.length) {
       commitsStatus.textContent = 'No commits found on this branch.';
@@ -91,7 +92,7 @@ async function loadBuilds(sha) {
   builds.replaceChildren();
   buildsStatus.textContent = 'Loading builds...';
   try {
-    const data = await getJSON('/api/repositories/' + encodeURIComponent(repositoryId) +
+    const data = await getJSON('__BASE_PATH__/api/repositories/' + encodeURIComponent(repositoryId) +
       '/commits/' + encodeURIComponent(sha) + '/builds');
     if (!data.builds.length) {
       buildsStatus.textContent = 'No builds recorded for this commit.';
@@ -202,7 +203,7 @@ async function loadBuilds(sha) {
 async function loadRepository() {
   error.textContent = '';
   try {
-    const repository = await getJSON('/api/repositories/' + encodeURIComponent(repositoryId));
+    const repository = await getJSON('__BASE_PATH__/api/repositories/' + encodeURIComponent(repositoryId));
     repositoryName.textContent = repository.FullName || repository.URL;
     document.title = repositoryName.textContent + ' - __PRODUCT__';
     repositoryMeta.textContent = repository.URL;

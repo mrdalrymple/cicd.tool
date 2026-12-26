@@ -1,7 +1,7 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Set up - __PRODUCT__</title>
-<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="__BASE_PATH__/assets/app.css">
 <style>
 form{display:grid;gap:.5rem;max-width:40rem}
 label{font-weight:600}
@@ -36,7 +36,7 @@ form.addEventListener('submit', async event => {
   submit.disabled = true;
   submit.textContent = 'Cloning...';
   try {
-    const response = await fetch('/api/setup', {
+    const response = await fetch('__BASE_PATH__/api/setup', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({url: form.url.value, code: form.code.value}),
@@ -60,13 +60,13 @@ async function waitUntilStarted() {
     await new Promise(resolve => setTimeout(resolve, 1000));
     let response;
     try {
-      response = await fetch('/api/setup');
+      response = await fetch('__BASE_PATH__/api/setup');
     } catch (failure) {
       error.textContent = 'The server stopped while starting; see its log.';
       return;
     }
     if (response.status !== 200) {
-      window.location.assign('/');
+      window.location.assign('__BASE_PATH__/');
       return;
     }
   }

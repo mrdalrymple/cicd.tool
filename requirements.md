@@ -92,6 +92,7 @@ Decided in a design review on 2026-12-20. The first slice is built; [docs/implem
 
 ### Webhooks
 
+- **Path in the base URL:** The path of the infrastructure-configured base URL is the one the web UI and API are served under, so several applications can share a hostname (`http://home.internal:8080/cicd`). Links on the pages include it. The server also answers at the root, for health checks and for proxies that remove the path.
 - **Webhook setup:** Construct the callback URL from the infrastructure-configured base URL and port plus the service's webhook path (shown generically as `<base-url>:<port>/WEBHOOK_PATH`). Print the resulting URL on startup; do not ask users to enter the URL itself. Support webhook secrets when required by a provider, resolving them at runtime from environment or a secret store.
 - **Webhook endpoint:** The service exposes or prints its callback URL at startup. Remote Git hosts require that callback to be reachable from the host (directly or through a configured reverse proxy/tunnel); local-only deployments should explain this limitation.
 - **Webhook secrets:** Support provider webhook authentication secrets where required, with runtime resolution from a secret reference and no plaintext persistence or logging.

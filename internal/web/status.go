@@ -39,6 +39,8 @@ type StatusHandler struct {
 	Operations OperationalReporter
 	QueueLimit int
 	AuthToken  string
+	// BasePath is as in Handler.
+	BasePath string
 	// UpstreamURL is the status API a page-only server reads, and
 	// UpstreamToken the bearer token it sends there.
 	UpstreamURL    string
@@ -71,7 +73,7 @@ func (h StatusHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 	case request.URL.Path == StatusPath && request.Method == http.MethodGet && servesUI:
 		serveStatusPage(writer, h.ShowNavigation, navigationTabs{status: true, credentials: h.ShowCredentials,
-			reliability: h.ShowReliability != nil && h.ShowReliability()})
+			reliability: h.ShowReliability != nil && h.ShowReliability(), basePath: h.BasePath})
 	case request.URL.Path == StatusAPIPath && request.Method == http.MethodGet:
 		h.status(writer, request)
 	default:
@@ -254,5 +256,5 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 30000);
-</script></main></body></html>`, StatusAPIPath)
+</script></main></body></html>`, tabs.basePath+StatusAPIPath)
 }

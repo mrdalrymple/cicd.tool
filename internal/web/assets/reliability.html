@@ -1,7 +1,7 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Reliability - __PRODUCT__</title>
-<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="__BASE_PATH__/assets/app.css">
 <style>
 .table-scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse}
@@ -27,8 +27,8 @@ code{font-size:.9rem}
 <p class="metadata" id="about">Loading settings...</p>
 <p id="notice" class="notice" hidden></p>
 <nav class="sub-tabs" aria-label="Reliability views">
-<a href="/reliability" id="tab-build">Build failures</a>
-<a href="/reliability/infrastructure" id="tab-infrastructure">Infrastructure failures</a>
+<a href="__BASE_PATH__/reliability" id="tab-build">Build failures</a>
+<a href="__BASE_PATH__/reliability/infrastructure" id="tab-infrastructure">Infrastructure failures</a>
 </nav>
 <div class="filters">
 <label>Period<select id="period">
@@ -43,12 +43,12 @@ code{font-size:.9rem}
 <p id="error" class="build-error" role="status"></p>
 <p id="explain" class="metadata"></p>
 <div id="content"><p>Loading...</p></div>
-<script src="/assets/app.js"></script>
+<script src="__BASE_PATH__/assets/app.js"></script>
 <script>
 // Two views, by path: failures of the pipelines' own steps, and failures of
 // what they run on. Filters live in the query string, so links and reloads
 // keep them.
-const infrastructure = location.pathname === '/reliability/infrastructure';
+const infrastructure = pagePath() === '/reliability/infrastructure';
 const query = new URLSearchParams(location.search);
 const content = document.getElementById('content');
 const error = document.getElementById('error');
@@ -81,8 +81,8 @@ function search(extra) {
 }
 function syncTabs() {
   const days = period.value !== '30' ? '?days=' + period.value : '';
-  document.getElementById('tab-build').href = '/reliability' + days;
-  document.getElementById('tab-infrastructure').href = '/reliability/infrastructure' + days;
+  document.getElementById('tab-build').href = '__BASE_PATH__/reliability' + days;
+  document.getElementById('tab-infrastructure').href = '__BASE_PATH__/reliability/infrastructure' + days;
 }
 for (const control of [period, repository, kind]) {
   control.addEventListener('change', () => {
@@ -203,7 +203,7 @@ async function load() {
   if (!infrastructure && repository.value) params.set('repository', repository.value);
   if (!infrastructure && kind.value) params.set('kind', kind.value);
   try {
-    const data = await getJSON('/api/reliability/' + (infrastructure ? 'infrastructure' : 'build-failures') + '?' + params);
+    const data = await getJSON('__BASE_PATH__/api/reliability/' + (infrastructure ? 'infrastructure' : 'build-failures') + '?' + params);
     if (mine !== request) return;
     error.textContent = '';
     (infrastructure ? showInfrastructure : showBuildFailures)(data);
@@ -216,7 +216,7 @@ async function load() {
 
 async function loadSettings() {
   try {
-    const settings = await getJSON('/api/reliability/settings');
+    const settings = await getJSON('__BASE_PATH__/api/reliability/settings');
     const kept = settings.external
       ? 'cleaned up by your organization\'s own tooling (maintenance.external)'
       : settings.retention_days ? 'kept ' + settings.retention_days + ' days (' + settings.retention_source + ')'
@@ -237,7 +237,7 @@ async function loadSettings() {
 
 async function loadRepositories() {
   try {
-    const repositories = await getJSON('/api/repositories');
+    const repositories = await getJSON('__BASE_PATH__/api/repositories');
     for (const item of repositories) {
       const option = element('option', '', item.URL);
       option.value = item.URL;

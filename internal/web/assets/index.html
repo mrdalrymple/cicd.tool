@@ -1,7 +1,7 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>__PRODUCT__</title>
-<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="__BASE_PATH__/assets/app.css">
 <style>
 .repository-explorer{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
 .explorer-panel{min-width:0;border:1px solid #ddd;border-radius:.4rem;padding:.75rem}
@@ -57,7 +57,7 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 <button id="start-build" type="button" hidden>Build this commit</button>
 <button id="rebuild" type="button" hidden title="Build these inputs again even though they built before. Asks for a reason, which is recorded on the build.">Build again anyway</button>
 <p id="builds-status" role="status"></p><div id="builds"></div></section>
-<script src="/assets/app.js"></script>
+<script src="__BASE_PATH__/assets/app.js"></script>
 <script>
 const status = document.getElementById('repository-status');
 const list = document.getElementById('repositories');
@@ -94,9 +94,9 @@ let commitsWatch;
 let buildsWatch;
 function updateSelectionURL(repositoryID, branch, commit) {
   const url = new URL(location.href);
-  let path = '/';
+  let path = '__BASE_PATH__/';
   if (repositoryID) {
-    path = '/builds/' + encodeURIComponent(repositoryID);
+    path = '__BASE_PATH__/builds/' + encodeURIComponent(repositoryID);
     if (branch) path += '/branches/' + encodeURIComponent(branch);
     if (commit) path += '/commits/' + encodeURIComponent(commit);
   }
@@ -129,7 +129,7 @@ function stopStatusWatch() {
 function watchCommits(repository, branch, shown) {
   const shas = list => list.map(commit => commit.sha).join();
   let drawn = shas(shown);
-  commitsWatch = watch('/api/repositories/' + encodeURIComponent(repository.ID) +
+  commitsWatch = watch('__BASE_PATH__/api/repositories/' + encodeURIComponent(repository.ID) +
     '/commits?branch=' + encodeURIComponent(branch),
     () => idlePace,
     data => {
@@ -144,7 +144,7 @@ function watchCommits(repository, branch, shown) {
 function watchStatuses(repository) {
   stopStatusWatch();
   const active = status => status === 'queued' || status === 'running';
-  statusWatch = watch('/api/repositories/' + encodeURIComponent(repository.ID) + '/build-statuses',
+  statusWatch = watch('__BASE_PATH__/api/repositories/' + encodeURIComponent(repository.ID) + '/build-statuses',
     data => Object.values(data.build_status).some(active) ? activePace : idlePace,
     data => {
       // Only recent builds are reported, so keep older results. A job that
@@ -262,7 +262,7 @@ async function loadBranch(branch, updateHistory = true) {
     button.setAttribute('aria-pressed', String(button.textContent === branch));
   }
   try {
-    const data = await getJSON('/api/repositories/' + encodeURIComponent(selectedRepository.ID) +
+    const data = await getJSON('__BASE_PATH__/api/repositories/' + encodeURIComponent(selectedRepository.ID) +
       '/commits?branch=' + encodeURIComponent(branch));
     if (request !== branchRequest) return null;
     stopStatusWatch();
@@ -335,7 +335,7 @@ function loadBuilds(sha, updateHistory = true) {
   for (const button of commits.querySelectorAll('button.commit')) {
     button.setAttribute('aria-pressed', String(button.dataset.sha === sha));
   }
-  buildsWatch = watch('/api/repositories/' + encodeURIComponent(selectedRepository.ID) +
+  buildsWatch = watch('__BASE_PATH__/api/repositories/' + encodeURIComponent(selectedRepository.ID) +
     '/commits/' + encodeURIComponent(sha) + '/builds',
     data => data.state === 'queued' || data.state === 'running' ||
       data.builds.some(build => build.run.Status === 'running') ? activePace : idlePace,
@@ -387,7 +387,7 @@ async function enqueueBuild(sha, request, rebuildReason) {
   const body = {repository_url: selectedRepository.URL, commit: sha};
   if (rebuildReason !== undefined) body.rebuild_reason = rebuildReason;
   try {
-    const response = await fetch('/api/builds', {
+    const response = await fetch('__BASE_PATH__/api/builds', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body)
@@ -439,7 +439,7 @@ const blockedSection = document.getElementById('blocked');
 let blockedWatch;
 async function resolveBlocked(action, item) {
   try {
-    const response = await fetch('/api/builds/blocked/' + action, {
+    const response = await fetch('__BASE_PATH__/api/builds/blocked/' + action, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({repository_url: item.repository_url, commit: item.commit})
@@ -483,7 +483,7 @@ function blockedCard(item) {
   return card;
 }
 function watchBlocked() {
-  blockedWatch = watch('/api/builds/blocked', () => idlePace / 2,
+  blockedWatch = watch('__BASE_PATH__/api/builds/blocked', () => idlePace / 2,
     items => blockedSection.replaceChildren(...items.map(blockedCard)),
     cause => { error.textContent = 'Could not load blocked builds: ' + cause.message; });
 }
@@ -491,7 +491,7 @@ async function restoreSelectionFromURL() {
   error.textContent = '';
   let pathSegments;
   try {
-    pathSegments = location.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    pathSegments = pagePath().split('/').filter(Boolean).map(decodeURIComponent);
   } catch {
     clearSelection();
     error.textContent = 'The URL contains an invalid path.';
@@ -535,7 +535,7 @@ async function restoreSelectionFromURL() {
 }
 window.addEventListener('popstate', restoreSelectionFromURL);
 filter.addEventListener('input', renderRepositories);
-fetch('/api/repositories')
+fetch('__BASE_PATH__/api/repositories')
   .then(response => {
     if (!response.ok) throw new Error('Request failed (' + response.status + ')');
     return response.json();

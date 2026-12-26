@@ -51,6 +51,9 @@ type Handler struct {
 	Queue      Queue
 	QueueLimit int
 	AuthToken  string
+	// BasePath is the path browsers reach this server under, such as "/cicd";
+	// empty is the root. Every link on the pages starts with it.
+	BasePath string
 	// ShowStatus adds the Status tab, when the status page is served.
 	ShowStatus bool
 	// Links is optional; without it only built-in formats are used.
@@ -154,7 +157,7 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	case request.URL.Path == "/api/credentials" && request.Method == http.MethodGet:
 		h.credentialsAPI(writer, request)
 	case strings.HasPrefix(request.URL.Path, "/assets/") && request.Method == http.MethodGet:
-		serveAsset(writer, request)
+		serveAsset(writer, request, h.BasePath)
 	case strings.HasPrefix(request.URL.Path, "/repositories/") && request.Method == http.MethodGet:
 		h.serveRepository(writer, request)
 	case request.URL.Path == "/api/repositories" && request.Method == http.MethodGet:

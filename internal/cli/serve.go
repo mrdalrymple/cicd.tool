@@ -33,6 +33,8 @@ import (
 )
 
 type serveOptions struct {
+	// basePath is the path of the configured base URL; see web.Handler.
+	basePath          string
 	components        map[string]bool
 	allComponents     bool
 	workspace         string
@@ -79,6 +81,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		return err
 	}
 	cfg.OverrideControlRepoURL(options.controlRepoURL)
+	options.basePath = cfg.BasePath()
 	authToken := ""
 	if cfg.AuthTokenRef == "env:"+product.EnvAuthToken {
 		authToken = env(lookup, product.EnvAuthToken)
@@ -133,7 +136,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	runners := plan.runners
 	if plan.serveHTTP {
 		runners = append([]func(context.Context) error{func(ctx context.Context) error {
-			return runHTTPServer(ctx, options.addr, plan.mux)
+			return runHTTPServer(ctx, options.addr, web.StripBasePath(options.basePath, plan.mux))
 		}}, runners...)
 	}
 	return runServeRunners(ctx, runners)
@@ -161,12 +164,14 @@ func serveSetupThenAll(
 		status = statusHandler(options, store, unconfigured, lookup, authToken, false, nil)
 	}
 	handler := &swappableHandler{}
-	handler.set(web.SetupHandler{Setup: setup, AuthToken: authToken, Status: status})
+	handler.set(web.SetupHandler{Setup: setup, AuthToken: authToken, BasePath: options.basePath, Status: status})
 	fmt.Fprintf(out, "[setup] No control repo is configured. Open %s to set one up, with this setup code: %s\n", browseAddress(options.addr), setup.code)
 	fmt.Fprintln(out, "[setup] Or restart with "+product.EnvControlRepoURL+" or --control-repo-url set.")
 	fmt.Fprintln(out, "Press Ctrl+C to exit.")
 	return runServeRunners(ctx, []func(context.Context) error{
-		func(ctx context.Context) error { return runHTTPServer(ctx, options.addr, handler) },
+		func(ctx context.Context) error {
+			return runHTTPServer(ctx, options.addr, web.StripBasePath(options.basePath, handler))
+		},
 		func(ctx context.Context) error {
 			select {
 			case <-ctx.Done():
@@ -507,6 +512,7 @@ func serveMux(
 	pages := func() web.Handler {
 		handler := web.Handler{
 			Store: store, Queue: queue, QueueLimit: queueLimit(cfg), AuthToken: authToken,
+			BasePath:        options.basePath,
 			Git:             repositoryGit,
 			ShowStatus:      options.components["status"] && options.statusSurface != web.StatusAPI,
 			Cache:           web.NewResponseCache(time.Second),
@@ -582,7 +588,7 @@ func statusHandler(
 	}
 	return web.StatusHandler{
 		Surface: options.statusSurface, Operations: reporter, QueueLimit: queueLimit(cfg),
-		AuthToken: authToken, UpstreamURL: options.statusAPIURL, UpstreamToken: apiToken,
+		AuthToken: authToken, BasePath: options.basePath, UpstreamURL: options.statusAPIURL, UpstreamToken: apiToken,
 		ShowNavigation:  options.components["ui"] && options.statusSurface != web.StatusAPI,
 		ShowCredentials: credentialsShown,
 		ShowReliability: showReliability,
@@ -621,9 +627,9 @@ func composeServeMux(
 	if uiHandler != nil {
 		mux.Handle("/", uiHandler)
 	} else if packagesHandler != nil {
-		mux.Handle("/{$}", http.RedirectHandler("/packages", http.StatusTemporaryRedirect))
+		mux.Handle("/{$}", http.RedirectHandler(options.basePath+"/packages", http.StatusTemporaryRedirect))
 	} else if statusHandler != nil && options.statusSurface != web.StatusAPI {
-		mux.Handle("/{$}", http.RedirectHandler(web.StatusPath, http.StatusTemporaryRedirect))
+		mux.Handle("/{$}", http.RedirectHandler(options.basePath+web.StatusPath, http.StatusTemporaryRedirect))
 	} else {
 		mux.HandleFunc("/", http.NotFound)
 	}

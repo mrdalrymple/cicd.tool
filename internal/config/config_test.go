@@ -358,3 +358,28 @@ func TestControlRepoPathPrefersTheGivenPath(t *testing.T) {
 		t.Fatal("a config with neither a path nor a URL reads as configured")
 	}
 }
+
+func TestBaseURLPath(t *testing.T) {
+	load := func(value string) (Config, error) {
+		return Load(t.TempDir(), "", func(key string) (string, bool) {
+			return value, key == product.EnvBaseURL
+		})
+	}
+	for value, want := range map[string]string{
+		"": "", "https://example.com": "", "https://example.com/": "",
+		"http://home.internal:8080/cicd": "/cicd", "https://example.com/tools/cicd/": "/tools/cicd",
+	} {
+		cfg, err := load(value)
+		if err != nil || cfg.BasePath() != want {
+			t.Errorf("base URL %q has path %q, %v; want %q", value, cfg.BasePath(), err, want)
+		}
+	}
+	for _, value := range []string{
+		"/cicd", "example.com/cicd", "ftp://example.com", "https://user@example.com/", "https://example.com/?a=b",
+		"https://example.com//cicd", "https://example.com/../cicd", "https://example.com/a'b", "https://example.com/a%22b",
+	} {
+		if _, err := load(value); err == nil {
+			t.Errorf("base URL %q was accepted", value)
+		}
+	}
+}

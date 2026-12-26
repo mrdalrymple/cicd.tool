@@ -1,7 +1,7 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Packages - __PRODUCT__</title>
-<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="__BASE_PATH__/assets/app.css">
 <style>
 .table-scroll{overflow-x:auto}
 table{width:100%;border-collapse:collapse}
@@ -17,10 +17,10 @@ dt{font-weight:600;margin-top:.5rem}dd{margin:0;overflow-wrap:anywhere}
 <p id="search-row" hidden><label for="search" id="search-label"></label><br>
 <input id="search" type="search" autocomplete="off"></p>
 <div id="content"><p>Loading...</p></div>
-<script src="/assets/app.js"></script>
+<script src="__BASE_PATH__/assets/app.js"></script>
 <script>
 // Three levels, by path: all packages, one package, one version of it.
-const segments = location.pathname.split('/').filter(Boolean).map(decodeURIComponent).slice(1);
+const segments = pagePath().split('/').filter(Boolean).map(decodeURIComponent).slice(1);
 const name = segments.length >= 2 ? segments[0] + '/' + segments[1] : '';
 const version = segments.length === 4 && segments[2] === 'versions' ? segments[3] : '';
 const content = document.getElementById('content');
@@ -121,9 +121,9 @@ function showVersion(data) {
   field('Repository', data.repository);
   field('Commit', commitReference(data.commit, data.commit_url));
   field('Built by', data.run_exists
-    ? link('/runs/' + encodeURIComponent(data.run_id), 'build ' + data.run_id)
+    ? link('__BASE_PATH__/runs/' + encodeURIComponent(data.run_id), 'build ' + data.run_id)
     : 'a build whose record was deleted');
-  const versionURL = '/api/packages/' + data.name + '/versions/' + encodeURIComponent(data.version);
+  const versionURL = '__BASE_PATH__/api/packages/' + data.name + '/versions/' + encodeURIComponent(data.version);
   const base = versionURL + '/files/';
   const all = element('p');
   all.append(link(versionURL + '/download', 'Download all files'));
@@ -134,7 +134,7 @@ function showVersion(data) {
   }));
   const consumers = data.consumers.length
     ? table(['Build', 'Status', 'Version asked for', 'Started'], data.consumers.map(consumer =>
-      [link('/runs/' + encodeURIComponent(consumer.run_id), consumer.run_id), statusIcon(consumer.status),
+      [link('__BASE_PATH__/runs/' + encodeURIComponent(consumer.run_id), consumer.run_id), statusIcon(consumer.status),
         consumer.selector, when(consumer.started_at)]))
     : element('p', '', 'No recorded build has consumed this version.');
   content.replaceChildren(details, element('h2', '', 'Files'), all, files,
@@ -144,13 +144,13 @@ function showVersion(data) {
 function showTrail() {
   const trail = document.getElementById('trail');
   if (!name) return;
-  trail.append(link('/packages', 'All packages'));
+  trail.append(link('__BASE_PATH__/packages', 'All packages'));
   if (version) trail.append(' / ', link(packagePath(name), name));
   document.getElementById('title').textContent = version ? name + ' ' + version : name;
 }
 async function load() {
   const current = ++request;
-  let url = '/api/packages';
+  let url = '__BASE_PATH__/api/packages';
   if (name) url += '/' + name;
   if (version) url += '/versions/' + encodeURIComponent(version);
   if (query.size) url += '?' + query;

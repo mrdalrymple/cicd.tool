@@ -18,7 +18,7 @@ textarea,input{font:inherit;box-sizing:border-box}textarea{width:100%;font-famil
 </style></head>
 <body><!--nav--><main>
 <h1 id="title">API</h1><p id="description"></p>
-<p><a href="/api/openapi.json">openapi.json</a></p>
+<p><a href="__BASE_PATH__/api/openapi.json">openapi.json</a></p>
 <p id="error" role="status"></p>
 <label for="token">Bearer token (if the API requires one)</label>
 <input id="token" type="password" autocomplete="off">
@@ -129,7 +129,7 @@ function operation(path, method, op) {
 async function load() {
   const error = document.getElementById('error');
   try {
-    const response = await fetch('/api/openapi.json');
+    const response = await fetch('__BASE_PATH__/api/openapi.json');
     if (!response.ok) throw new Error('Request failed (' + response.status + ')');
     spec = await response.json();
   } catch (cause) {

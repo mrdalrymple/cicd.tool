@@ -39,6 +39,8 @@ type Setup interface {
 type SetupHandler struct {
 	Setup     Setup
 	AuthToken string
+	// BasePath is as in Handler.
+	BasePath string
 	// Status serves the Status tab and its API; nil leaves them out.
 	Status http.Handler
 }
@@ -66,9 +68,9 @@ func (h SetupHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 			"error": "the control repo is not configured yet; open this server's address in a browser to set it up",
 		})
 	case strings.HasPrefix(path, "/assets/") && request.Method == http.MethodGet:
-		serveAsset(writer, request)
+		serveAsset(writer, request, h.BasePath)
 	case request.Method == http.MethodGet:
-		Handler{ShowStatus: h.Status != nil}.servePage(writer, setupPage, "builds")
+		Handler{ShowStatus: h.Status != nil, BasePath: h.BasePath}.servePage(writer, setupPage, "builds")
 	default:
 		http.NotFound(writer, request)
 	}

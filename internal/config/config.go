@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,8 +26,10 @@ type Config struct {
 	SavedControlRepoURL string `yaml:"-"`
 	// ControlRepoURLSource says where ControlRepoURL came from.
 	ControlRepoURLSource string `yaml:"-"`
-	BaseURL              string `yaml:"base_url,omitempty"`
-	AuthTokenRef         string `yaml:"auth_token_ref,omitempty"`
+	// BaseURL is the address users reach the server at. Its path, if any, is
+	// the one the pages are served under; see BasePath.
+	BaseURL      string `yaml:"base_url,omitempty"`
+	AuthTokenRef string `yaml:"auth_token_ref,omitempty"`
 	// LegacyWebhookSecretRef is read and ignored, so a config.yaml written by an
 	// earlier version still loads. It is never written again: the webhook
 	// secret is internal_credentials.webhook_secret in the control repo.
@@ -170,6 +173,9 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	if value := environment(lookup, product.EnvExecutionBackend); value != "" {
 		cfg.ExecutionBackend = value
 	}
+	if err := validateBaseURL(cfg.BaseURL); err != nil {
+		return Config{}, err
+	}
 	switch cfg.ExecutionBackend {
 	case "", ExecutionDocker:
 	case ExecutionKubernetes:
@@ -210,6 +216,34 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 		}
 	}
 	return cfg, nil
+}
+
+// The path is written into pages and scripts, so only characters that need no
+// escaping there are accepted.
+var validBasePath = regexp.MustCompile(`^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*/?$`)
+
+func validateBaseURL(value string) error {
+	if value == "" {
+		return nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("base_url must be an absolute http(s) URL without credentials, a query or a fragment, such as https://example.com/cicd")
+	}
+	if !validBasePath.MatchString(parsed.EscapedPath()) {
+		return fmt.Errorf("base_url path %q is unsupported; use letters, digits, '.', '_', '~' and '-' between single slashes", parsed.EscapedPath())
+	}
+	return nil
+}
+
+// BasePath is the path of BaseURL without a trailing slash: "" at the root.
+func (c Config) BasePath() string {
+	parsed, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return "" // Load rejects such a URL.
+	}
+	return strings.TrimSuffix(parsed.Path, "/")
 }
 
 var validNamespace = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
