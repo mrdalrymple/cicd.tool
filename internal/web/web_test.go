@@ -60,13 +60,13 @@ func (testStore) RunPackages(_ context.Context, runID string) ([]build.RunPackag
 	digest := "sha256:" + strings.Repeat("d", 64)
 	return []build.RunPackage{
 		{RunID: runID, Role: build.PackageConsumed, Alias: "lib", Package: "acme/lib", Selector: "1.0",
-			Digest: digest, Commit: strings.Repeat("c", 40), Repository: "https://github.com/acme/lib", ProducerRunID: "run-1"},
+			Digest: digest, Commit: strings.Repeat("c", 40), Repository: "https://github.com/acme/lib", ProducerRunID: "run-1", Profile: "preprod"},
 		{RunID: runID, Role: build.PackagePublished, Package: "acme/tool", Selector: "2.0",
 			Digest: digest, Commit: strings.Repeat("a", 40), Repository: "https://github.com/acme/tool", ProducerRunID: runID},
 	}, nil
 }
 
-func (testStore) PackageConsumers(context.Context, string, string, string, int, int) ([]build.PackageConsumer, int, error) {
+func (testStore) PackageConsumers(context.Context, string, string, string, string, int, int) ([]build.PackageConsumer, int, error) {
 	return []build.PackageConsumer{{RunID: "run-1", Status: "succeeded", Selector: "1.0"}}, 1, nil
 }
 
@@ -640,7 +640,7 @@ func TestRunDetailListsPackagesAndSourceLinks(t *testing.T) {
 	}
 	consumed := detail.Inbox[0]
 	if consumed.Alias != "lib" || !consumed.ProducerExists ||
-		consumed.Version != strings.Repeat("c", 12)+"-"+strings.Repeat("d", 12) ||
+		consumed.Version != strings.Repeat("c", 12)+"-"+strings.Repeat("d", 12)+"-preprod" || consumed.Profile != "preprod" ||
 		consumed.CommitURL != "https://github.com/acme/lib/commit/"+strings.Repeat("c", 40) {
 		t.Fatalf("consumed package = %+v", consumed)
 	}

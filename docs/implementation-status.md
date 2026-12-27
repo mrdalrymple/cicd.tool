@@ -41,7 +41,13 @@ Build pages at `/runs/{id}` and the commit view show each build's consumed and p
 
 Built (`internal/version`, `internal/source/version.go`, plus wiring in `internal/build` and `internal/pipeline`): the version file, `VERSION` at the repository root by default or the path the pipeline names under `versioning.file`; its validation in pipeline loading, so preflight rejects a missing named file, a version that does not parse, a package that sets `version` beside a version file, and `${{ build.version }}` in a repository with no version file; the height, worked out from the mirror through one `git rev-list --first-parent` and one `git cat-file --batch` process, reading each earlier commit's own pipeline for the file's path; `${{ build.version }}` and `${{ build.version_full }}` in steps; packages published and labelled under the build's version; the version in the build identity, on the run record (`build_version` column), on the build pages and in `cicd runs`. Tested with unit tests and against real `git` (a bump, an edit that keeps the version, a moved file, a merge, a branch), and on 2026-12-27 in full builds against a Linux Docker engine in WSL, using scratch copies of the two lab repositories with their Windows stages removed: both forms reached the steps, the package was labelled with the version, and the second repository consumed it by that version. Windows stages have not been run with a version.
 
-Not built: a configurable starting number for the height, other versioning types, and anything from signing, promotion, signing profiles on packages or storage policies.
+Not built: a configurable starting number for the height, other versioning types, and anything from signing, promotion or storage policies.
+
+## Signing profiles on packages
+
+Built (`internal/packagestore`, plus wiring in `internal/build`, `internal/localdata`, `internal/cli` and `internal/web`): every published package records its signing profile, shown by `cicd package list`, in the inbox log, on the build and package pages and in the API; label sets, so that ordinary builds and each promotion profile have their own labels. Nothing signs yet, so every build publishes `none` into the ordinary set, and only the store's tests use another profile or set. Tested with unit tests, and with a workspace written by the previous version on a Linux Docker engine: its packages read as `none` with their labels, a repeat trigger reused its build, and a rebuild consumed its package. The changed pages have not been looked at in a browser.
+
+Not built: signing stages, the `signing` settings in the control repo, promotion, locked labels, choosing a label set in `cicd package label`, and steps reading a package's profile.
 
 ## Run deduplication
 

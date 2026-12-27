@@ -28,7 +28,9 @@ type packageUse struct {
 	Selector string `json:"selector"`
 	Digest   string `json:"digest"`
 	// Version identifies the published package in the store.
-	Version        string `json:"version"`
+	Version string `json:"version"`
+	// Profile is the signing profile the package was made with.
+	Profile        string `json:"profile"`
 	Commit         string `json:"commit"`
 	CommitURL      string `json:"commit_url"`
 	ProducerRunID  string `json:"producer_run_id"`
@@ -55,7 +57,8 @@ func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL s
 	for _, record := range records {
 		use := packageUse{
 			Name: record.Package, Alias: record.Alias, Selector: record.Selector, Digest: record.Digest,
-			Version: packagestore.EntryName(record.Commit, record.Digest),
+			Version: packagestore.EntryName(record.Commit, record.Digest, record.Profile),
+			Profile: record.Profile,
 			Commit:  record.Commit, ProducerRunID: record.ProducerRunID,
 		}
 		use.CommitURL = h.commitURL(record.Repository, record.Commit)

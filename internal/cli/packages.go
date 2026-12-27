@@ -138,14 +138,14 @@ func listPackages(ctx context.Context, store packagestore.Local, database *local
 	for _, pkg := range packages {
 		fmt.Fprintf(out, "%s\t%s\n", pkg.Name, pkg.Owner)
 		labels := make(map[string][]string)
-		for label, entry := range pkg.Labels {
-			labels[entry] = append(labels[entry], label)
+		for _, label := range pkg.Labels {
+			labels[label.Entry] = append(labels[label.Entry], label.Name)
 		}
 		for _, entry := range pkg.Entries {
 			names := labels[entry.Name]
 			sort.Strings(names)
-			fmt.Fprintf(out, "  %s\t%s\n    commit %s\t%s\n", entry.Digest, strings.Join(names, ", "),
-				entry.Commit, entry.PublishedAt.UTC().Format(time.RFC3339))
+			fmt.Fprintf(out, "  %s\t%s\n    commit %s\t%s\tsigning profile %s\n", entry.Digest, strings.Join(names, ", "),
+				entry.Commit, entry.PublishedAt.UTC().Format(time.RFC3339), entry.Profile)
 		}
 	}
 	return nil

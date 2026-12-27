@@ -78,6 +78,8 @@ type packageVersion struct {
 	CommitURL   string    `json:"commit_url"`
 	PublishedAt time.Time `json:"published_at"`
 	Labels      []string  `json:"labels"`
+	// Profile is the signing profile the version was made with.
+	Profile string `json:"profile"`
 }
 
 type versionDetail struct {
@@ -96,22 +98,22 @@ type versionDetail struct {
 }
 
 // labelsOf returns the labels pointing at an entry, in order.
-func labelsOf(labels map[string]string, entry string) []string {
+func labelsOf(labels []packagestore.Label, entry string) []string {
 	result := []string{}
-	for label, target := range labels {
-		if target == entry {
-			result = append(result, label)
+	for _, label := range labels {
+		if label.Entry == entry {
+			result = append(result, label.Name)
 		}
 	}
 	slices.Sort(result)
 	return result
 }
 
-func (h Handler) packageVersion(entry packagestore.Entry, labels map[string]string) packageVersion {
+func (h Handler) packageVersion(entry packagestore.Entry, labels []packagestore.Label) packageVersion {
 	return packageVersion{
 		Version: entry.Name, Digest: entry.Digest, Commit: entry.Commit,
 		CommitURL:   h.commitURL(entry.Repository, entry.Commit),
-		PublishedAt: entry.PublishedAt, Labels: labelsOf(labels, entry.Name),
+		PublishedAt: entry.PublishedAt, Labels: labelsOf(labels, entry.Name), Profile: entry.Profile,
 	}
 }
 
@@ -183,10 +185,12 @@ func (h Handler) listPackages(ctx context.Context, search string, page int) (any
 			return nil, err
 		}
 		labels := []string{}
-		for label := range summary.Labels {
-			labels = append(labels, label)
+		for _, label := range summary.Labels {
+			labels = append(labels, label.Name)
 		}
+		// Two label sets may use the same name.
 		slices.Sort(labels)
+		labels = slices.Compact(labels)
 		result = append(result, packageSummary{Name: name, Owner: summary.Owner, Labels: labels, Versions: summary.Versions})
 	}
 	return struct {
@@ -249,7 +253,7 @@ func (h Handler) versionDetail(ctx context.Context, name, entryName string, page
 		}
 		detail.RunExists = len(runs) > 0
 	}
-	detail.Consumers, detail.Page.Total, err = h.Store.PackageConsumers(ctx, name, entry.Digest, entry.Commit,
+	detail.Consumers, detail.Page.Total, err = h.Store.PackageConsumers(ctx, name, entry.Digest, entry.Commit, entry.Profile,
 		pageSize, (min(page, 1<<30)-1)*pageSize)
 	if err != nil {
 		return nil, err

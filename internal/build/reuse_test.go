@@ -176,7 +176,7 @@ func TestTriggerBuildsAgainWhenAnEarlierPackageIsGone(t *testing.T) {
 	f := newReuseFixture(t, "")
 	first := f.trigger(t)
 	record := f.published(first.ID)[0]
-	entry, err := f.packages.Entry(context.Background(), record.Package, packagestore.EntryName(record.Commit, record.Digest))
+	entry, err := f.packages.Entry(context.Background(), record.Package, packagestore.EntryName(record.Commit, record.Digest, record.Profile))
 	if err != nil {
 		t.Fatal(err)
 	}

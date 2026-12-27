@@ -375,7 +375,7 @@ The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a b
 - The URL follows the selection (for example `/builds/<repository>/branches/<branch>/commits/<sha>`), so refreshing or sharing a link keeps it, and Back and Forward work.
 - A commit with no recorded build and no queued or running job offers **Build this commit**. The UI and API reject another request for that repository and commit while a job is queued, running, or blocked.
 - Repository rows keep copy-URL and open-repository actions.
-- The **Packages** tab is read-only. It lists all packages, then one package's versions newest first, then one version: digest, labels, producing build and commit, files with downloads, and the builds that consumed it. Lists are searchable and show 50 at a time. Consuming builds are those recorded in this workspace, so builds from other workspaces sharing the store are not listed. Change labels and owners with the [package commands](#packages).
+- The **Packages** tab is read-only. It lists all packages, then one package's versions newest first, then one version: digest, labels, signing profile, producing build and commit, files with downloads, and the builds that consumed it. Lists are searchable and show 50 at a time. Consuming builds are those recorded in this workspace, so builds from other workspaces sharing the store are not listed. Change labels and owners with the [package commands](#packages).
 
 ## Docker contexts
 
@@ -486,8 +486,10 @@ Everything a pipeline declares under `packages:` is published to the package sto
 
 A dependency's `version` is a label, `commit:<sha or unique prefix>`, or `sha256:<digest>`. A build of the default branch's head moves the version label (the build's version, or the package's own `version` in a repository without a version file); other builds publish without moving it. A build whose dependency is not published is listed as blocked until you retry or dismiss it.
 
+Each package also shows its signing profile. Signing is not built yet, so it is always `none`.
+
 ```text
-cicd -w <workspace> package list [name]                            # digests, commits and labels
+cicd -w <workspace> package list [name]                            # digests, commits, signing profiles and labels
 cicd -w <workspace> package label <name>@<selector> <label>        # add or move a label
 cicd -w <workspace> package transfer <name> <repository-url>       # let another repository publish it
 ```

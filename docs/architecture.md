@@ -121,15 +121,15 @@ The orchestrator resolves the version before any stage runs, from the commit alo
 
 ## Signing, promotion and storage policies
 
-Designed, not built. Each piece fits an existing boundary:
+Designed, not built, except the profile and label sets of the package store. Each piece fits an existing boundary:
 
 - **Signing stages:** A `sign` stage is a node in the stage graph like any other, so dependency ordering, inbox and outbox transfer, and failure attribution are unchanged. The build service executes it by starting the profile's signer container through the execution backend, with the files from the `from` stage, the list to sign, and the profile's credentials resolved by the existing credential resolver. Build-step containers never receive those credentials. After the signer exits, the service checks that only the listed files changed and only allowed files were added, then stores the outbox as for any stage.
 - **Profile resolution:** The signing profile is resolved once per run, before any stage, alongside package dependencies. The public certificate fingerprint and the signer image digest go into the input manifest. A profile that cannot be resolved blocks the job like an unresolvable dependency.
 - **Promotion:** A promotion is a run of its own, linked to the original run. Planning marks every stage that is a signing stage, or depends on one, to run; every other stage's stored outputs are copied from the original run. This needs the original run's stage outputs before signing to survive retention, and it needs the execution engine to start a run from stored outputs, which it cannot do today. Dependencies are replaced by the production packages promoted from the ones the original run consumed; any that are missing stop the promotion before anything runs.
-- **Package store:** Each version's manifest records its signing profile and, for a promotion, the package it was promoted from. Labels are kept per profile. A production version label is locked when it is set by a promotion; label commands must refuse to move a locked label except by re-promotion.
+- **Package store:** Each version's manifest records its signing profile and label set (built, see "Execution backends" below) and, for a promotion, the package it was promoted from. A production version label is locked when it is set by a promotion; label commands must refuse to move a locked label except by re-promotion.
 - **Storage policies:** A storage policy selects a package store and a retention. Because placement is not a build input, a policy change never changes an identity. When ref refresh finds that a commit is now reachable from a branch with a more durable policy, a placement job moves or copies its packages and extends their retention; if they are gone, it queues a build. Retention removes packages through the same path as the planned explicit removal command, so labels and consumers see one removal behavior.
 
-Suggested build order now that versioning is built: first the profile recorded on publishes, with per-profile labels; then signing stages and the signer contract; then promotion with partial replay; then storage policies, which depend on the remote store design (requirements open question 5).
+Suggested build order now that versioning and the profile recorded on publishes, with its label sets, are built: first signing stages and the signer contract (requirements open question 23); then promotion with partial replay; then storage policies, which depend on the remote store design (requirements open question 5).
 
 ## Container image building
 
@@ -199,13 +199,18 @@ The package store is the source of truth and the database indexes it. The filesy
 ```text
 <store>/<namespace>/<name>/
   owner.json                  # publishing repository, without credentials
-  labels/<label>              # names the entry the label points to
-  <commit12>-<digest12>/
-    manifest.json             # package, digest, commit, repository, run, time, files
+  labels/<label>              # names the entry the label points to (ordinary builds)
+  labels/.<set>/<label>       # the same, in a promotion profile's label set
+  <commit12>-<digest12>/      # with -<profile> added when a profile signed it
+    manifest.json             # package, digest, commit, repository, run, time, files, profile, label set
     files/                    # the package contents, and all an inbox receives
 ```
 
-The digest covers file paths and contents, not permission bits, so hosts agree on it. An entry is assembled in a temporary directory and renamed into place, so readers never see a partial package and republishing identical content from one commit changes nothing. Consumers verify the digest of what they receive. Version labels move only for a build of the default branch's head, checked again when the label is written.
+The digest covers file paths and contents, not permission bits, so hosts agree on it. An entry is assembled in a temporary directory and renamed into place, so readers never see a partial package and republishing identical content from one commit changes nothing. Consumers verify the digest of what they receive.
+
+An entry belongs to one label set: that of ordinary builds, or that of the profile a promotion used. `SetLabel` acts in the entry's own set, so it cannot move another set's label, and `ResolveIn` looks labels and `commit:` selectors up in one set while `sha256:` searches them all. The profile is part of the entry name, because promoting a pipeline with no signing stage gives the same commit and contents a second profile. Unsigned entries have no suffix and a manifest without a profile reads as `none`, so stores from before profiles need no migration. The profile is not in the build manifest: a package's digest already is, and nothing passes the profile to steps. If steps are given it, it becomes an input and must join the identity.
+
+Version labels move only for a build of the default branch's head, checked again when the label is written.
 
 Artifact rules are split by responsibility: the target pipeline selects package contents; configuration outside the target repo determines the storage backend. The default is a directory outside the source checkout, `<workspace>/packages`, set with `package_store` in workspace `config.yaml` or `CICD_PACKAGE_STORE`. A remote backend such as Artifactory would be configured in the control repo.
 

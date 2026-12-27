@@ -16,10 +16,9 @@ import (
 // Summary is what is known about a package without reading its versions, so
 // that listing many packages stays cheap.
 type Summary struct {
-	Name  string
-	Owner string
-	// Labels maps a label to an entry name.
-	Labels   map[string]string
+	Name     string
+	Owner    string
+	Labels   []Label
 	Versions int
 }
 
@@ -111,22 +110,35 @@ func isEntry(child fs.DirEntry) bool {
 	return child.IsDir() && child.Name() != labelsDir && !strings.HasPrefix(child.Name(), ".")
 }
 
-// readLabels returns a package's labels and the entry each points to.
-func readLabels(directory, name string) (map[string]string, error) {
-	result := map[string]string{}
-	labels, err := os.ReadDir(filepath.Join(directory, labelsDir))
+// readLabels returns a package's labels in every set, the ordinary set first.
+func readLabels(directory, name string) ([]Label, error) {
+	children, err := os.ReadDir(filepath.Join(directory, labelsDir))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("list labels of %q: %w", name, err)
 	}
-	for _, label := range labels {
-		if strings.HasPrefix(label.Name(), ".") {
-			continue
+	sets := []string{OrdinaryLabels}
+	for _, child := range children {
+		// Files with a leading dot are labels still being written.
+		if set, hidden := strings.CutPrefix(child.Name(), "."); hidden && child.IsDir() {
+			sets = append(sets, set)
 		}
-		data, err := os.ReadFile(filepath.Join(directory, labelsDir, label.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("read label %s@%s: %w", name, label.Name(), err)
+	}
+	var result []Label
+	for _, set := range sets {
+		labels, err := os.ReadDir(labelDir(directory, set))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("list labels of %q: %w", name, err)
 		}
-		result[label.Name()] = strings.TrimSpace(string(data))
+		for _, label := range labels {
+			if strings.HasPrefix(label.Name(), ".") {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(labelDir(directory, set), label.Name()))
+			if err != nil {
+				return nil, fmt.Errorf("read label %s@%s: %w", name, label.Name(), err)
+			}
+			result = append(result, Label{Set: set, Name: label.Name(), Entry: strings.TrimSpace(string(data))})
+		}
 	}
 	return result, nil
 }

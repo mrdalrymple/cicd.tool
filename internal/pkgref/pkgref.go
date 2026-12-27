@@ -46,6 +46,15 @@ func ValidateLabel(label string) error {
 	return nil
 }
 
+// ValidateProfile checks a signing profile's name, which is part of file names
+// in the store.
+func ValidateProfile(name string) error {
+	if !validPart(name) {
+		return fmt.Errorf("signing profile %q must be lowercase letters, numbers, '.', '_', '+' or '-'", name)
+	}
+	return nil
+}
+
 // Selector picks one published package. Exactly one field is set.
 type Selector struct {
 	Label string

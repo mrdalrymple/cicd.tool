@@ -263,7 +263,8 @@ function packageItem(item, consumed) {
   name.append(link);
   row.append(name);
   const details = element('p', 'metadata');
-  details.append((consumed ? 'As ' + item.alias + ' | ' : '') + shortDigest(item.digest));
+  details.append((consumed ? 'As ' + item.alias + ' | ' : '') + shortDigest(item.digest) +
+    ' | Signing profile: ' + item.profile);
   row.append(details);
   if (!consumed) return row;
   const source = element('p', 'metadata', 'Built by ');

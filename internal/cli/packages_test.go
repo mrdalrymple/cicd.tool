@@ -46,7 +46,7 @@ func TestPackageCommandsListLabelAndTransfer(t *testing.T) {
 	}
 	run("transfer", "acme/lib", "https://example.com/acme/moved")
 	list := run("list")
-	for _, want := range []string{"acme/lib\thttps://example.com/acme/moved", entry.Digest, "stable", commit} {
+	for _, want := range []string{"acme/lib\thttps://example.com/acme/moved", entry.Digest, "stable", commit, "signing profile none"} {
 		if !strings.Contains(list, want) {
 			t.Errorf("list output lacks %q:\n%s", want, list)
 		}

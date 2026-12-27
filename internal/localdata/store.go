@@ -95,9 +95,12 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			repository TEXT NOT NULL, run_id TEXT NOT NULL, published_at TEXT NOT NULL,
 			PRIMARY KEY (package, entry)
 		)`,
-		`CREATE TABLE IF NOT EXISTS package_labels (
-			package TEXT NOT NULL, label TEXT NOT NULL, entry TEXT NOT NULL,
-			PRIMARY KEY (package, label)
+		// It replaces package_labels, whose key had no label set. The index is
+		// filled from the store, so nothing is lost.
+		`DROP TABLE IF EXISTS package_labels`,
+		`CREATE TABLE IF NOT EXISTS package_set_labels (
+			package TEXT NOT NULL, label_set TEXT NOT NULL, label TEXT NOT NULL, entry TEXT NOT NULL,
+			PRIMARY KEY (package, label_set, label)
 		)`,
 		// Credential audit. Events never hold a value. The database is a
 		// rebuildable cache, so this trail is operational, not tamper-proof.
@@ -160,6 +163,9 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,
 		`ALTER TABLE stage_runs ADD COLUMN kept_from TEXT NOT NULL DEFAULT ''`,
+		// Packages recorded before signing profiles existed were unsigned.
+		`ALTER TABLE run_packages ADD COLUMN profile TEXT NOT NULL DEFAULT 'none'`,
+		`ALTER TABLE package_entries ADD COLUMN profile TEXT NOT NULL DEFAULT 'none'`,
 	} {
 		if _, err := db.ExecContext(ctx, migration); err != nil {
 			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {

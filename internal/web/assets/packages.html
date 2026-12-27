@@ -103,8 +103,8 @@ function showPackage(data) {
     content.replaceChildren(owner, element('p', '', query.get('q') ? 'No versions match.' : 'No versions.'));
     return;
   }
-  content.replaceChildren(owner, table(['Version', 'Labels', 'Commit', 'Published'], data.versions.map(item =>
-    [link(packagePath(data.name, item.version), shortDigest(item.digest)), labelList(item.labels),
+  content.replaceChildren(owner, table(['Version', 'Labels', 'Signing profile', 'Commit', 'Published'], data.versions.map(item =>
+    [link(packagePath(data.name, item.version), shortDigest(item.digest)), labelList(item.labels), item.profile,
       commitReference(item.commit, item.commit_url), when(item.published_at)])), pager(data));
 }
 function showVersion(data) {
@@ -116,6 +116,7 @@ function showVersion(data) {
   };
   field('Digest', data.digest);
   field('Labels', data.labels.length ? labelList(data.labels) : 'None');
+  field('Signing profile', data.profile);
   field('Stored as', data.storage === 'none' ? 'Loose files' : data.storage);
   field('Published', when(data.published_at));
   field('Repository', data.repository);

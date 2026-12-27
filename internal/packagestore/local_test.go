@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,8 +107,97 @@ func TestResolveByLabelCommitAndDigest(t *testing.T) {
 		t.Fatalf("unknown package error = %v", err)
 	}
 	packages, err := store.List(ctx)
-	if err != nil || len(packages) != 1 || len(packages[0].Entries) != 3 || packages[0].Labels["1.0"] != newer.Name {
+	if err != nil || len(packages) != 1 || len(packages[0].Entries) != 3 ||
+		!slices.Equal(packages[0].Labels, []Label{{Name: "1.0", Entry: newer.Name}}) {
 		t.Fatalf("List = %#v, %v", packages, err)
+	}
+}
+
+func TestProfilesKeepTheirOwnEntriesAndLabels(t *testing.T) {
+	ctx := context.Background()
+	store := newStore(t)
+	publishAs := func(profile, set, content string) Entry {
+		t.Helper()
+		entry, err := store.Publish(ctx, Publication{
+			Package: "acme/lib", Repository: "https://example.com/acme/lib", Commit: commitA, RunID: "run",
+			Source: source(t, content), Profile: profile, LabelSet: set,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	// Promoting an unsigned package gives the same contents another profile.
+	unsigned := publishAs("", OrdinaryLabels, "one")
+	promoted := publishAs("production", "production", "one")
+	signed := publishAs("preprod", OrdinaryLabels, "two")
+	if unsigned.Profile != ProfileNone || promoted.Name == unsigned.Name || promoted.Digest != unsigned.Digest {
+		t.Fatalf("unsigned = %+v, promoted = %+v; want separate entries with one digest", unsigned, promoted)
+	}
+	if want := EntryName(commitA, unsigned.Digest, ""); unsigned.Name != want {
+		t.Fatalf("unsigned entry = %q, want the name used before profiles, %q", unsigned.Name, want)
+	}
+	for _, entry := range []Entry{unsigned, promoted} {
+		if err := store.SetLabel(ctx, "acme/lib", "1.0", entry.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A package that starts being signed keeps moving the ordinary label.
+	if err := store.SetLabel(ctx, "acme/lib", "1.0", signed.Name); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ set, selector, want string }{
+		{OrdinaryLabels, "1.0", signed.Name},
+		{OrdinaryLabels, "commit:" + commitA, signed.Name},
+		{"production", "1.0", promoted.Name},
+		{"production", "commit:" + commitA, promoted.Name},
+		{"production", signed.Digest, signed.Name},
+	} {
+		if got, err := store.ResolveIn(ctx, test.set, "acme/lib", test.selector); err != nil || got.Name != test.want {
+			t.Errorf("ResolveIn(%q, %q) = %q, %v, want %q", test.set, test.selector, got.Name, err, test.want)
+		}
+	}
+	if _, err := store.ResolveIn(ctx, "staging", "acme/lib", "1.0"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("label in an unused set = %v, want not found", err)
+	}
+	want := []Label{{Name: "1.0", Entry: signed.Name}, {Set: "production", Name: "1.0", Entry: promoted.Name}}
+	if pkg, err := store.Load(ctx, "acme/lib"); err != nil || !slices.Equal(pkg.Labels, want) {
+		t.Fatalf("labels = %+v, %v, want %+v", pkg.Labels, err, want)
+	}
+	for _, profile := range []string{"../x", "Production", ".hidden"} {
+		if _, err := store.Publish(ctx, Publication{
+			Package: "acme/lib", Repository: "https://example.com/acme/lib", Commit: commitA, Source: source(t, "x"), Profile: profile,
+		}); err == nil {
+			t.Errorf("published in profile %q", profile)
+		}
+		if _, err := store.ResolveIn(ctx, profile, "acme/lib", "1.0"); err == nil {
+			t.Errorf("resolved in label set %q", profile)
+		}
+	}
+}
+
+func TestPackagesFromBeforeProfilesAreUnsigned(t *testing.T) {
+	ctx := context.Background()
+	store := newStore(t)
+	entry := publish(t, store, commitA, "one")
+	path := filepath.Join(filepath.Dir(entry.Dir), manifestFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := strings.Replace(string(data), `"profile": "none"`, `"unused": ""`, 1)
+	if old == string(data) {
+		t.Fatalf("manifest records no profile: %s", data)
+	}
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Resolve(ctx, "acme/lib", "commit:"+commitA)
+	if err != nil || got.Profile != ProfileNone {
+		t.Fatalf("earlier package = %+v, %v; want it unsigned", got.Manifest, err)
+	}
+	if again := publish(t, store, commitA, "one"); again.Name != entry.Name {
+		t.Fatalf("republish = %q, want the earlier entry %q", again.Name, entry.Name)
 	}
 }
 

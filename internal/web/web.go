@@ -20,7 +20,7 @@ type Store interface {
 	Stages(context.Context, string) ([]build.StageRun, error)
 	StageLogs(context.Context, string, string) (map[string]string, bool, error)
 	RunPackages(context.Context, string) ([]build.RunPackage, error)
-	PackageConsumers(ctx context.Context, name, digest, commit string, limit, offset int) ([]build.PackageConsumer, int, error)
+	PackageConsumers(ctx context.Context, name, digest, commit, profile string, limit, offset int) ([]build.PackageConsumer, int, error)
 }
 
 type RepositoryGit interface {

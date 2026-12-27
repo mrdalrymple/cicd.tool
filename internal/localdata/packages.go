@@ -1,6 +1,7 @@
 package localdata
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -13,10 +14,11 @@ import (
 // SaveRunPackage records a package a run consumed or published.
 func (s *Store) SaveRunPackage(ctx context.Context, record build.RunPackage) error {
 	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO run_packages
-		(run_id,role,alias,package,selector,digest,commit_sha,repository,producer_run_id)
-		VALUES (?,?,?,?,?,?,?,?,?)`,
+		(run_id,role,alias,package,selector,digest,commit_sha,repository,producer_run_id,profile)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`,
 		record.RunID, record.Role, record.Alias, record.Package, record.Selector,
-		record.Digest, record.Commit, record.Repository, record.ProducerRunID)
+		record.Digest, record.Commit, record.Repository, record.ProducerRunID,
+		cmp.Or(record.Profile, packagestore.ProfileNone))
 	if err != nil {
 		return fmt.Errorf("record package %q for run %q: %w", record.Package, record.RunID, err)
 	}
@@ -25,7 +27,7 @@ func (s *Store) SaveRunPackage(ctx context.Context, record build.RunPackage) err
 
 // RunPackages returns what a run consumed, then what it published.
 func (s *Store) RunPackages(ctx context.Context, runID string) ([]build.RunPackage, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id,role,alias,package,selector,digest,commit_sha,repository,producer_run_id
+	rows, err := s.db.QueryContext(ctx, `SELECT run_id,role,alias,package,selector,digest,commit_sha,repository,producer_run_id,profile
 		FROM run_packages WHERE run_id=? ORDER BY role,alias,package`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list packages of run %q: %w", runID, err)
@@ -35,7 +37,7 @@ func (s *Store) RunPackages(ctx context.Context, runID string) ([]build.RunPacka
 	for rows.Next() {
 		var record build.RunPackage
 		if err := rows.Scan(&record.RunID, &record.Role, &record.Alias, &record.Package, &record.Selector,
-			&record.Digest, &record.Commit, &record.Repository, &record.ProducerRunID); err != nil {
+			&record.Digest, &record.Commit, &record.Repository, &record.ProducerRunID, &record.Profile); err != nil {
 			return nil, fmt.Errorf("read package of run %q: %w", runID, err)
 		}
 		result = append(result, record)
@@ -44,11 +46,11 @@ func (s *Store) RunPackages(ctx context.Context, runID string) ([]build.RunPacka
 }
 
 // PackageConsumers returns the builds that consumed what one commit published
-// under a digest, newest first, and how many there are.
-func (s *Store) PackageConsumers(ctx context.Context, name, digest, commit string, limit, offset int) ([]build.PackageConsumer, int, error) {
+// under a digest in a signing profile, newest first, and how many there are.
+func (s *Store) PackageConsumers(ctx context.Context, name, digest, commit, profile string, limit, offset int) ([]build.PackageConsumer, int, error) {
 	const from = ` FROM run_packages p JOIN runs r ON r.id=p.run_id
-		WHERE p.package=? AND p.digest=? AND p.commit_sha=? AND p.role=?`
-	arguments := []any{name, digest, commit, build.PackageConsumed}
+		WHERE p.package=? AND p.digest=? AND p.commit_sha=? AND p.profile=? AND p.role=?`
+	arguments := []any{name, digest, commit, profile, build.PackageConsumed}
 	var total int
 	// A build may take one package under several aliases.
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT p.run_id)`+from, arguments...).Scan(&total); err != nil {
@@ -86,7 +88,7 @@ func (s *Store) IndexPackage(ctx context.Context, pkg packagestore.Package) erro
 		for _, statement := range []string{
 			`DELETE FROM packages WHERE name=?`,
 			`DELETE FROM package_entries WHERE package=?`,
-			`DELETE FROM package_labels WHERE package=?`,
+			`DELETE FROM package_set_labels WHERE package=?`,
 		} {
 			if _, err := tx.ExecContext(ctx, statement, pkg.Name); err != nil {
 				return fmt.Errorf("index package %q: %w", pkg.Name, err)
@@ -100,7 +102,7 @@ func (s *Store) IndexPackage(ctx context.Context, pkg packagestore.Package) erro
 func (s *Store) ReplacePackageIndex(ctx context.Context, packages []packagestore.Package) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
 		for _, statement := range []string{
-			`DELETE FROM packages`, `DELETE FROM package_entries`, `DELETE FROM package_labels`,
+			`DELETE FROM packages`, `DELETE FROM package_entries`, `DELETE FROM package_set_labels`,
 		} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("clear package index: %w", err)
@@ -136,16 +138,16 @@ func insertPackage(ctx context.Context, tx *sql.Tx, pkg packagestore.Package) er
 	}
 	for _, entry := range pkg.Entries {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO package_entries
-			(package,entry,digest,commit_sha,repository,run_id,published_at) VALUES (?,?,?,?,?,?,?)`,
+			(package,entry,digest,commit_sha,repository,run_id,published_at,profile) VALUES (?,?,?,?,?,?,?,?)`,
 			pkg.Name, entry.Name, entry.Digest, entry.Commit, entry.Repository, entry.RunID,
-			entry.PublishedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+			entry.PublishedAt.UTC().Format(time.RFC3339Nano), entry.Profile); err != nil {
 			return fmt.Errorf("index package %q entry %s: %w", pkg.Name, entry.Name, err)
 		}
 	}
-	for label, entry := range pkg.Labels {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO package_labels (package,label,entry) VALUES (?,?,?)`,
-			pkg.Name, label, entry); err != nil {
-			return fmt.Errorf("index label %s@%s: %w", pkg.Name, label, err)
+	for _, label := range pkg.Labels {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO package_set_labels (package,label_set,label,entry) VALUES (?,?,?,?)`,
+			pkg.Name, label.Set, label.Name, label.Entry); err != nil {
+			return fmt.Errorf("index label %s@%s: %w", pkg.Name, label.Name, err)
 		}
 	}
 	return nil

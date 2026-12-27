@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"app/internal/build"
+	"app/internal/packagestore"
 )
 
 func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
@@ -407,13 +408,61 @@ func TestPackageConsumersCountsEachBuildOnce(t *testing.T) {
 			}
 		}
 	}
-	consumers, total, err := store.PackageConsumers(ctx, "acme/lib", "digest", "commit", 1, 0)
+	consumers, total, err := store.PackageConsumers(ctx, "acme/lib", "digest", "commit", "none", 1, 0)
 	if err != nil || total != 2 || len(consumers) != 1 || consumers[0].RunID != "newer" {
 		t.Fatalf("consumers = %+v, total = %d, err = %v", consumers, total, err)
 	}
 	// Another commit that published the same contents is a different version.
-	if _, total, err := store.PackageConsumers(ctx, "acme/lib", "digest", "other", 10, 0); err != nil || total != 0 {
+	if _, total, err := store.PackageConsumers(ctx, "acme/lib", "digest", "other", "none", 10, 0); err != nil || total != 0 {
 		t.Fatalf("other commit: total = %d, err = %v", total, err)
+	}
+	// So is the same content in another signing profile.
+	if _, total, err := store.PackageConsumers(ctx, "acme/lib", "digest", "commit", "production", 10, 0); err != nil || total != 0 {
+		t.Fatalf("other profile: total = %d, err = %v", total, err)
+	}
+}
+
+func TestPackageIndexKeepsLabelSetsApart(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), DatabaseFile)
+	store, err := OpenStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a version from before label sets and profiles left it.
+	for _, statement := range []string{
+		`DROP TABLE package_set_labels`,
+		`CREATE TABLE package_labels (package TEXT NOT NULL, label TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (package, label))`,
+		`ALTER TABLE run_packages DROP COLUMN profile`,
+		`INSERT INTO run_packages VALUES ('old','published','','acme/lib','1.0','digest','commit','repository','old')`,
+	} {
+		if _, err := store.db.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if store, err = OpenStore(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	records, err := store.RunPackages(ctx, "old")
+	if err != nil || len(records) != 1 || records[0].Profile != packagestore.ProfileNone {
+		t.Fatalf("earlier record = %+v, %v; want it unsigned", records, err)
+	}
+	pkg := packagestore.Package{Name: "acme/lib", Owner: "repository", Labels: []packagestore.Label{
+		{Name: "1.0", Entry: "ordinary"}, {Set: "production", Name: "1.0", Entry: "promoted"},
+	}}
+	// Twice, because indexing replaces what was there.
+	for range 2 {
+		if err := store.IndexPackage(ctx, pkg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM package_set_labels`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("indexed labels = %d, %v, want 2", count, err)
 	}
 }
 

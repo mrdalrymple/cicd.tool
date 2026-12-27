@@ -5,7 +5,8 @@
 //	<root>/<namespace>/<name>/
 //	  owner.json
 //	  labels/<label>                 names the entry the label points to
-//	  <commit12>-<digest12>/
+//	  labels/.<set>/<label>          the same, in another label set
+//	  <commit12>-<digest12>/         or <commit12>-<digest12>-<profile>/ if signed
 //	    manifest.json
 //	    files/                       the package contents, or instead
 //	    archive.zip, archive.tar.zst them in one archive
@@ -13,6 +14,7 @@
 package packagestore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -43,6 +45,13 @@ const (
 	tempPrefix = ".tmp-"
 )
 
+// ProfileNone is the signing profile of a package that no profile signed.
+const ProfileNone = "none"
+
+// OrdinaryLabels is the label set of every ordinary build, whichever profile
+// signed its packages. Promotions to a profile use the set of that name.
+const OrdinaryLabels = ""
+
 // File is one file of a published package.
 type File struct {
 	Path   string `json:"path"`
@@ -61,6 +70,11 @@ type Manifest struct {
 	Files       []File    `json:"files"`
 	// Archive is the method the files are stored with; empty for loose files.
 	Archive string `json:"archive,omitempty"`
+	// Profile is the signing profile the package was made with, or ProfileNone.
+	Profile string `json:"profile"`
+	// LabelSet is the set of labels that may point at this package, and the one
+	// in which a commit selector finds it.
+	LabelSet string `json:"label_set,omitempty"`
 }
 
 // Entry is one published package and where it is stored.
@@ -79,8 +93,15 @@ type Package struct {
 	Owner string
 	// Entries is ordered newest first.
 	Entries []Entry
-	// Labels maps a label to an entry name.
-	Labels map[string]string
+	Labels  []Label
+}
+
+// Label is a name for one entry. Each label set has its own names.
+type Label struct {
+	Set  string
+	Name string
+	// Entry is the name of the entry the label points to.
+	Entry string
 }
 
 // Publication is a package ready to be stored.
@@ -93,6 +114,10 @@ type Publication struct {
 	Source string
 	// Storage says how to store them; the zero value keeps loose files.
 	Storage Policy
+	// Profile is the signing profile used; empty means ProfileNone.
+	Profile string
+	// LabelSet is OrdinaryLabels unless the package comes from a promotion.
+	LabelSet string
 }
 
 // Local is a package store in a local or mounted directory.
@@ -211,8 +236,17 @@ func readOwner(directory string) (string, error) {
 }
 
 // Publish stores a package. Publishing the same contents from the same commit
-// again returns the existing entry unchanged.
+// in the same profile again returns the existing entry unchanged.
 func (l Local) Publish(ctx context.Context, publication Publication) (Entry, error) {
+	profile := cmp.Or(publication.Profile, ProfileNone)
+	if err := pkgref.ValidateProfile(profile); err != nil {
+		return Entry{}, fmt.Errorf("publish package %q: %w", publication.Package, err)
+	}
+	if publication.LabelSet != OrdinaryLabels {
+		if err := pkgref.ValidateProfile(publication.LabelSet); err != nil {
+			return Entry{}, fmt.Errorf("publish package %q: label set: %w", publication.Package, err)
+		}
+	}
 	if err := l.Claim(ctx, publication.Package, publication.Repository); err != nil {
 		return Entry{}, err
 	}
@@ -248,7 +282,7 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 	manifest := Manifest{
 		Package: publication.Package, Digest: digest, Commit: strings.ToLower(publication.Commit),
 		Repository: RepositoryIdentity(publication.Repository), RunID: publication.RunID,
-		PublishedAt: now().UTC(), Files: files,
+		PublishedAt: now().UTC(), Files: files, Profile: profile, LabelSet: publication.LabelSet,
 	}
 	switch publication.Storage.Method {
 	case "", MethodNone:
@@ -275,7 +309,7 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 	if err := os.Chmod(temporary, 0o755); err != nil {
 		return Entry{}, fmt.Errorf("open up package directory: %w", err)
 	}
-	name := EntryName(manifest.Commit, digest)
+	name := EntryName(manifest.Commit, digest, profile)
 	destination := filepath.Join(directory, name)
 	if renameErr := os.Rename(temporary, destination); renameErr != nil {
 		existing, err := readEntry(directory, name)
@@ -285,22 +319,41 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 		if existing.Digest != digest || existing.Commit != manifest.Commit {
 			return Entry{}, fmt.Errorf("store package %q: %s already holds different contents", publication.Package, destination)
 		}
+		if existing.Profile != profile || existing.LabelSet != manifest.LabelSet {
+			return Entry{}, fmt.Errorf("store package %q: %s is already published with profile %q and label set %q",
+				publication.Package, destination, existing.Profile, existing.LabelSet)
+		}
 		return existing, nil
 	}
 	return Entry{Manifest: manifest, Name: name, Dir: filepath.Join(destination, filesDir)}, nil
 }
 
 // EntryName is the name of the entry holding the contents with a digest that a
-// commit published, or "" when either is too short to be one.
-func EntryName(commit, digest string) string {
+// commit published in a signing profile, or "" when the commit or digest is too
+// short to be one. Unsigned packages have no suffix, as before profiles existed.
+func EntryName(commit, digest, profile string) string {
 	hash := strings.TrimPrefix(digest, "sha256:")
 	if len(commit) < 12 || len(hash) < 12 {
 		return ""
 	}
-	return commit[:12] + "-" + hash[:12]
+	name := commit[:12] + "-" + hash[:12]
+	if profile != "" && profile != ProfileNone {
+		name += "-" + profile
+	}
+	return name
 }
 
-// SetLabel points a label at an entry, moving it if it already exists.
+// labelDir is where a label set keeps its labels. Other sets are hidden
+// directories, which no label can be named like.
+func labelDir(directory, set string) string {
+	if set == OrdinaryLabels {
+		return filepath.Join(directory, labelsDir)
+	}
+	return filepath.Join(directory, labelsDir, "."+set)
+}
+
+// SetLabel points a label at an entry, moving it if it already exists. It acts
+// in the entry's own label set, so it never moves another set's label.
 func (l Local) SetLabel(ctx context.Context, name, label, entry string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -312,22 +365,36 @@ func (l Local) SetLabel(ctx context.Context, name, label, entry string) error {
 	if err := pkgref.ValidateLabel(label); err != nil {
 		return err
 	}
-	if _, err := readEntry(directory, entry); err != nil {
+	target, err := readEntry(directory, entry)
+	if err != nil {
 		return fmt.Errorf("label package %q: %w", name, err)
 	}
-	if err := os.MkdirAll(filepath.Join(directory, labelsDir), 0o755); err != nil {
+	labels := labelDir(directory, target.LabelSet)
+	if err := os.MkdirAll(labels, 0o755); err != nil {
 		return fmt.Errorf("create label directory: %w", err)
 	}
-	if err := replaceFile(filepath.Join(directory, labelsDir, label), []byte(entry)); err != nil {
+	if err := replaceFile(filepath.Join(labels, label), []byte(entry)); err != nil {
 		return fmt.Errorf("label package %q as %q: %w", name, label, err)
 	}
 	return nil
 }
 
-// Resolve returns the published package a selector picks.
+// Resolve returns the published package a selector picks for an ordinary build.
 func (l Local) Resolve(ctx context.Context, name, selector string) (Entry, error) {
+	return l.ResolveIn(ctx, OrdinaryLabels, name, selector)
+}
+
+// ResolveIn returns the published package a selector picks in a label set.
+// Labels and commits are looked up in that set; a digest names exact content
+// in any set.
+func (l Local) ResolveIn(ctx context.Context, set, name, selector string) (Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return Entry{}, err
+	}
+	if set != OrdinaryLabels {
+		if err := pkgref.ValidateProfile(set); err != nil {
+			return Entry{}, fmt.Errorf("label set: %w", err)
+		}
 	}
 	directory, err := l.packageDir(name)
 	if err != nil {
@@ -339,7 +406,7 @@ func (l Local) Resolve(ctx context.Context, name, selector string) (Entry, error
 	}
 	notFound := fmt.Errorf("%w: %s@%s", ErrNotFound, name, selector)
 	if parsed.Label != "" {
-		data, err := os.ReadFile(filepath.Join(directory, labelsDir, parsed.Label))
+		data, err := os.ReadFile(filepath.Join(labelDir(directory, set), parsed.Label))
 		if errors.Is(err, fs.ErrNotExist) {
 			return Entry{}, notFound
 		}
@@ -362,7 +429,7 @@ func (l Local) Resolve(ctx context.Context, name, selector string) (Entry, error
 		if parsed.Digest != "" && entry.Digest != parsed.Digest {
 			continue
 		}
-		if parsed.Commit != "" && !strings.HasPrefix(entry.Commit, parsed.Commit) {
+		if parsed.Commit != "" && (entry.LabelSet != set || !strings.HasPrefix(entry.Commit, parsed.Commit)) {
 			continue
 		}
 		if match == nil {
@@ -432,6 +499,8 @@ func readEntry(directory, name string) (Entry, error) {
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return Entry{}, fmt.Errorf("read manifest of entry %s: %w", name, err)
 	}
+	// Packages published before profiles existed were never signed.
+	manifest.Profile = cmp.Or(manifest.Profile, ProfileNone)
 	return Entry{Manifest: manifest, Name: name, Dir: filepath.Join(directory, name, filesDir)}, nil
 }
 

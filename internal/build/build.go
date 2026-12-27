@@ -231,6 +231,8 @@ type RunPackage struct {
 	Commit        string
 	Repository    string
 	ProducerRunID string
+	// Profile is the signing profile the package was made with.
+	Profile string
 }
 
 type StagePhaseRun struct {
@@ -712,7 +714,7 @@ func (s *Service) storedOutputs(ctx context.Context, runID string, spec *pipelin
 		if record.Role != PackagePublished {
 			continue
 		}
-		_, err := s.Packages.Entry(ctx, record.Package, packagestore.EntryName(record.Commit, record.Digest))
+		_, err := s.Packages.Entry(ctx, record.Package, packagestore.EntryName(record.Commit, record.Digest, record.Profile))
 		if errors.Is(err, packagestore.ErrNotFound) {
 			return nil, false, nil
 		}
@@ -767,7 +769,7 @@ func (s *Service) relabel(ctx context.Context, repo Repository, run Run, package
 	for _, record := range published {
 		label := ""
 		if version := packages[record.Package].Version; version != "" && moveLabels {
-			entry := packagestore.EntryName(record.Commit, record.Digest)
+			entry := packagestore.EntryName(record.Commit, record.Digest, record.Profile)
 			if err := s.Packages.SetLabel(ctx, record.Package, version, entry); err != nil {
 				return err
 			}
@@ -776,7 +778,7 @@ func (s *Service) relabel(ctx context.Context, repo Repository, run Run, package
 		if err := s.Store.SaveRunPackage(ctx, RunPackage{
 			RunID: run.ID, Role: PackagePublished, Package: record.Package, Selector: label,
 			Digest: record.Digest, Commit: record.Commit, Repository: record.Repository,
-			ProducerRunID: record.ProducerRunID,
+			ProducerRunID: record.ProducerRunID, Profile: record.Profile,
 		}); err != nil {
 			return fmt.Errorf("record package %q: %w", record.Package, err)
 		}
@@ -900,6 +902,7 @@ func (s *Service) recordDependencies(ctx context.Context, runID string, prepared
 			RunID: runID, Role: PackageConsumed, Alias: alias,
 			Package: entry.Package, Selector: prepared.spec.Dependencies[alias].Version,
 			Digest: entry.Digest, Commit: entry.Commit, Repository: entry.Repository, ProducerRunID: entry.RunID,
+			Profile: entry.Profile,
 		}); err != nil {
 			return fmt.Errorf("record dependency %q: %w", alias, err)
 		}
@@ -1093,6 +1096,8 @@ func (s *Service) publishPackages(ctx context.Context, root string, repo Reposit
 		entry, err := s.Packages.Publish(ctx, packagestore.Publication{
 			Package: name, Repository: repo.URL, Commit: run.Commit, RunID: run.ID, Source: sources[name],
 			Storage: policies[name],
+			// There are no signing stages yet, so nothing a build publishes is signed.
+			Profile: packagestore.ProfileNone,
 		})
 		if err != nil {
 			return fmt.Errorf("publish package %q: %w", name, err)
@@ -1115,6 +1120,7 @@ func (s *Service) publishPackages(ctx context.Context, root string, repo Reposit
 		if err := s.Store.SaveRunPackage(ctx, RunPackage{
 			RunID: run.ID, Role: PackagePublished, Package: name, Selector: label,
 			Digest: entry.Digest, Commit: entry.Commit, Repository: entry.Repository, ProducerRunID: entry.RunID,
+			Profile: entry.Profile,
 		}); err != nil {
 			return fmt.Errorf("record package %q: %w", name, err)
 		}
@@ -1430,8 +1436,8 @@ func transferPackage(ctx context.Context, prepared preparedRun, name, alias, inb
 	if err != nil {
 		return fmt.Errorf("list inbox %q: %w", alias, err)
 	}
-	stageRun.appendLog("inbox_transfer", fmt.Sprintf("%s (package %s@%s, %s, commit %s):\n%s",
-		alias, entry.Package, prepared.spec.Dependencies[name].Version, entry.Digest, entry.Commit, listing))
+	stageRun.appendLog("inbox_transfer", fmt.Sprintf("%s (package %s@%s, %s, commit %s, signing profile %s):\n%s",
+		alias, entry.Package, prepared.spec.Dependencies[name].Version, entry.Digest, entry.Commit, entry.Profile, listing))
 	return nil
 }
 
