@@ -305,7 +305,7 @@ The server does not update itself: what runs it decides which version runs. Rest
 | Restart by hand | Set `latest` with `imagePullPolicy: Always`, then `kubectl rollout restart deploy/cicd` | Updating on demand without editing a file |
 | External updater | The same image settings, and something outside the server that restarts it when `latest` changes: a small Kubernetes CronJob that compares image digests, or a ready-made tool such as Keel | Updating without any steps |
 
-Only the pinned strategy has been used on a real cluster so far. With `latest` and `imagePullPolicy: Always`:
+All three have been used on a single-node k3s cluster, the external updater as a CronJob; Keel has not been tried. With `latest` and `imagePullPolicy: Always`:
 
 - Kubernetes asks the registry for the image every time the container starts, including when it restarts after exiting, so any restart picks up the newest build. If the registry cannot be reached, the server does not start until it can.
 - A version that does not start leaves the server down. Kubernetes keeps retrying and asks for the image each time, so publishing a fix also repairs it. To go back instead, pin the previous `<version>-<sha7>` tag.
