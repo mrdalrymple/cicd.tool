@@ -309,6 +309,12 @@ type ImageBuilder interface {
 	Push(ctx context.Context, image string, login *RegistryLogin) (string, error)
 }
 
+// ImageUseRecorder notes when a build used an image reference, which is how
+// cleanup knows that an image is no longer used.
+type ImageUseRecorder interface {
+	RecordImageUse(ctx context.Context, reference, platform string, at time.Time) error
+}
+
 // RegistryLogin is a username and password for one registry host. It exists
 // only for the duration of a push.
 type RegistryLogin struct {
@@ -411,7 +417,9 @@ type Service struct {
 	// Summary is optional; without it nothing is added to the reliability
 	// summary.
 	Summary SummaryRecorder
-	Now     func() time.Time
+	// ImageUses is optional; without it stage images are never cleaned up.
+	ImageUses ImageUseRecorder
+	Now       func() time.Time
 }
 
 func (s *Service) CheckBuildReadiness(ctx context.Context) error {

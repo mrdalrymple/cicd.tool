@@ -387,3 +387,17 @@ func TestBaseURLPath(t *testing.T) {
 		}
 	}
 }
+
+func TestUnusedImageDaysSurvivesASaveAndHasALimit(t *testing.T) {
+	workspace := t.TempDir()
+	if days := (DockerConfig{}).UnusedImageRetention(); days != DefaultUnusedImageDays {
+		t.Fatalf("default = %d days", days)
+	}
+	if err := Save(Config{Workspace: workspace, Docker: DockerConfig{UnusedImageDays: Limit{N: 7, set: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(workspace, "", nil)
+	if err != nil || cfg.Docker.UnusedImageRetention() != 7 {
+		t.Fatalf("after a save: %d days, %v; want 7", cfg.Docker.UnusedImageRetention(), err)
+	}
+}

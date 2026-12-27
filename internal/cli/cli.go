@@ -327,6 +327,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
 		Registry:    registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
 		Summary:     newSummaryRecorder(store, cfg, images, out, "[run]"),
+		ImageUses:   store,
 	}
 	if !isFullCommitSHA(commit) {
 		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)
@@ -958,14 +959,21 @@ func isHelpArg(arg string) bool {
 	return arg == "help" || arg == "-h" || arg == "--help"
 }
 
+// newDockerCLI returns the local Docker engines, which build the stage images
+// for every execution backend.
+func newDockerCLI(cfg config.Config) *execution.DockerCLI {
+	return &execution.DockerCLI{
+		Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro,
+		Engine: cfg.Docker.Engine, Services: cfg.Docker.Services,
+	}
+}
+
 // newExecutionBackend returns what runs stages for the configured backend. With
 // Kubernetes, stages run in pods and the images are still built by the local
 // Docker engine; onDockerStart is told when that engine has to be started.
 func newExecutionBackend(cfg config.Config, onDockerStart func()) build.Docker {
-	docker := &execution.DockerCLI{
-		Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro,
-		Engine: cfg.Docker.Engine, Services: cfg.Docker.Services, OnStart: onDockerStart,
-	}
+	docker := newDockerCLI(cfg)
+	docker.OnStart = onDockerStart
 	if cfg.ExecutionBackend == config.ExecutionKubernetes {
 		return &execution.Cluster{
 			Images: docker,

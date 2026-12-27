@@ -384,6 +384,13 @@ func (fakeImages) ImageLocation(context.Context, string) (imagename.Location, er
 	return imagename.Location{Prefix: "images", Layout: imagename.Nested, RepositoryPath: "acme/tool"}, nil
 }
 
+type fakeImageUses struct{ references []string }
+
+func (f *fakeImageUses) RecordImageUse(_ context.Context, reference, _ string, _ time.Time) error {
+	f.references = append(f.references, reference)
+	return nil
+}
+
 func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
 	dockerfile := filepath.Join(t.TempDir(), "Dockerfile.linux")
 	if err := os.WriteFile(dockerfile, []byte("FROM scratch\n"), 0o600); err != nil {
@@ -400,7 +407,8 @@ func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
 		Branches:      []Branch{{Name: "main", Head: commit}},
 	}
 	stage := pipeline.Stage{Dockerfile: "Dockerfile.linux", Platform: "linux/amd64"}
-	service := Service{Images: fakeImages{}}
+	uses := &fakeImageUses{}
+	service := Service{Images: fakeImages{}, ImageUses: uses}
 	ensure := func(docker *fakeDocker, commit string, stage pipeline.Stage) string {
 		t.Helper()
 		image, _, err := service.ensureImage(context.Background(), docker, repo, commit, stage, ".", dockerfile, &StageRun{Phases: newStagePhases("pending")})
@@ -423,6 +431,10 @@ func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
 	}
 	if len(docker.tags) != 1 || docker.tags[0] != "images/acme/tool/linux:latest-linux-amd64" {
 		t.Fatalf("tags = %v", docker.tags)
+	}
+
+	if used := []string{want, docker.tags[0]}; !reflect.DeepEqual(uses.references, used) {
+		t.Fatalf("recorded uses = %q, want %q", uses.references, used)
 	}
 
 	reused := &fakeDocker{existingImage: true}

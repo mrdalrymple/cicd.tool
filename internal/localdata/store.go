@@ -113,6 +113,11 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			last_consumer TEXT NOT NULL, last_used_at TEXT NOT NULL,
 			PRIMARY KEY (day, credential)
 		)`,
+		// The stage images builds have used, so cleanup can tell which are not
+		// used any more.
+		`CREATE TABLE IF NOT EXISTS stage_images (
+			reference TEXT PRIMARY KEY, platform TEXT NOT NULL, last_used_unix INTEGER NOT NULL
+		)`,
 		// The reliability summary: daily counts that outlive build history.
 		// A row with an empty kind counts what ran; any other counts failures.
 		`CREATE TABLE IF NOT EXISTS reliability_daily (

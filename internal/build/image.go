@@ -45,6 +45,10 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 	if err != nil {
 		return "", "", fmt.Errorf("name container image: %w", err)
 	}
+	// Recorded before the check, so cleanup leaves the image alone from here on.
+	if err := s.recordImageUse(ctx, image, stage.Platform); err != nil {
+		return "", "", err
+	}
 	exists, err := docker.ImageExists(ctx, image)
 	if err != nil {
 		return "", "Could not check image " + image + ".", fmt.Errorf("check for existing container image: %w", err)
@@ -69,6 +73,9 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 		if err != nil {
 			return "", detail, fmt.Errorf("name container image: %w", err)
 		}
+		if err := s.recordImageUse(ctx, latest, stage.Platform); err != nil {
+			return "", detail, err
+		}
 		if err := docker.Tag(ctx, image, latest); err != nil {
 			return "", detail, fmt.Errorf("tag container image %s: %w", latest, err)
 		}
@@ -81,6 +88,13 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 		return "", detail, err
 	}
 	return image, detail, nil
+}
+
+func (s *Service) recordImageUse(ctx context.Context, reference, platform string) error {
+	if s.ImageUses == nil {
+		return nil
+	}
+	return s.ImageUses.RecordImageUse(ctx, reference, platform, s.now())
 }
 
 // pushImages sends the references to the registry the control repo names, and

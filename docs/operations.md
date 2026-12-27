@@ -664,6 +664,11 @@ Data past its retention is cleaned up only by the `maintenance` component, which
 | `credential_audit`: change events, routine resolves and their daily rollups | `credential_audit` (see [Credentials](#credentials)) | 365 / 30 days |
 | `reliability`: the daily counts of the [reliability summary](#reliability-summary) | `reliability.retention_days` | 180 days |
 | `operational`: control-repo update events; health rows of workers that stopped checking in; finished queue jobs and webhook delivery IDs | `operational.events_days`, `worker_days`, `queue_days` | 90 / 7 / 30 days |
+| `stage_images`: stage images in the local Docker engine that no build has used for a while | `docker.unused_image_days` | 30 days |
+
+**Stage images.** Every build records the images it uses, and cleanup removes the names no build has used for `docker.unused_image_days`; a build that needs one again builds it again. Only names recorded in this workspace are ever removed, so your other images are safe, and so are stage images from before this was recorded: remove those yourself with `docker image rm`. Cleanup never starts Docker and never forces a removal. Images whose engine is not running, or that a container still uses, are tried again next time. Copies in a registry are not touched; set retention there. Run maintenance on the machine whose engine builds the images: elsewhere there is nothing for it to remove.
+
+**Build cache.** Docker cleans up its own build cache. The standalone image limits that cache to about 10 GB through `/etc/docker/daemon.json`; mount your own file there to change it. Without a limit, Docker lets the cache use most of the disk. On your own Docker engine, set the same `builder.gc` options yourself.
 
 For a larger deployment, run maintenance on its own instead: `serve maintenance` as a separate process with the same workspace, or `cicd -w <workspace> maintenance run` from a scheduler (cron, a Kubernetes CronJob), which cleans up once and exits non-zero if any kind failed. Then start the other processes with their components named, so they leave maintenance out. Running it in more than one place is harmless but redundant.
 
@@ -673,11 +678,13 @@ An organization that cleans up data with its own tooling can turn off any kind h
 # config.yaml
 maintenance:
   interval: 24h                     # a Go duration, at least 1m
-  external: [build_history]         # build_history, credential_audit, reliability, operational
+  external: [build_history]         # build_history, credential_audit, reliability, operational, stage_images
 operational:                        # each a positive number of days, or never
   events_days: 90
   worker_days: 7
   queue_days: 30
+docker:
+  unused_image_days: 30             # a positive number of days, or never
 ```
 
 A kind listed in `external` is never deleted by this application; each run logs that it was skipped. What external tooling may delete from `<workspace>/data.db`:

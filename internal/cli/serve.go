@@ -350,7 +350,7 @@ func prepareServe(
 			}
 			control = opened
 		}
-		cleanup := maintenance{store: store, cfg: cfg, out: out, now: time.Now,
+		cleanup := maintenance{store: store, cfg: cfg, out: out, now: time.Now, images: newDockerCLI(cfg),
 			artifactRoot: filepath.Join(workspace, "artifacts"),
 			reliability:  reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"})}
 		plan.runners = append(plan.runners, func(ctx context.Context) error {
@@ -750,6 +750,7 @@ func runWorkerService(
 		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
 		Registry:    registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
 		Summary:     newSummaryRecorder(store, cfg, images, out, "[worker]"),
+		ImageUses:   store,
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup

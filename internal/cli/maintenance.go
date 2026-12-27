@@ -28,6 +28,15 @@ type maintenance struct {
 	// reliability returns the effective reliability settings; nil uses the
 	// deployment's alone.
 	reliability func() config.ReliabilitySettings
+	images      stageImageEngine
+}
+
+// stageImageEngine is the local Docker engines, as cleanup sees them.
+type stageImageEngine interface {
+	// EngineRunning says why no engine for the platform answers, or nil. It
+	// must not start one.
+	EngineRunning(ctx context.Context, platform string) error
+	RemoveImage(ctx context.Context, platform, reference string) (removed bool, err error)
 }
 
 // cleanupTask cleans up one kind of data and describes what it did.
@@ -42,6 +51,7 @@ func (m maintenance) tasks() []cleanupTask {
 		{config.CleanupCredentialAudit, m.credentialAudit},
 		{config.CleanupReliability, m.reliabilitySummary},
 		{config.CleanupOperational, m.operational},
+		{config.CleanupStageImages, m.stageImages},
 	}
 }
 
@@ -122,6 +132,63 @@ func (m maintenance) operational(ctx context.Context, now time.Time) (string, er
 		pruned.Events, pruned.Workers, pruned.QueueJobs, pruned.Deliveries), nil
 }
 
+// stageImages removes the images no build has used for a while. It only touches
+// references this workspace's builds recorded, because on a PC the engine also
+// holds the user's own images; labels would not do, since an image built FROM a
+// stage image inherits them. Images of an engine that is not running wait.
+func (m maintenance) stageImages(ctx context.Context, now time.Time) (string, error) {
+	days := m.cfg.Docker.UnusedImageRetention()
+	if days == 0 {
+		return "kept forever (docker.unused_image_days is never).", nil
+	}
+	cutoff := now.AddDate(0, 0, -days)
+	unused, err := m.store.StageImagesUnusedSince(ctx, cutoff)
+	if err != nil {
+		return "", err
+	}
+	engines := map[string]error{}
+	removed, waiting := 0, 0
+	var unavailable error
+	var failures []error
+	for _, image := range unused {
+		engineErr, checked := engines[image.Platform]
+		if !checked {
+			engineErr = m.images.EngineRunning(ctx, image.Platform)
+			engines[image.Platform] = engineErr
+		}
+		if engineErr != nil {
+			waiting++
+			unavailable = engineErr
+			continue
+		}
+		forgotten, err := m.store.ForgetStageImage(ctx, image.Reference, cutoff)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if !forgotten {
+			continue // a build has just used it
+		}
+		done, err := m.images.RemoveImage(ctx, image.Platform, image.Reference)
+		if err != nil {
+			// Put the record back, so the next cleanup tries again.
+			failures = append(failures, err, m.store.RecordImageUse(ctx, image.Reference, image.Platform, image.LastUsed))
+			continue
+		}
+		if done {
+			removed++
+		}
+	}
+	done := fmt.Sprintf("removed %d stage images unused for more than %d days.", removed, days)
+	if waiting > 0 {
+		done += fmt.Sprintf(" Left %d for later, because their Docker engine is not available here: %v", waiting, unavailable)
+	}
+	if err := errors.Join(failures...); err != nil {
+		return "", fmt.Errorf("%s %w", done, err)
+	}
+	return done, nil
+}
+
 // runMaintenanceService cleans up at once and then at each interval, until
 // the context ends. A failed cleanup is reported and tried again next time.
 func runMaintenanceService(ctx context.Context, m maintenance) error {
@@ -145,9 +212,9 @@ func printMaintenanceUsage(out io.Writer) {
 
 Clean up data past its retention once, then exit: build history
 (artifact_retention_days), the credential audit (credential_audit), the
-reliability summary (reliability.retention_days) and operational records
-(operational). Kinds
-listed in maintenance.external in config.yaml are skipped, for organizations
+reliability summary (reliability.retention_days), operational records
+(operational) and stage images in the local Docker engine that no build has
+used for a while (docker.unused_image_days). Kinds listed in maintenance.external in config.yaml are skipped, for organizations
 that clean them up themselves. The exit status is non-zero if any kind failed.
 
 `+"`"+product.Name+` serve`+"`"+` does the same every maintenance.interval (default 24h) in its
@@ -186,7 +253,7 @@ func runMaintenance(args []string, workspaceArg string, out io.Writer, lookup co
 		}
 		control = opened
 	}
-	return maintenance{store: store, cfg: cfg, out: out, now: time.Now,
+	return maintenance{store: store, cfg: cfg, out: out, now: time.Now, images: newDockerCLI(cfg),
 		artifactRoot: filepath.Join(workspace, "artifacts"),
 		reliability:  reliabilitySettings(cfg, control, &noteLog{out: out, prefix: "[maintenance]"}),
 	}.runOnce(context.Background())

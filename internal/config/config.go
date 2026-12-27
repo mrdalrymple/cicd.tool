@@ -112,6 +112,18 @@ type DockerConfig struct {
 	// that engine is down. Unset OSes use the defaults: "docker", or the service
 	// setup installs on Windows.
 	Services map[string]string `yaml:"services,omitempty"`
+	// UnusedImageDays is how long a stage image is kept after the last build
+	// that used it.
+	UnusedImageDays Limit `yaml:"unused_image_days,omitempty"`
+}
+
+// DefaultUnusedImageDays is how long unused stage images are kept, in days.
+const DefaultUnusedImageDays = 30
+
+// UnusedImageRetention is the effective docker.unused_image_days; 0 means never
+// remove images.
+func (c DockerConfig) UnusedImageRetention() int {
+	return c.UnusedImageDays.resolve(DefaultUnusedImageDays)
 }
 
 // validServiceName accepts the characters real service names use and refuses
