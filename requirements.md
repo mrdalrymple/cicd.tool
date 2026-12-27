@@ -311,6 +311,7 @@ Phase-by-phase implementation notes are kept in [docs/implementation-status.md](
 - Allow an explicit "build again anyway" with a recorded reason, which adds a marker to the identity, so that run deduplication can never stop a needed rebuild that no tracked input explains. (Built; see "Rebuilds".)
 - Let a pushed release tag trigger a promotion, so that tags start a release instead of feeding the version.
 - If custom versioning types are added, define them as templates over a fixed set of facts the tool supplies (major, minor, hotfix, height, short hash) rather than as scripts, which are hard to keep deterministic.
+- **Continue an interrupted build:** When a build is interrupted (kind `killed` by a stop, upgrade or crash), its retry should keep the stages that had succeeded and start from the first unfinished one. The inputs are already there: each finished stage's outputs are stored under the run's artifacts with their hash, and the base identity shows that the inputs are the same. To build: find the interrupted run by its identity, check that each finished stage's stored outputs still match their hash, pass them to later stages, and show on the new run which stages were kept. The unfinished stage runs again from its first step, so its side effects must still be safe to repeat. Today every stage runs again.
 
 ## Open questions
 

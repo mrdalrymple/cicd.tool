@@ -202,7 +202,7 @@ The **standalone image** runs the whole server in one container: every `serve` c
 - **Two volumes:** `/workspace` holds the database, packages, artifacts, credentials and the control repo checkout; `/var/lib/docker` holds the inner engine's images and build cache. Without the second one, every restart pulls and builds stage images again.
 - **Port 8080, no login.** The server listens on `0.0.0.0:8080` and has no login of its own. Without `CICD_AUTH_TOKEN`, anyone who reaches the port can use it. With the token set, every request except the Status page (pages, the setup page, assets and `/healthz` included) needs an `Authorization: Bearer` header, which a browser does not send by itself. Either way, put the container behind a proxy that provides TLS and authentication (and, with the token, adds the header) before exposing it. The image's health check calls `/healthz` and sends the token when one is set.
 - **The control repo:** set `CICD_CONTROL_REPO_URL`, or start without it and open the server in a browser: the setup page asks for the URL and the setup code printed in the log (`docker logs` or `kubectl logs`). See [Control repo](#control-repo). Only public repositories work without further setup; for private ones, mount Git credentials (for example a `.git-credentials` file and a `.gitconfig` that names the `store` helper, under `/root`; not yet tried).
-- **Stopping:** `docker stop` and pod termination stop the server cleanly. If the server or the engine exits, the container exits (non-zero if the engine died), so the restart policy brings both back.
+- **Stopping:** `docker stop` and pod termination stop the server cleanly; see [Stopping and upgrading](#stopping-and-upgrading) for what happens to running builds. If the server or the engine exits, the container exits (non-zero if the engine died), so the restart policy brings both back.
 
 ```text
 docker run -d --name cicd --privileged --restart unless-stopped \
@@ -321,9 +321,25 @@ Producers (the UI/API, webhook, and polling) add jobs to a queue in the workspac
 - **One build per commit:** a commit has at most one queued, running or blocked build, however it was started. `cicd run` builds in your terminal rather than through a worker, but takes the same slot first: if the commit is already building (from the UI, a webhook, polling or another `cicd run`), it starts nothing and says what holds the slot. A `cicd run` that dies without finishing frees the slot when its lease runs out (about two minutes): the next request for the commit, from any path, finds it expired, marks the job failed rather than handing it to a worker, and goes ahead. Jobs are compared by the repository's normalized URL, so a webhook (which names the clone URL, ending in `.git`) and polling or the UI (the registered URL) share one slot.
 - **Queue limit:** up to 1,000 waiting (queued or blocked) builds by default. Set `queue_size` in the workspace `config.yaml` (for example `queue_size: 5000`) to change it. Running jobs do not count.
 - **When full:** webhook requests receive HTTP 503. GitHub does not redeliver failed deliveries automatically, so raise the limit or reconcile deliveries if a missed webhook build is unacceptable.
-- **Crashes:** a worker crash leaves its claimed job leased, and another worker retries it after the lease expires, so a partly executed pipeline may run again. Keep pipeline side effects safe to repeat.
+- **Crashes:** a worker crash leaves its claimed job leased, and a worker retries it after the lease expires (two minutes), so a partly executed pipeline may run again. Keep pipeline side effects safe to repeat.
 - **Failures:** a failed pipeline is recorded as a failed job and is not retried automatically.
 - **Blocked builds:** if a Docker engine the pipeline needs is unreachable, the job is held as `blocked` instead: no run is recorded and no stage runs. The Builds page lists blocked builds with the error and **Retry** and **Dismiss** buttons. Fix Docker, then retry; there is no need to restart the service. Blocked builds are never started automatically, including at startup. They count toward the queue limit. Ordinary queued jobs, and jobs interrupted by a shutdown, still resume at startup. An engine lost after stages have started is recorded as a failed run.
+
+### Stopping and upgrading
+
+The server can be stopped or upgraded at any time; nothing has to be drained first. Queued builds stay in the database. What happens to a running build depends on how the server stops:
+
+| | Clean stop (Ctrl+C, `docker stop`, pod termination) | Killed or crashed |
+| --- | --- | --- |
+| The job | Goes back to the queue at once | Goes back to the queue when its two-minute lease expires |
+| Starts again | As soon as a worker is running | After the lease expires |
+| The interrupted run | Recorded as failed, kind `killed`; the stage it was in can still show as running | Can still show as running |
+
+- **The build starts over.** The retry is a new run and runs every stage again, including those that had succeeded. Continuing from the unfinished stage is not built; see "Continue an interrupted build" in the [requirements](../requirements.md#recommendations-not-yet-confirmed).
+- **Side effects can happen twice.** A stage that deploys or uploads something must be safe to repeat.
+- **An interruption is not a build failure.** It never makes the commit count as already failed, so the retry does build.
+- **`cicd run` is different.** It builds in your terminal, so nothing retries it: run it again.
+- **There is no drain mode** that finishes running builds and takes no new ones, and no page or API to ask for one.
 
 ## Web UI
 
