@@ -321,7 +321,7 @@ Producers (the UI/API, webhook, and polling) add jobs to a queue in the workspac
 - **One build per commit:** a commit has at most one queued, running or blocked build, however it was started. `cicd run` builds in your terminal rather than through a worker, but takes the same slot first: if the commit is already building (from the UI, a webhook, polling or another `cicd run`), it starts nothing and says what holds the slot. A `cicd run` that dies without finishing frees the slot when its lease runs out (about two minutes): the next request for the commit, from any path, finds it expired, marks the job failed rather than handing it to a worker, and goes ahead. Jobs are compared by the repository's normalized URL, so a webhook (which names the clone URL, ending in `.git`) and polling or the UI (the registered URL) share one slot.
 - **Queue limit:** up to 1,000 waiting (queued or blocked) builds by default. Set `queue_size` in the workspace `config.yaml` (for example `queue_size: 5000`) to change it. Running jobs do not count.
 - **When full:** webhook requests receive HTTP 503. GitHub does not redeliver failed deliveries automatically, so raise the limit or reconcile deliveries if a missed webhook build is unacceptable.
-- **Crashes:** a worker crash leaves its claimed job leased, and a worker retries it after the lease expires (two minutes), so a partly executed pipeline may run again. Keep pipeline side effects safe to repeat.
+- **Crashes:** a worker crash leaves its claimed job leased, and a worker retries it after the lease expires (two minutes), keeping the stages that had finished (see [Stopping and upgrading](#stopping-and-upgrading)). The stage that was running runs again, so keep side effects safe to repeat.
 - **Failures:** a failed pipeline is recorded as a failed job and is not retried automatically.
 - **Blocked builds:** if a Docker engine the pipeline needs is unreachable, the job is held as `blocked` instead: no run is recorded and no stage runs. The Builds page lists blocked builds with the error and **Retry** and **Dismiss** buttons. Fix Docker, then retry; there is no need to restart the service. Blocked builds are never started automatically, including at startup. They count toward the queue limit. Ordinary queued jobs, and jobs interrupted by a shutdown, still resume at startup. An engine lost after stages have started is recorded as a failed run.
 
@@ -333,12 +333,14 @@ The server can be stopped or upgraded at any time; nothing has to be drained fir
 | --- | --- | --- |
 | The job | Goes back to the queue at once | Goes back to the queue when its two-minute lease expires |
 | Starts again | As soon as a worker is running | After the lease expires |
-| The interrupted run | Recorded as failed, kind `killed`; the stage it was in can still show as running | Can still show as running |
+| The interrupted run | Recorded as failed, kind `killed` | Shows as running until the commit is built again, then recorded as failed, kind `killed` |
 
-- **The build starts over.** The retry is a new run and runs every stage again, including those that had succeeded. Continuing from the unfinished stage is not built; see "Continue an interrupted build" in the [requirements](../requirements.md#recommendations-not-yet-confirmed).
-- **Side effects can happen twice.** A stage that deploys or uploads something must be safe to repeat.
+- **The build continues.** The retry is a new run that keeps the stages that had finished and starts at the first one that had not. That stage runs again from its first step. The build page and `cicd runs` say which run a kept stage ran in; its logs stay there.
+- **When a finished stage runs again:** if its stored outputs are missing or changed (the stage's log says so), together with every stage after it. A rebuild with a reason also runs everything, even if the rebuild itself was interrupted.
+- **Any `killed` run counts as interrupted,** so a build that was cancelled, or whose step ran out of memory, is continued in the same way.
+- **Side effects can happen twice** in the stage that was interrupted. A stage that deploys or uploads something must be safe to repeat.
 - **An interruption is not a build failure.** It never makes the commit count as already failed, so the retry does build.
-- **`cicd run` is different.** It builds in your terminal, so nothing retries it: run it again.
+- **`cicd run` is different.** It builds in your terminal, so nothing retries it. Run it again and it continues; after a crash, wait two minutes for the lease to expire.
 - **There is no drain mode** that finishes running builds and takes no new ones, and no page or API to ask for one.
 
 ## Web UI

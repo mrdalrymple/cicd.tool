@@ -159,7 +159,8 @@ async function loadBuilds(sha) {
           summary.textContent = stage.Name + ': ' + stage.Status +
             (stage.StartedAt ? ' (started ' + new Date(stage.StartedAt).toLocaleString() +
               (stage.FinishedAt ? ', finished ' + new Date(stage.FinishedAt).toLocaleString() : '') + ')' : '') +
-            (stage.OutputHash ? ' (output ' + stage.OutputHash + ')' : '');
+            (stage.OutputHash ? ' (output ' + stage.OutputHash + ')' : '') +
+            (stage.KeptFrom ? ' (kept from interrupted build ' + stage.KeptFrom + ')' : '');
           item.append(summary);
           const phaseList = document.createElement('ul');
           phaseList.className = 'stage-phases';

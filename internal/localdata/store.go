@@ -159,6 +159,7 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE stage_runs ADD COLUMN phases_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE stage_runs ADD COLUMN kept_from TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.ExecContext(ctx, migration); err != nil {
 			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
@@ -352,14 +353,14 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 		return fmt.Errorf("encode logs for stage %q: %w", stage.Name, err)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO stage_runs
-		(run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,logs_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?)
+		(run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,logs_json,kept_from)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(run_id,name) DO UPDATE SET status=excluded.status,finished_at=excluded.finished_at,
 		error=excluded.error,output_hash=excluded.output_hash,phases_json=excluded.phases_json,
-		logs_json=excluded.logs_json`,
+		logs_json=excluded.logs_json,kept_from=excluded.kept_from`,
 		stage.RunID, stage.Name, stage.Status, stage.StartedAt.UTC().Format(time.RFC3339Nano),
 		timeText(stage.FinishedAt), stage.Error, stage.OutputHash, string(phases),
-		stage.Position, string(logs))
+		stage.Position, string(logs), stage.KeptFrom)
 	if err != nil {
 		return fmt.Errorf("save stage %q for run %q: %w", stage.Name, stage.RunID, err)
 	}
@@ -611,7 +612,7 @@ func (s *Store) StageLogs(ctx context.Context, runID, name string) (map[string]s
 }
 
 func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position
+	rows, err := s.db.QueryContext(ctx, `SELECT run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,kept_from
 		FROM stage_runs WHERE run_id=? ORDER BY position,started_at,name`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list stages for run %q: %w", runID, err)
@@ -622,7 +623,7 @@ func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, err
 		var stage build.StageRun
 		var started, finished, phases string
 		if err := rows.Scan(&stage.RunID, &stage.Name, &stage.Status, &started, &finished,
-			&stage.Error, &stage.OutputHash, &phases, &stage.Position); err != nil {
+			&stage.Error, &stage.OutputHash, &phases, &stage.Position, &stage.KeptFrom); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(phases), &stage.Phases); err != nil {

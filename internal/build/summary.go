@@ -77,7 +77,8 @@ func summarizeRun(repositoryURL string, run Run, spec *pipeline.Pipeline, stages
 	base := SummaryKey{Day: run.StartedAt.UTC().Format(time.DateOnly), Repository: NormalizeRepositoryURL(repositoryURL)}
 	summary := RunSummary{RunID: run.ID, At: run.FinishedAt, Counts: []SummaryCount{{Key: base, Runs: 1}}}
 	for _, stage := range stages {
-		if stage.Status != "succeeded" && stage.Status != "failed" {
+		// A kept stage was counted in the run it ran in.
+		if stage.Status != "succeeded" && stage.Status != "failed" || stage.KeptFrom != "" {
 			continue
 		}
 		key := base

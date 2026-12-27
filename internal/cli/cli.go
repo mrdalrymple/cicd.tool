@@ -484,6 +484,9 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 		}
 		for _, stage := range stages {
 			fmt.Fprintf(out, "  %s\t%s\t%s\n", stage.Name, stage.Status, stage.OutputHash)
+			if stage.KeptFrom != "" {
+				fmt.Fprintf(out, "    kept: ran in run %s, which was interrupted\n", stage.KeptFrom)
+			}
 			if stage.Error != "" {
 				fmt.Fprintf(out, "    error: %s\n", stage.Error)
 			}

@@ -19,15 +19,10 @@ func (l Local) Store(ctx context.Context, key, source string) (string, string, e
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
-	if strings.TrimSpace(l.Root) == "" {
-		return "", "", fmt.Errorf("artifact storage root is not configured")
+	destination, err := l.path(key)
+	if err != nil {
+		return "", "", err
 	}
-	clean := filepath.Clean(key)
-	if filepath.IsAbs(clean) || filepath.VolumeName(clean) != "" || clean == ".." ||
-		strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("artifact key %q escapes storage root", key)
-	}
-	destination := filepath.Join(l.Root, clean)
 	if err := os.MkdirAll(destination, 0o700); err != nil {
 		return "", "", fmt.Errorf("create artifact directory: %w", err)
 	}
@@ -39,6 +34,46 @@ func (l Local) Store(ctx context.Context, key, source string) (string, string, e
 		return "", "", err
 	}
 	return digest, destination, nil
+}
+
+// CopyStored copies what is stored under one key to another, if its content
+// still has the given digest, and returns the new location. It reports false,
+// and writes nothing, when the stored content is missing or has changed.
+func (l Local) CopyStored(ctx context.Context, from, to, digest string) (string, bool, error) {
+	source, err := l.path(from)
+	if err != nil {
+		return "", false, err
+	}
+	if _, err := os.Stat(source); os.IsNotExist(err) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, fmt.Errorf("read stored artifacts: %w", err)
+	}
+	if found, err := digestDirectory(source); err != nil {
+		return "", false, err
+	} else if found != digest {
+		return "", false, nil
+	}
+	copied, destination, err := l.Store(ctx, to, source)
+	if err != nil {
+		return "", false, err
+	}
+	if copied != digest {
+		return "", false, fmt.Errorf("the copy of artifacts %q differs from the original", from)
+	}
+	return destination, true, nil
+}
+
+func (l Local) path(key string) (string, error) {
+	if strings.TrimSpace(l.Root) == "" {
+		return "", fmt.Errorf("artifact storage root is not configured")
+	}
+	clean := filepath.Clean(key)
+	if filepath.IsAbs(clean) || filepath.VolumeName(clean) != "" || clean == ".." ||
+		strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("artifact key %q escapes storage root", key)
+	}
+	return filepath.Join(l.Root, clean), nil
 }
 
 func copyDirectory(source, destination string) error {

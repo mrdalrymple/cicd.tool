@@ -180,6 +180,11 @@ async function showStage(detail, runID, stage) {
   // A failed phase shows its own error; repeat the stage's only if it says more.
   const reported = (stage.Phases || []).some(phase => phase.error && (stage.Error || '').endsWith(phase.error));
   if (stage.Error && !reported) detail.append(element('p', 'stage-phase-error', 'Stage error: ' + stage.Error));
+  if (stage.KeptFrom) {
+    const kept = element('p', 'metadata', 'Kept from ');
+    kept.append(runLink(stage.KeptFrom), ', an interrupted build of the same inputs. The stage did not run again; its logs are there.');
+    detail.append(kept);
+  }
   if (stage.OutputHash) sections.output_stashing.append(element('p', 'metadata', 'Output ' + stage.OutputHash));
   detail.append(...Object.values(sections));
   const key = runID + '/' + stage.Name;

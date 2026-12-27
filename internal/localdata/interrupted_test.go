@@ -28,7 +28,7 @@ func TestCloseInterruptedEndsTheRunAndItsStageAndKeepsLogs(t *testing.T) {
 		}
 	}
 	for _, stage := range []build.StageRun{
-		{RunID: "crashed", Name: "build", Status: "succeeded", StartedAt: start, FinishedAt: start, OutputHash: "digest", Position: 1},
+		{RunID: "crashed", Name: "build", Status: "succeeded", StartedAt: start, FinishedAt: start, OutputHash: "digest", Position: 1, KeptFrom: "earlier"},
 		{RunID: "crashed", Name: "test", Status: "running", StartedAt: start, Position: 2,
 			Phases: []build.StagePhaseRun{{Name: "container_setup", Status: "succeeded"}, {Name: "stage_run", Status: "running"}},
 			Logs:   map[string]string{"container_setup": "built the image"}},
@@ -50,7 +50,7 @@ func TestCloseInterruptedEndsTheRunAndItsStageAndKeepsLogs(t *testing.T) {
 		t.Fatalf("failure = %+v, want killed in test's steps", failure)
 	}
 	stages, err := store.Stages(ctx, "crashed")
-	if err != nil || stages[0].Status != "succeeded" || stages[1].Status != "failed" ||
+	if err != nil || stages[0].Status != "succeeded" || stages[0].KeptFrom != "earlier" || stages[1].KeptFrom != "" || stages[1].Status != "failed" ||
 		!stages[1].FinishedAt.Equal(at) || stages[1].Phases[1].Status != "failed" {
 		t.Fatalf("stages = %+v, err = %v", stages, err)
 	}

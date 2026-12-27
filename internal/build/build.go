@@ -194,6 +194,10 @@ type StageRun struct {
 	Phases     []StagePhaseRun
 	// Position is the stage's 1-based place in the run's execution order.
 	Position int
+	// KeptFrom names the run this stage ran in, when this run continued an
+	// interrupted build of the same inputs and kept the stage's outputs
+	// instead of running it again; empty for a stage that ran.
+	KeptFrom string `json:",omitempty"`
 	// Logs holds collected output by phase name. It is kept out of run
 	// listings and read on demand, one stage at a time.
 	Logs map[string]string `json:"-"`
@@ -383,6 +387,9 @@ type PackagePolicies interface {
 
 type ArtifactStore interface {
 	Store(context.Context, string, string) (string, string, error)
+	// CopyStored copies what one key holds to another if it still has the
+	// given digest, and returns where it is; false when it is missing or changed.
+	CopyStored(ctx context.Context, from, to, digest string) (string, bool, error)
 }
 
 type Service struct {
@@ -909,19 +916,92 @@ func sortedKeys[V any](values map[string]V) []string {
 	return keys
 }
 
+func stageOutputKey(runID, stage string) string {
+	return filepath.Join(runID, "stages", stage)
+}
+
+// keepStages finds what a build can take over from an interrupted build of the
+// same inputs: its stages, in execution order, up to the first that did not
+// succeed or whose stored outputs are gone or changed. All come from one run,
+// so that they belong together, and their outputs are copied to this run, so
+// that it does not depend on the earlier one. It returns those stages, where
+// their outputs are, and why the next stage was not kept if that needs saying.
+// A rebuild was asked for so that everything runs, so it keeps nothing.
+func (s *Service) keepStages(ctx context.Context, order []string, run Run) (kept []StageRun, outputs map[string]string, note string, err error) {
+	outputs = make(map[string]string, len(order))
+	if run.RebuildReason != "" {
+		return nil, outputs, "", nil
+	}
+	earlier, err := s.Store.Outcomes(ctx, run.BaseIdentity)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("look for an interrupted build of the same inputs: %w", err)
+	}
+	for _, candidate := range earlier {
+		if candidate.Failure == nil || candidate.Failure.Kind != FailureKilled {
+			continue
+		}
+		recorded, err := s.Store.Stages(ctx, candidate.ID)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("read the stages of interrupted run %s: %w", candidate.ID, err)
+		}
+		stages := make(map[string]StageRun, len(recorded))
+		for _, stage := range recorded {
+			stages[stage.Name] = stage
+		}
+		for position, name := range order {
+			stage, found := stages[name]
+			if !found || stage.Status != "succeeded" || stage.OutputHash == "" {
+				break
+			}
+			path, intact, err := s.Artifacts.CopyStored(ctx, stageOutputKey(candidate.ID, name), stageOutputKey(run.ID, name), stage.OutputHash)
+			if err != nil {
+				return nil, nil, "", fmt.Errorf("keep stage %q of interrupted run %s: %w", name, candidate.ID, err)
+			}
+			if !intact {
+				note = fmt.Sprintf("Running again: this stage succeeded in interrupted run %s, but its stored outputs are missing or changed.", candidate.ID)
+				break
+			}
+			if stage.KeptFrom == "" {
+				stage.KeptFrom = candidate.ID
+			}
+			stage.RunID, stage.Position, stage.Phases = run.ID, position+1, newStagePhases("skipped")
+			kept = append(kept, stage)
+			outputs[name] = path
+		}
+		if len(kept) > 0 {
+			break
+		}
+	}
+	return kept, outputs, note, nil
+}
+
 func (s *Service) execute(ctx context.Context, repo Repository, prepared preparedRun, run *Run) error {
 	root, checkout, spec, order := prepared.root, prepared.checkout, prepared.spec, prepared.order
-	outputs := make(map[string]string, len(spec.Stages))
 	// How a stage ended is recorded even when the build was cancelled.
 	record := context.WithoutCancel(ctx)
+	kept, outputs, note, err := s.keepStages(ctx, order, *run)
+	if err != nil {
+		return err
+	}
+	for _, stage := range kept {
+		if err := s.Store.SaveStage(record, stage); err != nil {
+			return fmt.Errorf("record kept stage %q: %w", stage.Name, err)
+		}
+	}
 	for position, name := range order {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("stopped before stage %q: %w", name, err)
+		}
+		if position < len(kept) {
+			continue
 		}
 		stage := spec.Stages[name]
 		stageRun := StageRun{
 			RunID: run.ID, Name: name, Status: "running", StartedAt: s.now(),
 			Phases: newStagePhases("pending"), Position: position + 1,
+		}
+		if position == len(kept) && note != "" {
+			stageRun.appendLog("container_setup", note+"\n")
 		}
 		if err := s.Store.SaveStage(ctx, stageRun); err != nil {
 			return fmt.Errorf("record stage %q start: %w", name, err)
@@ -1305,7 +1385,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 				}
 			}
 		}
-		outputHash, outputPath, err = s.Artifacts.Store(ctx, filepath.Join(runID, "stages", name), outputRoot)
+		outputHash, outputPath, err = s.Artifacts.Store(ctx, stageOutputKey(runID, name), outputRoot)
 		if err != nil {
 			return "", fmt.Errorf("store stage outputs: %w", err)
 		}
