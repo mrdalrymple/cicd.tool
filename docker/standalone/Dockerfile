@@ -37,6 +37,8 @@ RUN apk add --no-cache git ca-certificates
 COPY --from=build /out/cicd /usr/local/bin/cicd
 # Used only when stages run as pods (execution_backend: kubernetes).
 COPY --from=kubectl /bin/kubectl /usr/local/bin/kubectl
+# Limits the engine's build cache, which by default may fill most of the disk.
+COPY docker/standalone/daemon.json /etc/docker/daemon.json
 COPY --chmod=0755 docker/standalone/entrypoint.sh /usr/local/bin/standalone-entrypoint
 
 ARG VERSION=dev
