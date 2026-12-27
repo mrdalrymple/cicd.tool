@@ -247,6 +247,11 @@ type Store interface {
 	Runs(context.Context, string) ([]Run, error)
 	Stages(context.Context, string) ([]StageRun, error)
 	ClaimDelivery(context.Context, string) (bool, error)
+	// CloseInterrupted records every run of a commit that is still marked as
+	// running, and the stage it was in, as failed and killed, and returns
+	// those runs. Only the holder of the commit's build slot may call it,
+	// before recording its own run: any other running run is then dead.
+	CloseInterrupted(ctx context.Context, repositoryID, commit string, at time.Time) ([]Run, error)
 	SaveRunPackage(context.Context, RunPackage) error
 	IndexPackage(context.Context, packagestore.Package) error
 	// Outcomes returns the finished runs with a base identity that built (or
@@ -485,7 +490,16 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 			}
 		}
 	}
+	interrupted, err := s.Store.CloseInterrupted(ctx, repo.ID, run.Commit, started)
+	if err != nil {
+		return Run{}, err
+	}
 	prepared, prepareErr := s.prepare(ctx, repo, run)
+	if s.Summary != nil && s.Summary.Enabled() {
+		for _, dead := range interrupted {
+			s.summarize(ctx, repo, dead, prepared.spec)
+		}
+	}
 	if prepared.version != nil {
 		run.Version = prepared.version.String()
 	}
@@ -898,7 +912,12 @@ func sortedKeys[V any](values map[string]V) []string {
 func (s *Service) execute(ctx context.Context, repo Repository, prepared preparedRun, run *Run) error {
 	root, checkout, spec, order := prepared.root, prepared.checkout, prepared.spec, prepared.order
 	outputs := make(map[string]string, len(spec.Stages))
+	// How a stage ended is recorded even when the build was cancelled.
+	record := context.WithoutCancel(ctx)
 	for position, name := range order {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("stopped before stage %q: %w", name, err)
+		}
 		stage := spec.Stages[name]
 		stageRun := StageRun{
 			RunID: run.ID, Name: name, Status: "running", StartedAt: s.now(),
@@ -917,7 +936,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 			stageRun.OutputHash = outputHash
 			outputs[name] = stagePath
 		}
-		if err := s.Store.SaveStage(ctx, stageRun); err != nil {
+		if err := s.Store.SaveStage(record, stageRun); err != nil {
 			return fmt.Errorf("record stage %q result: %w", name, err)
 		}
 		if stageErr != nil {
@@ -932,7 +951,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 					Phases:     newStagePhases("skipped"),
 					Position:   position + offset + 2,
 				}
-				if err := s.Store.SaveStage(ctx, skipped); err != nil {
+				if err := s.Store.SaveStage(record, skipped); err != nil {
 					return fmt.Errorf("stage %q failed: %v; record skipped stage %q: %w", name, stageErr, skippedName, err)
 				}
 			}
@@ -1406,7 +1425,7 @@ func (s *Service) runStagePhase(ctx context.Context, stage *StageRun, name strin
 	} else {
 		phase.Status = "succeeded"
 	}
-	if err := s.Store.SaveStage(ctx, *stage); err != nil {
+	if err := s.Store.SaveStage(context.WithoutCancel(ctx), *stage); err != nil {
 		return errors.Join(phaseErr, fmt.Errorf("record %s phase result: %w", name, err))
 	}
 	if phaseErr != nil {

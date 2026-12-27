@@ -587,6 +587,8 @@ type fakeDocker struct {
 	readinessErr  error
 	// envSeen holds the environment of each ExecEnv call.
 	envSeen []map[string]string
+	// onRun, when set, is called with each command before it runs.
+	onRun func(command string)
 	// remote makes the stages write somewhere other than the host source, as a
 	// pod does, so outputs reach the host only through CollectOutbox.
 	remote bool
@@ -707,6 +709,9 @@ func (d *fakeDocker) exec(container, command string) error {
 	}
 	d.events = append(d.events, "stage-run")
 	d.runs = append(d.runs, command)
+	if d.onRun != nil {
+		d.onRun(command)
+	}
 	if command == d.failStage {
 		return os.ErrPermission
 	}
@@ -740,7 +745,9 @@ type memoryStore struct {
 	repo   Repository
 	runs   map[string]Run
 	stages map[string]StageRun
-	used   []RunPackage
+	// history keeps the stages of every run; stages has the latest by name.
+	history map[string]map[string]StageRun
+	used    []RunPackage
 }
 
 func (s *memoryStore) SaveRunPackage(_ context.Context, record RunPackage) error {
@@ -801,21 +808,52 @@ func (s *memoryStore) SaveRun(_ context.Context, run Run) error {
 	s.runs[run.ID] = run
 	return nil
 }
-func (s *memoryStore) SaveStage(_ context.Context, stage StageRun) error {
+func (s *memoryStore) SaveStage(ctx context.Context, stage StageRun) error {
+	// Like the database, refuse to write for a cancelled caller.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.stages == nil {
 		s.stages = make(map[string]StageRun)
+		s.history = make(map[string]map[string]StageRun)
 	}
+	if s.history[stage.RunID] == nil {
+		s.history[stage.RunID] = make(map[string]StageRun)
+	}
+	// The caller goes on changing its phases.
+	stage.Phases = slices.Clone(stage.Phases)
 	s.stages[stage.Name] = stage
+	s.history[stage.RunID][stage.Name] = stage
 	return nil
+}
+
+func (s *memoryStore) CloseInterrupted(_ context.Context, repositoryID, commit string, at time.Time) ([]Run, error) {
+	var closed []Run
+	for id, run := range s.runs {
+		if run.Repository != repositoryID || run.Commit != commit || run.Status != "running" {
+			continue
+		}
+		run.Status, run.FinishedAt, run.Error, run.ReusedRun = "failed", at, InterruptedMessage, ""
+		run.Failure = &Failure{Kind: FailureKilled}
+		for name, stage := range s.history[id] {
+			if stage.Status == "running" {
+				stage.Status, stage.FinishedAt, stage.Error = "failed", at, InterruptedMessage
+				run.Failure.Stage = name
+				s.history[id][name] = stage
+			}
+		}
+		s.runs[id] = run
+		closed = append(closed, run)
+	}
+	return closed, nil
 }
 func (*memoryStore) Runs(context.Context, string) ([]Run, error) { return nil, nil }
 func (s *memoryStore) Stages(_ context.Context, runID string) ([]StageRun, error) {
 	var stages []StageRun
-	for _, stage := range s.stages {
-		if stage.RunID == runID {
-			stages = append(stages, stage)
-		}
+	for _, stage := range s.history[runID] {
+		stages = append(stages, stage)
 	}
+	slices.SortFunc(stages, func(a, b StageRun) int { return a.Position - b.Position })
 	return stages, nil
 }
 func (*memoryStore) ClaimDelivery(context.Context, string) (bool, error) { return true, nil }

@@ -381,6 +381,76 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 	return scanRuns(rows, "runs")
 }
 
+// CloseInterrupted records the runs of a commit that are still marked as
+// running, and the stage each was in, as failed and killed, and returns them.
+// The stages' logs are left as they are. See build.Store for who may call it.
+func (s *Store) CloseInterrupted(ctx context.Context, repositoryID, commit string, at time.Time) ([]build.Run, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs
+		WHERE repository_id=? AND commit_sha=? AND status='running'`, repositoryID, commit)
+	if err != nil {
+		return nil, fmt.Errorf("find interrupted runs of commit %q: %w", commit, err)
+	}
+	runs, err := scanRuns(rows, "interrupted runs of commit "+commit)
+	if err != nil {
+		return nil, err
+	}
+	for index := range runs {
+		run := &runs[index]
+		if err := s.closeInterruptedRun(ctx, run, at); err != nil {
+			return nil, fmt.Errorf("close interrupted run %q: %w", run.ID, err)
+		}
+	}
+	return runs, nil
+}
+
+func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time.Time) error {
+	stages, err := s.Stages(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	failure := build.Failure{Kind: build.FailureKilled}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stage := range stages {
+		if stage.Status != "running" {
+			continue
+		}
+		failure.Stage = stage.Name
+		for index := range stage.Phases {
+			if phase := &stage.Phases[index]; phase.Status == "running" {
+				phase.Status, phase.FinishedAt, phase.Error = "failed", at, build.InterruptedMessage
+				failure.Phase = phase.Name
+			}
+		}
+		phases, err := json.Marshal(stage.Phases)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE stage_runs SET status='failed',finished_at=?,error=?,phases_json=?
+			WHERE run_id=? AND name=?`, timeText(at), build.InterruptedMessage, string(phases), run.ID, stage.Name); err != nil {
+			return err
+		}
+	}
+	encoded, err := json.Marshal(failure)
+	if err != nil {
+		return err
+	}
+	// A run interrupted while taking over an earlier run's outputs did not
+	// reuse them after all.
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='failed',finished_at=?,error=?,failure_kind=?,failure_json=?,reused_run=''
+		WHERE id=? AND status='running'`, timeText(at), build.InterruptedMessage, failure.Kind, string(encoded), run.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	run.Status, run.FinishedAt, run.Error, run.Failure, run.ReusedRun = "failed", at, build.InterruptedMessage, &failure, ""
+	return nil
+}
+
 // sameInputs matches runs of one base identity. Runs recorded before base
 // identities existed are matched on their effective identity.
 const sameInputs = `(base_identity=? OR (base_identity='' AND effective_identity=?))`

@@ -82,6 +82,10 @@ func firstLine(text string) string {
 	return line
 }
 
+// InterruptedMessage is the error of a run and stage closed because what ran
+// them is gone.
+const InterruptedMessage = "interrupted: the server or command running this build stopped before it finished"
+
 // failureError carries what is known about a failure up to the run.
 type failureError struct {
 	failure Failure
@@ -102,7 +106,13 @@ func buildFailure(err error) error {
 func classifyFailure(ctx context.Context, err error) Failure {
 	var marked *failureError
 	if errors.As(err, &marked) {
-		return marked.failure
+		failure := marked.failure
+		if ctx.Err() != nil {
+			// Stopping the build is what made the stage fail, whatever the
+			// stage reported; it says nothing about the inputs.
+			failure.Kind = FailureKilled
+		}
+		return failure
 	}
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return Failure{Kind: FailureKilled}
