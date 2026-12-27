@@ -5,5 +5,6 @@
 !go.sum
 !cmd/
 !internal/
+!docker/standalone/daemon.json
 !docker/standalone/entrypoint.sh
 **/*_test.go
