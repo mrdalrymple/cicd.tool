@@ -239,7 +239,7 @@ repositories:
 
 A stage that lists a credential from a store its repository does not name (or an internal store) fails during container setup, before an image is built or any step runs. On the Kubernetes backend a Linux stage pod receives them too; a Windows pod fails the stage. Credential values are masked in stage output on a best-effort basis and never enter the build identity.
 
-This is not a finalized pipeline contract. Steps may use `${{ inbox.<alias> }}`, `${{ build.version }}` and `${{ build.version_full }}`; package labels containing expressions are rejected. Kubernetes and hosted execution are not part of this local Docker runner.
+This is not a finalized pipeline contract. Steps may use `${{ inbox.<alias> }}`, `${{ build.version }}` and `${{ build.version_full }}`; package labels containing expressions are rejected. Stages run in the local Docker engine by default, or in a Kubernetes cluster; the format is the same for both.
 
 Remote package stores and publisher authorization remain open; versioning, signing, promotion and storage policies are designed but not built. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
 

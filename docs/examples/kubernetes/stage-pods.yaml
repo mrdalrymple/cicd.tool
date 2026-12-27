@@ -73,7 +73,7 @@ rules:
     verbs: [create, get, delete]
   - apiGroups: [""]
     resources: [pods/exec]
-    verbs: [create, get]
+    verbs: [create]   # tried on Kubernetes 1.36; an older cluster may also need get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

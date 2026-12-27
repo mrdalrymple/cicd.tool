@@ -27,7 +27,7 @@ type statusCategory struct {
 // is a variable so tests can substitute fakes for real machine detection.
 var statusCategories = func() []statusCategory {
 	return []statusCategory{
-		{name: "agent", summary: "Where stages run: today the local Docker engines, what was detected and which one each build would use", run: runStatusAgent},
+		{name: "agent", summary: "Where stages run: the local Docker engines or a Kubernetes cluster, what was detected and which one each build would use", run: runStatusAgent},
 		{name: "agent-builder", summary: "How the images that agents run stages in are built", run: runStatusAgentBuilder},
 	}
 }
