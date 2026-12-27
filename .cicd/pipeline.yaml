@@ -1,0 +1,11 @@
+# The tool builds itself: this runs its tests on every push. The published
+# image is built separately, by .github/workflows/standalone-image.yml.
+stages:
+  test:
+    container:
+      dockerfile: docker/test/Dockerfile
+      context: docker/test
+      platform: linux/amd64
+    steps:
+      - go vet ./...
+      - go test ./...
