@@ -1,0 +1,90 @@
+# Lets a server that runs in the cluster (standalone.yaml) run its build
+# stages as pods in a namespace of their own. See "Execution backend" in
+# docs/operations.md.
+#
+#   kubectl create namespace cicd-builds
+#   kubectl apply -f stage-pods.yaml
+#
+# Then change the server's Deployment (standalone.yaml):
+#
+#   spec.template.spec:
+#     serviceAccountName: cicd
+#     containers[0].env:
+#       - { name: CICD_EXECUTION_BACKEND, value: kubernetes }
+#       - { name: CICD_KUBERNETES_CONTEXT, value: in-cluster }
+#       - { name: CICD_KUBERNETES_NAMESPACE, value: cicd-builds }
+#       - { name: KUBECONFIG, value: /etc/cicd/kubeconfig/config }
+#     containers[0].volumeMounts:
+#       - { name: kubeconfig, mountPath: /etc/cicd/kubeconfig, readOnly: true }
+#     volumes:
+#       - name: kubeconfig
+#         configMap: { name: cicd-kubeconfig }
+#
+# The control repo must also set images.push, because the cluster pulls stage
+# images from a registry. For a private one, give the namespace a pull secret:
+#
+#   kubectl -n cicd-builds create secret docker-registry stage-images \
+#     --docker-server=... --docker-username=... --docker-password=...
+#   kubectl -n cicd-builds patch serviceaccount default \
+#     -p '{"imagePullSecrets":[{"name":"stage-images"}]}'
+#
+# If the server is not in the "default" namespace, change the namespace of the
+# ServiceAccount, the ConfigMap and the RoleBinding's subject.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cicd
+  namespace: default
+---
+# A kubeconfig with a named context, because the server never uses whichever
+# context happens to be current. It holds no secret: the token is the one
+# Kubernetes mounts into the pod and renews.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cicd-kubeconfig
+  namespace: default
+data:
+  config: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: in-cluster
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+      - name: in-cluster
+        user:
+          tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+      - name: in-cluster
+        context: { cluster: in-cluster, user: in-cluster }
+---
+# Everything the server may do, and only in the builds namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cicd-stages
+  namespace: cicd-builds
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create, get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cicd-stages
+  namespace: cicd-builds
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cicd-stages
+subjects:
+  - kind: ServiceAccount
+    name: cicd
+    namespace: default

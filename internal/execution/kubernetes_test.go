@@ -453,16 +453,18 @@ func TestKubernetesImageWithoutTarIsReportedAndCleanedUp(t *testing.T) {
 	}
 }
 
-func TestKubernetesReadinessNeedsPermissionToCreateAndExec(t *testing.T) {
+func TestKubernetesReadinessNeedsEveryPodPermission(t *testing.T) {
 	cluster := newFakeCluster(t)
 	runner := cluster.kubernetes().ForPlatform("linux/amd64")
 	if err := runner.CheckBuildReadiness(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	cluster.canI["create pods --subresource=exec"] = "no"
-	err := cluster.kubernetes().ForPlatform("linux/amd64").CheckBuildReadiness(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "pods --subresource=exec") || !strings.Contains(err.Error(), `"builds"`) {
-		t.Fatalf("err = %v, want the missing permission and namespace named", err)
+	for _, permission := range []string{"create pods", "get pods", "delete pods", "create pods --subresource=exec"} {
+		cluster.canI = map[string]string{permission: "no"}
+		err := cluster.kubernetes().ForPlatform("linux/amd64").CheckBuildReadiness(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "may not "+permission+" in") || !strings.Contains(err.Error(), `"builds"`) {
+			t.Errorf("without %q: err = %v, want the missing permission and namespace named", permission, err)
+		}
 	}
 	if err := cluster.kubernetes().ForPlatform("plan9/amd64").CheckBuildReadiness(context.Background()); err == nil {
 		t.Fatal("an unsupported platform was accepted")
@@ -541,7 +543,7 @@ func TestKubernetesInspectReportsAReadyCluster(t *testing.T) {
 	if !status.Ready || status.Problem != "" {
 		t.Fatalf("status = %+v, want ready", status)
 	}
-	if status.ServerVersion != "v1.28.3" || status.NamespaceState != "exists" || status.CanCreatePods != "yes" || status.CanExec != "yes" {
+	if status.ServerVersion != "v1.28.3" || status.NamespaceState != "exists" || len(status.Permissions) != 4 {
 		t.Errorf("status = %+v", status)
 	}
 	if len(status.Nodes) != 2 || status.Nodes[0].Name != "node-a" || status.Nodes[0].Ready || status.Nodes[1].Arch != "arm64" {
@@ -583,7 +585,7 @@ func TestKubernetesInspectProblems(t *testing.T) {
 			return errors.New("exit status 1")
 		}}, "does not answer"},
 		"namespace missing": {map[string]func(io.Writer, io.Writer) error{"get namespace": fail(`Error from server (NotFound): namespaces "builds" not found`)}, "never created for you"},
-		"cannot exec":       {map[string]func(io.Writer, io.Writer) error{"auth": fail("no")}, "may not create pods"},
+		"cannot exec":       {map[string]func(io.Writer, io.Writer) error{"auth": fail("no")}, "may not create pods, get pods, delete pods, create pods/exec"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			status := inspectCluster(testCase.overrides).Inspect(context.Background())

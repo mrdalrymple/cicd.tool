@@ -70,8 +70,8 @@ type KubernetesConfig struct {
 }
 
 // Execution backends. Kubernetes is the intended way for a Linux-hosted
-// service to also run Windows stages. Its stage pods are implemented; Windows
-// nodes and image delivery are not verified (see docs/operations.md).
+// service to also run Windows stages, but Windows nodes are not verified (see
+// docs/operations.md).
 const (
 	ExecutionDocker     = "docker"
 	ExecutionKubernetes = "kubernetes"
@@ -172,6 +172,12 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	}
 	if value := environment(lookup, product.EnvExecutionBackend); value != "" {
 		cfg.ExecutionBackend = value
+	}
+	if value := environment(lookup, product.EnvKubernetesContext); value != "" {
+		cfg.Kubernetes.Context = value
+	}
+	if value := environment(lookup, product.EnvKubernetesNamespace); value != "" {
+		cfg.Kubernetes.Namespace = value
 	}
 	if err := validateBaseURL(cfg.BaseURL); err != nil {
 		return Config{}, err

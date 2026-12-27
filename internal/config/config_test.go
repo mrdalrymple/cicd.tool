@@ -172,9 +172,13 @@ func TestLoadValidatesExecutionBackendAndDockerEngine(t *testing.T) {
 		"unset backend":        {yaml: "queue_size: 5\n"},
 		"unknown backend":      {yaml: "execution_backend: swarm\n", wantErr: "unsupported"},
 		"environment override": {yaml: "execution_backend: docker\n", env: map[string]string{product.EnvExecutionBackend: "kubernetes"}, wantErr: "kubernetes.context"},
-		"desktop engine":       {yaml: "docker:\n  engine: desktop\n"},
-		"native engine":        {yaml: "docker:\n  engine: native\n"},
-		"unknown engine":       {yaml: "docker:\n  engine: podman\n", wantErr: "docker.engine"},
+		"kubernetes from the environment alone": {yaml: "queue_size: 5\n", env: map[string]string{product.EnvExecutionBackend: "kubernetes",
+			product.EnvKubernetesContext: "in-cluster", product.EnvKubernetesNamespace: "builds"}},
+		"kubernetes namespace from the environment is validated": {yaml: "execution_backend: kubernetes\nkubernetes:\n  context: a\n  namespace: b\n",
+			env: map[string]string{product.EnvKubernetesNamespace: "Not Valid"}, wantErr: "kubernetes.namespace"},
+		"desktop engine": {yaml: "docker:\n  engine: desktop\n"},
+		"native engine":  {yaml: "docker:\n  engine: native\n"},
+		"unknown engine": {yaml: "docker:\n  engine: podman\n", wantErr: "docker.engine"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			workspace := t.TempDir()

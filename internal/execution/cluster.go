@@ -10,8 +10,8 @@ import (
 // Cluster runs each stage in a Kubernetes pod and builds the stage images with a
 // local Docker engine. That is the split between the agent (the pods) and the
 // agent builder (Docker): a cluster cannot build images, and Windows containers
-// cannot be built inside one. The cluster must be able to pull what Docker
-// builds, which needs a registry; pushing is not implemented yet.
+// cannot be built inside one. The cluster pulls what Docker builds from the
+// registry that the control repo's images.push names.
 type Cluster struct {
 	Images dockerPlatforms
 	Pods   *Kubernetes

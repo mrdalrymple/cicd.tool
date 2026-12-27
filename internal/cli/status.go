@@ -224,7 +224,9 @@ func reportKubernetes(out io.Writer, workspace string, cfg config.Config) error 
 		if status.Reachable {
 			fmt.Fprintf(out, "  namespace %q: %s\n", status.Namespace, map[string]string{
 				"exists": "exists", "missing": "does not exist", "unknown": "not checked (this identity may not read namespaces)"}[status.NamespaceState])
-			fmt.Fprintf(out, "  may create pods: %s\n  may exec into pods: %s\n", status.CanCreatePods, status.CanExec)
+			for _, permission := range status.Permissions {
+				fmt.Fprintf(out, "  may %s: %s\n", permission.Action, permission.Allowed)
+			}
 			fmt.Fprintln(out)
 			fmt.Fprintln(out, "Nodes")
 			if status.NodesNote != "" {

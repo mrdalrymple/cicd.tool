@@ -10,6 +10,8 @@
 
 ARG GO_VERSION=1.26
 ARG DOCKER_VERSION=29.10.2
+# Kubernetes supports a kubectl within one minor version of the cluster.
+ARG KUBECTL_VERSION=1.36.6
 
 # The program is cross-compiled on the build machine's own platform, so only
 # the final stage runs under emulation when building for another architecture.
@@ -27,10 +29,14 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags "-s -w -X app/internal/product.Version=${VERSION} -X app/internal/product.Commit=${COMMIT}" \
       -o /out/cicd ./cmd/cicd
 
+FROM registry.k8s.io/kubectl:v${KUBECTL_VERSION} AS kubectl
+
 FROM docker:${DOCKER_VERSION}-dind
 # git reads repositories; the Docker engine and command line come with the base.
 RUN apk add --no-cache git ca-certificates
 COPY --from=build /out/cicd /usr/local/bin/cicd
+# Used only when stages run as pods (execution_backend: kubernetes).
+COPY --from=kubectl /bin/kubectl /usr/local/bin/kubectl
 COPY --chmod=0755 docker/standalone/entrypoint.sh /usr/local/bin/standalone-entrypoint
 
 ARG VERSION=dev

@@ -128,24 +128,30 @@ func withStderr(err error, stderr string) error {
 
 func (p kubernetesPlatform) targetOS() (string, error) { return dockerPlatformOS(p.platform) }
 
+// podPermissions is what running a stage needs, as `kubectl auth can-i` takes
+// it: create a pod, watch it start, run commands in it, and remove it.
+var podPermissions = [][]string{
+	{"create", "pods"},
+	{"get", "pods"},
+	{"delete", "pods"},
+	{"create", "pods", "--subresource=exec"},
+}
+
 // CheckBuildReadiness checks that the configured cluster answers and that this
-// identity may create stage pods and run commands in them. It changes nothing.
+// identity may do everything a stage needs. It changes nothing.
 func (p kubernetesPlatform) CheckBuildReadiness(ctx context.Context) error {
 	if _, err := p.targetOS(); err != nil {
 		return err
 	}
-	for _, check := range [][]string{
-		{"auth", "can-i", "create", "pods"},
-		{"auth", "can-i", "create", "pods", "--subresource=exec"},
-	} {
-		output, err := p.k.capture(ctx, nil, check...)
+	for _, permission := range podPermissions {
+		output, err := p.k.capture(ctx, nil, append([]string{"auth", "can-i"}, permission...)...)
 		answer := strings.TrimSpace(string(output))
 		if err != nil && answer != "no" {
 			return fmt.Errorf("the Kubernetes cluster for context %q is not usable: %w", p.k.Context, err)
 		}
 		if answer != "yes" {
-			return fmt.Errorf("context %q may not %s in namespace %q; stages need permission to create pods and to exec into them",
-				p.k.Context, strings.Join(check[2:], " "), p.k.Namespace)
+			return fmt.Errorf("context %q may not %s in namespace %q; stages need permission to create, get and delete pods and to exec into them",
+				p.k.Context, strings.Join(permission, " "), p.k.Namespace)
 		}
 	}
 	return nil
@@ -498,17 +504,17 @@ func (p kubernetesPlatform) CollectOutbox(ctx context.Context, pod string, patte
 		done <- err
 	}()
 	extractErr := extractArchive(reader, root)
+	if extractErr == nil {
+		// GNU tar pads its archive past the end marker, where extraction stops.
+		// Closing the pipe with that unread would fail a copy that succeeded.
+		_, _ = io.Copy(io.Discard, reader)
+	}
 	reader.CloseWithError(io.ErrClosedPipe)
 	if runErr := <-done; runErr != nil && extractErr == nil {
 		return "", fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, withStderr(runErr, stderr.String()))
 	}
 	if extractErr != nil {
 		return "", fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, extractErr)
-	if extractErr == nil {
-		// GNU tar pads its archive past the end marker, where extraction stops.
-		// Closing the pipe with that unread would fail a copy that succeeded.
-		_, _ = io.Copy(io.Discard, reader)
-	}
 	}
 	return root, nil
 }

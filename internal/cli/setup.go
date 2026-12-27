@@ -55,7 +55,8 @@ stages.
 
 Linux host: checks that Docker Engine is running and explains how to install or
 start it (scripts/setup-docker.sh does it). A Linux host runs Linux containers
-only; running Windows stages from Linux needs Kubernetes, which is planned.
+only; running Windows stages from Linux needs Kubernetes with Windows nodes,
+which has not been tried.
 
 Safe to re-run; it only changes what is missing. Omit -w when `+product.EnvWorkspace+` is set.`)
 			return nil

@@ -15,6 +15,12 @@ type KubernetesNode struct {
 	Ready          bool
 }
 
+// KubernetesPermission is one thing stages need to do in the namespace, and
+// whether this identity may: "yes", "no", or "unknown".
+type KubernetesPermission struct {
+	Action, Allowed string
+}
+
 // KubernetesStatus is what a read-only look at the configured cluster found.
 type KubernetesStatus struct {
 	Context, Namespace string
@@ -31,8 +37,7 @@ type KubernetesStatus struct {
 
 	// NamespaceState is "exists", "missing", or "unknown" when this identity may not read namespaces.
 	NamespaceState string
-	CanCreatePods  string // "yes", "no", or "unknown"
-	CanExec        string
+	Permissions    []KubernetesPermission
 	Nodes          []KubernetesNode
 	NodesNote      string // why nodes are not listed, if they are not
 
@@ -45,7 +50,7 @@ type KubernetesStatus struct {
 // runs kubectl commands that read (version, config get-contexts, get, auth
 // can-i). It creates no pod and does not touch the kubeconfig.
 func (k *Kubernetes) Inspect(ctx context.Context) KubernetesStatus {
-	status := KubernetesStatus{Context: k.Context, Namespace: k.Namespace, CanCreatePods: "unknown", CanExec: "unknown", NamespaceState: "unknown"}
+	status := KubernetesStatus{Context: k.Context, Namespace: k.Namespace, NamespaceState: "unknown"}
 
 	// One call gives both versions, and prints the client's even when the cluster is down.
 	versionJSON, versionErr := k.capture(ctx, nil, "version", "--output", "json")
@@ -95,25 +100,35 @@ func (k *Kubernetes) Inspect(ctx context.Context) KubernetesStatus {
 	case strings.Contains(err.Error(), "NotFound"):
 		status.NamespaceState = "missing"
 	}
-	status.CanCreatePods = k.canI(ctx, "create", "pods")
-	status.CanExec = k.canI(ctx, "create", "pods", "--subresource=exec")
+	var denied []string
+	for _, permission := range podPermissions {
+		action := permission[0] + " " + permission[1]
+		if len(permission) > 2 {
+			action += "/" + strings.TrimPrefix(permission[2], "--subresource=")
+		}
+		allowed := k.canI(ctx, permission...)
+		status.Permissions = append(status.Permissions, KubernetesPermission{Action: action, Allowed: allowed})
+		if allowed != "yes" {
+			denied = append(denied, action)
+		}
+	}
 	status.Nodes, status.NodesNote = k.nodes(ctx)
 
 	switch {
 	case status.NamespaceState == "missing":
 		status.Problem = fmt.Sprintf("namespace %q does not exist; it is never created for you", k.Namespace)
 		status.Fix = "create it yourself, for example `kubectl create namespace " + k.Namespace + "`, or set kubernetes.namespace"
-	case status.CanCreatePods != "yes" || status.CanExec != "yes":
-		status.Problem = fmt.Sprintf("context %q may not create pods and run commands in them in namespace %q", k.Context, k.Namespace)
-		status.Fix = "grant that identity permission to create pods and pods/exec in the namespace"
+	case len(denied) > 0:
+		status.Problem = fmt.Sprintf("context %q may not %s in namespace %q", k.Context, strings.Join(denied, ", "), k.Namespace)
+		status.Fix = "grant that identity permission to create, get and delete pods and to create pods/exec in the namespace"
 	default:
 		status.Ready = true
 	}
 	return status
 }
 
-func (k *Kubernetes) canI(ctx context.Context, verb, resource string, extra ...string) string {
-	output, _ := k.capture(ctx, nil, append([]string{"auth", "can-i", verb, resource}, extra...)...)
+func (k *Kubernetes) canI(ctx context.Context, permission ...string) string {
+	output, _ := k.capture(ctx, nil, append([]string{"auth", "can-i"}, permission...)...)
 	switch strings.TrimSpace(string(output)) {
 	case "yes":
 		return "yes"
