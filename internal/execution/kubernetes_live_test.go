@@ -36,7 +36,19 @@ func TestLiveKubernetesInspect(t *testing.T) {
 	t.Logf("client %s, cluster %s, nodes %+v, skew %q", status.ClientVersion, status.ServerVersion, status.Nodes, status.VersionSkew)
 }
 
+// Alpine has busybox tar and Debian has GNU tar, which ends its archives
+// differently, so the copying is checked with both.
 func TestLiveKubernetesStageRoundTrip(t *testing.T) {
+	liveKubernetes(t)
+	for _, image := range []string{"alpine:3.19", "debian:12-slim"} {
+		t.Run(image, func(t *testing.T) {
+			t.Parallel()
+			liveStageRoundTrip(t, image)
+		})
+	}
+}
+
+func liveStageRoundTrip(t *testing.T, image string) {
 	k := liveKubernetes(t)
 	runner := k.ForPlatform("linux/amd64")
 	ctx := context.Background()
@@ -46,7 +58,7 @@ func TestLiveKubernetesStageRoundTrip(t *testing.T) {
 	source := hostDirectory(t, map[string]string{"input.txt": "from the host", "dir/nested.txt": "nested", "stale.txt": "the stage deletes this"})
 	// The build service's order: an empty inbox, Start, then the inbox is filled.
 	inbox := hostDirectory(t, nil)
-	pod, err := runner.Start(ctx, "alpine:3.19", source, inbox)
+	pod, err := runner.Start(ctx, image, source, inbox)
 	if err != nil {
 		t.Fatal(err)
 	}

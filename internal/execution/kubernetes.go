@@ -504,6 +504,11 @@ func (p kubernetesPlatform) CollectOutbox(ctx context.Context, pod string, patte
 	}
 	if extractErr != nil {
 		return "", fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, extractErr)
+	if extractErr == nil {
+		// GNU tar pads its archive past the end marker, where extraction stops.
+		// Closing the pipe with that unread would fail a copy that succeeded.
+		_, _ = io.Copy(io.Discard, reader)
+	}
 	}
 	return root, nil
 }

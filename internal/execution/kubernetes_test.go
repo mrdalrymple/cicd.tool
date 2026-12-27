@@ -30,7 +30,9 @@ type fakeCluster struct {
 	polls    int
 	canI     map[string]string
 	noTar    bool
-	execHook func(script string) (string, error)
+	// tarPadding follows every archive the pod sends, as GNU tar pads its output.
+	tarPadding int
+	execHook   func(script string) (string, error)
 }
 
 const runningPod = `{"status":{"phase":"Running","containerStatuses":[{"ready":true,"state":{"running":{}}}]}}`
@@ -128,7 +130,11 @@ func (f *fakeCluster) exec(in io.Reader, stdout, stderr io.Writer, rest []string
 					return err
 				}
 			}
-			return archiveDirectory(stdout, staged, false)
+			if err := archiveDirectory(stdout, staged, false); err != nil {
+				return err
+			}
+			_, err = stdout.Write(make([]byte, f.tarPadding))
+			return err
 		}
 		return archiveDirectory(stdout, f.podPath(command[len(command)-2]), false)
 	case "sh", "powershell.exe":
@@ -284,6 +290,23 @@ func TestKubernetesOutboxPatternNamingADirectoryTakesItsContents(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "other.txt")); err == nil {
 		t.Error("a file outside the directory was copied")
+	}
+}
+
+func TestKubernetesOutboxFromGNUTarIsReadToItsEnd(t *testing.T) {
+	cluster := newFakeCluster(t)
+	cluster.tarPadding = 8192
+	runner := cluster.kubernetes().ForPlatform("linux/amd64")
+	pod, err := runner.Start(context.Background(), "debian", hostDirectory(t, map[string]string{"a.txt": "a"}), hostDirectory(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := runner.CollectOutbox(context.Background(), pod, []string{"a.txt"})
+	if err != nil {
+		t.Fatalf("padding after the archive failed the copy: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "a.txt")); err != nil || string(got) != "a" {
+		t.Errorf("a.txt = %q, %v", got, err)
 	}
 }
 
