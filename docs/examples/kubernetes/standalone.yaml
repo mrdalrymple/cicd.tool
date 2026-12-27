@@ -1,0 +1,103 @@
+# The standalone image on Kubernetes: one pod with one container that
+# runs the whole server and its own Docker engine. See "Run in a
+# container" in docs/operations.md.
+#
+#   kubectl apply -f standalone.yaml
+#   kubectl logs deploy/cicd          # the setup code, if no URL is set
+#   kubectl port-forward svc/cicd 8080:80
+#
+# Then open http://localhost:8080/. Before exposing it any further, put
+# a proxy or Ingress with TLS and authentication in front of the
+# Service: the server has no login of its own.
+#
+# Change before applying:
+#   - the image tag (pin X.Y.Z-<sha>, or a digest, to stay on one build);
+#   - CICD_CONTROL_REPO_URL, or delete it to set the URL in the browser;
+#   - the storage sizes, and storageClassName if the cluster has no
+#     default class.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cicd
+  labels: { app: cicd }
+spec:
+  replicas: 1             # the database is SQLite: never more than one
+  strategy:
+    type: Recreate        # the old pod must release the volumes first
+  selector:
+    matchLabels: { app: cicd }
+  template:
+    metadata:
+      labels: { app: cicd }
+    spec:
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: cicd
+          image: ghcr.io/mrdalrymple/cicd-standalone:0.1.0
+          securityContext:
+            privileged: true    # the inner Docker engine needs it
+          env:
+            - name: CICD_CONTROL_REPO_URL
+              value: https://github.com/owner/control.git
+            # To require a bearer token on every request but the Status
+            # page, create the secret and uncomment these lines:
+            #   kubectl create secret generic cicd-auth --from-literal=token=...
+            # With it set, change the probe to the exec form below.
+            # - name: CICD_AUTH_TOKEN
+            #   valueFrom:
+            #     secretKeyRef: { name: cicd-auth, key: token }
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          # With CICD_AUTH_TOKEN set, use this probe instead:
+          # readinessProbe:
+          #   exec:
+          #     command:
+          #       - sh
+          #       - -c
+          #       - 'wget -q -O /dev/null --header "Authorization: Bearer $CICD_AUTH_TOKEN" http://127.0.0.1:8080/healthz'
+          volumeMounts:
+            - { name: workspace, mountPath: /workspace }
+            - { name: docker, mountPath: /var/lib/docker }
+      volumes:
+        - name: workspace
+          persistentVolumeClaim: { claimName: cicd-workspace }
+        - name: docker
+          persistentVolumeClaim: { claimName: cicd-docker }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cicd
+  labels: { app: cicd }
+spec:
+  selector: { app: cicd }
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# The database, packages, artifacts, credentials and the control repo
+# checkout.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cicd-workspace
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 10Gi }
+---
+# The inner engine's images and build cache. Without it, every restart
+# pulls and builds stage images again.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cicd-docker
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 50Gi }

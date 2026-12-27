@@ -212,7 +212,7 @@ docker run -d --name cicd --privileged --restart unless-stopped \
   ghcr.io/mrdalrymple/cicd-standalone:0.1.0
 ```
 
-On Kubernetes, one Deployment with one replica (the database is SQLite, so never more than one), and a claim for each volume:
+On Kubernetes, one Deployment with one replica (the database is SQLite, so never more than one), and a claim for each volume. [`examples/kubernetes/standalone.yaml`](examples/kubernetes/standalone.yaml) is a ready-to-apply version that adds a Service and the token settings. It was tried on a single-node minikube cluster (Kubernetes v1.37, containerd, 2026-12-26): the setup page through the Service, setup with a public control repo, a restart keeping the setup, and the token variant with its exec probe. Not tried: an Ingress, a multi-node cluster, and a cluster that pulls the image itself (the test cluster's DNS failed, so the image was loaded into the node). In short:
 
 ```yaml
 apiVersion: apps/v1
