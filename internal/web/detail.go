@@ -17,6 +17,11 @@ type buildDetail struct {
 	// Inbox is what the build consumed and Outbox what it published.
 	Inbox  []packageUse `json:"inbox"`
 	Outbox []packageUse `json:"outbox"`
+	// Promotions are those this build could be released with; whether it is
+	// eligible is checked when one is asked for. PromotionError says why they
+	// are unknown.
+	Promotions     []string `json:"promotions,omitempty"`
+	PromotionError string   `json:"promotion_error,omitempty"`
 }
 
 // packageUse is a package a build consumed or published.
@@ -47,6 +52,11 @@ func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL s
 		detail.Stages = stages
 	}
 	detail.LinkError = h.linkError()
+	if h.Promotions != nil && repositoryURL != "" && run.Status == "succeeded" && run.Promotion == "" {
+		if detail.Promotions, err = h.Promotions.PromotionNames(); err != nil {
+			detail.PromotionError = err.Error()
+		}
+	}
 	if repositoryURL != "" {
 		detail.CommitURL = h.commitURL(repositoryURL, run.Commit)
 	}

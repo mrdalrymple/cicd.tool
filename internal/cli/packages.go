@@ -146,6 +146,9 @@ func listPackages(ctx context.Context, store packagestore.Local, database *local
 			sort.Strings(names)
 			fmt.Fprintf(out, "  %s\t%s\n    commit %s\t%s\tsigning profile %s\n", entry.Digest, strings.Join(names, ", "),
 				entry.Commit, entry.PublishedAt.UTC().Format(time.RFC3339), entry.Profile)
+			for _, origin := range entry.PromotedFrom {
+				fmt.Fprintf(out, "    promoted from %s\tbuilt by run %s, promoted by run %s\n", origin.Entry, origin.RunID, origin.Promotion)
+			}
 		}
 	}
 	return nil

@@ -345,9 +345,11 @@ function loadBuilds(sha, updateHistory = true) {
     });
 }
 function showCommitBuilds(sha, data) {
-  // Builds arrive newest first. A new job outranks an earlier result.
+  // Builds arrive newest first. A new job outranks an earlier result. How a
+  // release went says nothing about the commit.
+  const ordinary = data.builds.filter(build => !build.run.Promotion);
   const status = data.state === 'queued' || data.state === 'running' ? data.state :
-    data.builds.length ? data.builds[0].run.Status : undefined;
+    ordinary.length ? ordinary[0].run.Status : undefined;
   buildStatuses[sha] = status;
   const icon = commits.querySelector('button.commit[data-sha="' + CSS.escape(sha) + '"] .build-icon');
   if (icon) setBuildIcon(icon, status);
@@ -357,7 +359,7 @@ function showCommitBuilds(sha, data) {
   // rebuild that needs a reason. Infrastructure failures build again as usual.
   // Builds arrive newest first, and a success outranks older failures.
   rebuildCause = '';
-  for (const build of data.builds) {
+  for (const build of ordinary) {
     if (build.run.Status === 'succeeded') { rebuildCause = 'succeeded'; break; }
     if (build.run.Status === 'failed' && build.run.Failure && build.run.Failure.kind === 'build' &&
         !build.run.PassedOnRetry) {
@@ -414,6 +416,7 @@ async function enqueueBuild(sha, request, rebuildReason) {
     startBuildButton.disabled = rebuildButton.disabled = false;
   }
 }
+document.addEventListener('promotion-queued', () => { if (buildsWatch) buildsWatch.refresh(); });
 startBuildButton.addEventListener('click', () => {
   if (selectedRepository && selectedCommitSHA) {
     enqueueBuild(selectedCommitSHA, buildRequest);

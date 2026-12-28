@@ -124,6 +124,14 @@ function showVersion(data) {
   field('Built by', data.run_exists
     ? link('__BASE_PATH__/runs/' + encodeURIComponent(data.run_id), 'build ' + data.run_id)
     : 'a build whose record was deleted');
+  for (const origin of data.promoted_from || []) {
+    const from = element('span');
+    from.append(link(packagePath(data.name, origin.entry), origin.entry), ', published by ',
+      link('__BASE_PATH__/runs/' + encodeURIComponent(origin.run_id), 'build ' + origin.run_id), '; promoted by ',
+      link('__BASE_PATH__/runs/' + encodeURIComponent(origin.promotion_run_id), 'run ' + origin.promotion_run_id),
+      ' on ' + when(origin.promoted_at) + (origin.trigger ? ' (trigger: ' + origin.trigger + ')' : ''));
+    field('Promoted from', from);
+  }
   const versionURL = '__BASE_PATH__/api/packages/' + data.name + '/versions/' + encodeURIComponent(data.version);
   const base = versionURL + '/files/';
   const all = element('p');

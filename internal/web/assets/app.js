@@ -185,7 +185,7 @@ async function showStage(detail, runID, stage) {
     element('p', 'stage-phase-error', 'Stage error: ' + stage.Error));
   if (stage.KeptFrom) {
     const kept = element('p', 'metadata', 'Kept from ');
-    kept.append(runLink(stage.KeptFrom), ', an interrupted build of the same inputs. The stage did not run again; its logs are there.');
+    kept.append(runLink(stage.KeptFrom), '. The stage did not run again; its logs are there.');
     detail.append(kept);
   }
   if (stage.OutputHash) sections.output_stashing.append(element('p', 'metadata', 'Output ' + stage.OutputHash));
@@ -311,7 +311,11 @@ function failureSummary(failure) {
 }
 
 // failureAdvice says whether running the same commit again can help.
-function failureAdvice(failure) {
+function failureAdvice(run) {
+  const failure = run.Failure;
+  if (run.Promotion) {
+    return 'The version was not released. Once the cause is fixed, promote the build again; its stored outputs are still used.';
+  }
   if (failure.kind === 'build') {
     return 'The build\'s own steps failed. Building this commit again records the same failure without running ' +
       'anything. Fix the code, or, if the failure did not come from the code (a flaky test, a failed download, ' +
@@ -333,6 +337,44 @@ function runLink(id) {
   return link;
 }
 
+// promotionControls offers to release a finished build.
+function promotionControls(build) {
+  const row = element('p');
+  const message = element('span', '');
+  message.setAttribute('role', 'status');
+  const buttons = build.promotions.map(name => {
+    const button = element('button', '', 'Promote: ' + name);
+    button.type = 'button';
+    button.title = 'Release this build without building it again';
+    button.dataset.focus = build.run.ID + '/promote/' + name;
+    button.addEventListener('click', async () => {
+      const version = build.run.Version ? ' as version ' + build.run.Version : '';
+      if (!window.confirm('Release build ' + build.run.ID + version + ' with the promotion "' + name + '"?\n\n' +
+          'It is signed for release and published. A released version is locked: it can never be released from another commit.')) return;
+      for (const other of buttons) other.disabled = true;
+      message.className = 'metadata';
+      message.textContent = ' Checking whether it can be promoted...';
+      try {
+        const response = await fetch('__BASE_PATH__/api/promotions', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({run_id: build.run.ID, promotion: name})
+        });
+        if (!response.ok) throw new Error((await response.text()).trim() || 'Request failed (' + response.status + ')');
+        message.textContent = ' Queued. The promotion is a build of its own, listed with the builds of this commit.';
+        document.dispatchEvent(new Event('promotion-queued'));
+      } catch (cause) {
+        message.className = 'build-error';
+        message.textContent = ' Not promoted: ' + cause.message;
+      }
+      for (const other of buttons) other.disabled = false;
+    });
+    return button;
+  });
+  for (const button of buttons) row.append(button, ' ');
+  row.append(message);
+  return row;
+}
+
 function buildCard(build, linkToPage) {
   const card = element('article');
   const heading = element('h3');
@@ -352,7 +394,16 @@ function buildCard(build, linkToPage) {
     'Trigger: ' + build.run.Trigger +
     ' | Attempts: ' + build.run.Attempts + (times ? ' | ' + times : ''));
   card.append(heading, source, metadata);
-  if (build.run.ReusedRun && build.run.Status === 'failed') {
+  if (build.run.Promotion) {
+    const promoted = element('p', '', 'Promotion "' + build.run.Promotion + '" of build ');
+    promoted.append(runLink(build.run.PromotedRun));
+    card.append(promoted);
+  }
+  if (build.run.ReusedRun && build.run.Promotion) {
+    const repeated = element('p', 'metadata', 'Nothing was run: ');
+    repeated.append(runLink(build.run.ReusedRun), ' had promoted that build the same way.');
+    card.append(repeated);
+  } else if (build.run.ReusedRun && build.run.Status === 'failed') {
     const repeated = element('p', 'metadata', 'Not run: the same inputs already failed in ');
     repeated.append(runLink(build.run.ReusedRun), '.');
     card.append(repeated);
@@ -368,7 +419,7 @@ function buildCard(build, linkToPage) {
     const summary = failureSummary(build.run.Failure);
     card.append(interrupted ? element('p', '', summary[0].toUpperCase() + summary.slice(1)) :
       element('p', 'build-error', 'Failure: ' + summary),
-      element('p', 'metadata', failureAdvice(build.run.Failure)));
+      element('p', 'metadata', failureAdvice(build.run)));
     if (build.run.Failure.excerpt) {
       const output = element('details');
       output.append(element('summary', '', interrupted ? 'End of the output' : 'End of the failed output'), element('pre', '', build.run.Failure.excerpt));
@@ -381,6 +432,8 @@ function buildCard(build, linkToPage) {
       ' built the same inputs successfully, so this failure did not come from the inputs.');
     card.append(passed);
   }
+  if (build.promotions) card.append(promotionControls(build));
+  if (build.promotion_error) card.append(element('p', 'build-error', 'Promotions are unavailable: ' + build.promotion_error));
   if (build.link_error) card.append(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
   if (build.run.Error && !interrupted) card.append(element('p', 'build-error', 'Build error: ' + build.run.Error));
   if (build.run.EffectiveIdentity) card.append(element('p', '', 'Effective identity: ' + build.run.EffectiveIdentity));

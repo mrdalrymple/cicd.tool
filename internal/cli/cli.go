@@ -49,6 +49,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runRepo(args[1:], workspace, out, lookup)
 	case "run":
 		return runBuild(args[1:], workspace, out, lookup)
+	case "promote":
+		return runPromote(args[1:], workspace, out, lookup)
 	case "package":
 		return runPackage(args[1:], workspace, out, lookup)
 	case "secret":
@@ -313,26 +315,9 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		return err
 	}
 	defer store.Close()
-	git := newGit(workspace, images, lookup, store, out)
-	service := build.Service{
-		Images:    images,
-		Policies:  images,
-		Workspace: workspace,
-		Store:     store,
-		Git:       git,
-		Docker:    newExecutionBackend(cfg, func() { fmt.Fprintln(out, "[run] Docker daemon is unavailable; attempting to start it.") }),
-		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
-		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
-		// Credentials are resolved from the control repo only for stages that ask.
-		Credentials:       liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
-		Signing:           images,
-		SignerCredentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
-		Registry:          registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
-		Summary:           newSummaryRecorder(store, cfg, images, out, "[run]"),
-		ImageUses:         store,
-	}
+	service := newBuildService(cfg, workspace, store, images, lookup, out, "[run]")
 	if !isFullCommitSHA(commit) {
-		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)
+		resolved, err := newGit(workspace, images, lookup, store, out).ResolveRef(context.Background(), repositoryURL, commit)
 		if err != nil {
 			return err
 		}
@@ -341,7 +326,7 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	run, err := runInline(ctx, &service, store, build.TriggerRequest{
+	run, err := runInline(ctx, service, store, build.TriggerRequest{
 		RepositoryURL: repositoryURL, Commit: commit, Trigger: "manual", RebuildReason: rebuildReason,
 	})
 	if run.ID != "" {
@@ -357,6 +342,30 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		return err
 	}
 	return nil
+}
+
+// newBuildService returns the service that builds and promotes in this process.
+// prefix starts the lines it writes about what it does by itself.
+func newBuildService(cfg config.Config, workspace string, store *localdata.Store, control controlSettings, lookup config.LookupEnv, out io.Writer, prefix string) *build.Service {
+	return &build.Service{
+		Workspace: workspace,
+		Store:     store,
+		Git:       newGit(workspace, control, lookup, store, out),
+		Docker: newExecutionBackend(cfg, func() {
+			fmt.Fprintln(out, prefix+" Docker daemon is unavailable; attempting to start it.")
+		}),
+		Images:    control,
+		Policies:  control,
+		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
+		// Credentials are resolved from the control repo only for stages that ask.
+		Credentials:       liveCredentials(workspace, control, lookup, auditRecorder(store, out)),
+		Signing:           control,
+		SignerCredentials: liveCredentials(workspace, control, lookup, auditRecorder(store, out)),
+		Registry:          registryLogins{liveCredentials(workspace, control, lookup, auditRecorder(store, out))},
+		Summary:           newSummaryRecorder(store, cfg, control, out, prefix),
+		ImageUses:         store,
+	}
 }
 
 // printFailureAdvice says what kind of failure a run had and how to run it
@@ -477,7 +486,12 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 		if run.Version != "" {
 			fmt.Fprintf(out, "  version: %s\n", run.Version)
 		}
-		if run.ReusedRun != "" && run.Status == "failed" {
+		if run.Promotion != "" {
+			fmt.Fprintf(out, "  promotion: %s of run %s\n", run.Promotion, run.PromotedRun)
+		}
+		if run.ReusedRun != "" && run.Promotion != "" {
+			fmt.Fprintf(out, "  reused: run %s had promoted that build the same way; nothing was run\n", run.ReusedRun)
+		} else if run.ReusedRun != "" && run.Status == "failed" {
 			fmt.Fprintf(out, "  repeated: run %s failed with the same inputs; nothing was run\n", run.ReusedRun)
 		} else if run.ReusedRun != "" {
 			fmt.Fprintf(out, "  reused: run %s (same inputs; nothing was built)\n", run.ReusedRun)
@@ -500,7 +514,7 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 		for _, stage := range stages {
 			fmt.Fprintf(out, "  %s\t%s\t%s\n", stage.Name, stage.Status, stage.OutputHash)
 			if stage.KeptFrom != "" {
-				fmt.Fprintf(out, "    kept: ran in run %s, which was interrupted\n", stage.KeptFrom)
+				fmt.Fprintf(out, "    kept: ran in run %s\n", stage.KeptFrom)
 			}
 			if stage.Error != "" {
 				fmt.Fprintf(out, "    error: %s\n", stage.Error)
@@ -879,6 +893,7 @@ func printUsage(out io.Writer) {
   `+product.Name+` -w <workspace> repo <add|refresh|list> [github-url]
   `+product.Name+` -w <workspace> run <repository-url> <ref> [--rebuild <reason>]
   `+product.Name+` -w <workspace> runs [run-id]
+  `+product.Name+` -w <workspace> promote <run-id> <promotion>
   `+product.Name+` -w <workspace> package <list|label|transfer>
   `+product.Name+` -w <workspace> secret <set|delete|list>
   `+product.Name+` -w <workspace> maintenance run
@@ -897,6 +912,7 @@ Commands:
   repo         Add Git repositories and refresh branches and head commits using Git
   run          Build a branch, tag, HEAD, or commit of a repository in local Docker
   runs         List, delete, or clear completed run history and stored artifacts
+  promote      Release a finished build, signed with another profile, without building it again
   package      List published packages, label them, or transfer ownership
   secret       Set, delete or list credential values in the encrypted workspace store
   maintenance  Clean up data past its retention once (serve does it daily)

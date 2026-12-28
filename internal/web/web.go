@@ -39,6 +39,12 @@ type Queue interface {
 	DismissBlockedBuild(context.Context, string, string) (bool, error)
 }
 
+// Promotions says which promotions exist, and whether a build can take one.
+type Promotions interface {
+	PromotionNames() ([]string, error)
+	CheckPromotion(ctx context.Context, runID, name string) (build.TriggerRequest, error)
+}
+
 // SourceLinks addresses commit pages on the services hosting repositories.
 type SourceLinks interface {
 	// CommitURL returns "" for a host without a known page format.
@@ -66,6 +72,8 @@ type Handler struct {
 	Policies PackagePolicies
 	// Conversions bounds the zips made for downloads at once; nil does not.
 	Conversions *packagestore.Limiter
+	// Promotions is optional; without it the pages offer no promotions.
+	Promotions Promotions
 	// Credentials is optional; without it the credentials page is not found.
 	Credentials Credentials
 	// ShowCredentials adds the credentials tab to a server that does not serve
@@ -170,6 +178,8 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		h.runDetail(writer, request)
 	case request.URL.Path == "/api/builds" && request.Method == http.MethodPost:
 		h.build(writer, request)
+	case request.URL.Path == "/api/promotions" && request.Method == http.MethodPost:
+		h.promote(writer, request)
 	case request.URL.Path == "/api/builds/blocked" && request.Method == http.MethodGet:
 		h.blockedBuilds(writer, request)
 	case request.URL.Path == "/api/builds/blocked/retry" && request.Method == http.MethodPost && h.Queue != nil:

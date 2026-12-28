@@ -524,6 +524,11 @@ func serveMux(
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {
 			handler.Links = controlRepository
+			handler.Promotions = pagePromotions{control: controlRepository, Service: &build.Service{
+				Workspace: workspace, Store: store, Git: repositoryGit, Signing: controlRepository,
+				Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+				Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
+			}}
 		}
 		return handler
 	}
@@ -740,23 +745,7 @@ func runWorkerService(
 	lookup config.LookupEnv,
 	out io.Writer,
 ) error {
-	service := &build.Service{
-		Workspace: workspace,
-		Store:     store,
-		Git:       newGit(workspace, images, lookup, store, out),
-		Docker:    newExecutionBackend(cfg, func() { fmt.Fprintln(out, "[worker] Docker daemon is unavailable; attempting to start it.") }),
-		Images:    images,
-		Policies:  images,
-		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
-		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
-		// Credentials are resolved from the control repo only for stages that ask.
-		Credentials:       liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
-		Signing:           images,
-		SignerCredentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
-		Registry:          registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
-		Summary:           newSummaryRecorder(store, cfg, images, out, "[worker]"),
-		ImageUses:         store,
-	}
+	service := newBuildService(cfg, workspace, store, images, lookup, out, "[worker]")
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup
 	workers.Add(1)

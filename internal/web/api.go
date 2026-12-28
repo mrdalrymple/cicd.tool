@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -349,6 +350,49 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 		}
 		triggerRequest.RebuildReason = reason
 	}
+	h.enqueue(writer, request, triggerRequest)
+}
+
+// promote queues the promotion of a finished build, after checking that it can
+// be promoted, so that whoever asks learns at once why it cannot.
+func (h Handler) promote(writer http.ResponseWriter, request *http.Request) {
+	if h.Queue == nil || h.Promotions == nil {
+		http.Error(writer, "promotions are not configured", http.StatusNotImplemented)
+		return
+	}
+	// A page of another site can send a form to a local server, but not JSON
+	// under its own content type. A release deserves that much.
+	if media, _, err := mime.ParseMediaType(request.Header.Get("Content-Type")); err != nil || media != "application/json" {
+		http.Error(writer, "the request must be application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	var input struct {
+		RunID     string `json:"run_id"`
+		Promotion string `json:"promotion"`
+	}
+	if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
+		http.Error(writer, "invalid JSON request", http.StatusBadRequest)
+		return
+	}
+	if input.RunID == "" || input.Promotion == "" {
+		http.Error(writer, "run_id and promotion are required", http.StatusBadRequest)
+		return
+	}
+	triggerRequest, err := h.Promotions.CheckPromotion(request.Context(), input.RunID, input.Promotion)
+	if err != nil {
+		status := http.StatusInternalServerError
+		// The control repo not defining the certificate is also for the user to fix.
+		if errors.Is(err, build.ErrPromotionRefused) || errors.Is(err, build.ErrInfrastructureUnavailable) {
+			status = http.StatusUnprocessableEntity
+		}
+		http.Error(writer, err.Error(), status)
+		return
+	}
+	triggerRequest.Trigger = "web"
+	h.enqueue(writer, request, triggerRequest)
+}
+
+func (h Handler) enqueue(writer http.ResponseWriter, request *http.Request, triggerRequest build.TriggerRequest) {
 	added, err := h.Queue.EnqueueBuild(request.Context(), triggerRequest, h.QueueLimit)
 	if err != nil {
 		status := http.StatusInternalServerError

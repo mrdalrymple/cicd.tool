@@ -533,6 +533,7 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 		"/api/runs":                       "get",
 		"/api/runs/{runId}":               "get",
 		"/api/builds":                     "post",
+		"/api/promotions":                 "post",
 		"/api/status":                     "get",
 		"/api/scheduler/cancel":           "post",
 		"/api/reliability/settings":       "get",

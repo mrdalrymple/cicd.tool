@@ -90,11 +90,13 @@ type versionDetail struct {
 	Storage string `json:"storage"`
 	RunID   string `json:"run_id"`
 	// RunExists is false when the producing build's record was deleted.
-	RunExists bool                    `json:"run_exists"`
-	Files     []packagestore.File     `json:"files"`
-	Consumers []build.PackageConsumer `json:"consumers"`
-	Page      pageInfo                `json:"consumer_page"`
-	LinkError string                  `json:"link_error,omitempty"`
+	RunExists bool                `json:"run_exists"`
+	Files     []packagestore.File `json:"files"`
+	// PromotedFrom is what a released version was promoted from, and by what.
+	PromotedFrom []packagestore.Origin   `json:"promoted_from,omitempty"`
+	Consumers    []build.PackageConsumer `json:"consumers"`
+	Page         pageInfo                `json:"consumer_page"`
+	LinkError    string                  `json:"link_error,omitempty"`
 }
 
 // labelsOf returns the labels pointing at an entry, in order.
@@ -244,7 +246,7 @@ func (h Handler) versionDetail(ctx context.Context, name, entryName string, page
 	detail := versionDetail{
 		packageVersion: h.packageVersion(entry, summary.Labels), LinkError: h.linkError(), Name: name, Repository: entry.Repository, RunID: entry.RunID,
 		Storage: cmp.Or(entry.Archive, packagestore.MethodNone),
-		Files:   entry.Files, Page: pageInfo{Page: page, PageSize: pageSize},
+		Files:   entry.Files, PromotedFrom: entry.PromotedFrom, Page: pageInfo{Page: page, PageSize: pageSize},
 	}
 	if entry.RunID != "" {
 		runs, err := h.Store.Runs(ctx, entry.RunID)
