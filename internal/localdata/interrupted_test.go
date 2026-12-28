@@ -41,17 +41,17 @@ func TestCloseInterruptedEndsTheRunAndItsStageAndKeepsLogs(t *testing.T) {
 	if err != nil || len(closed) != 1 || closed[0].ID != "crashed" {
 		t.Fatalf("closed %+v, err = %v; want the crashed run", closed, err)
 	}
-	// A closed run is found like any other failed run of its inputs.
+	// A closed run is found like any other finished run of its inputs.
 	found, err := store.Outcomes(ctx, "sha256:1")
-	if err != nil || len(found) != 1 || !found[0].FinishedAt.Equal(at) {
+	if err != nil || len(found) != 1 || found[0].Status != build.StatusInterrupted || !found[0].FinishedAt.Equal(at) {
 		t.Fatalf("outcomes = %+v, err = %v", found, err)
 	}
-	if failure := found[0].Failure; failure == nil || failure.Kind != build.FailureKilled || failure.Stage != "test" || failure.Phase != "stage_run" {
-		t.Fatalf("failure = %+v, want killed in test's steps", failure)
+	if failure := found[0].Failure; failure == nil || failure.Kind != build.FailureInterrupted || failure.Stage != "test" || failure.Phase != "stage_run" {
+		t.Fatalf("failure = %+v, want interrupted in test's steps", failure)
 	}
 	stages, err := store.Stages(ctx, "crashed")
-	if err != nil || stages[0].Status != "succeeded" || stages[0].KeptFrom != "earlier" || stages[1].KeptFrom != "" || stages[1].Status != "failed" ||
-		!stages[1].FinishedAt.Equal(at) || stages[1].Phases[1].Status != "failed" {
+	if err != nil || stages[0].Status != "succeeded" || stages[0].KeptFrom != "earlier" || stages[1].KeptFrom != "" || stages[1].Status != build.StatusInterrupted ||
+		!stages[1].FinishedAt.Equal(at) || stages[1].Phases[1].Status != build.StatusInterrupted {
 		t.Fatalf("stages = %+v, err = %v", stages, err)
 	}
 	logs, _, err := store.StageLogs(ctx, "crashed", "test")

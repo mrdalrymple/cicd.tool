@@ -213,3 +213,29 @@ func (e *fakeExecutor) TriggerRequest(ctx context.Context, request build.Trigger
 	}
 	return build.Run{Status: "succeeded"}, e.buildErr
 }
+
+type cancellingQueue struct{ fakeQueue }
+
+func (*cancellingQueue) RenewBuildLease(context.Context, localdata.BuildJob, time.Duration) (bool, bool, error) {
+	return true, true, nil
+}
+
+func TestHoldTellsARequestedCancellationFromAShutdown(t *testing.T) {
+	cause := func(ctx context.Context, queue Renewer) (cause error) {
+		if err := Hold(ctx, queue, localdata.BuildJob{}, time.Second, func(ctx context.Context) {
+			<-ctx.Done()
+			cause = context.Cause(ctx)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return cause
+	}
+	if got := cause(context.Background(), &cancellingQueue{}); !errors.Is(got, build.ErrCancelled) {
+		t.Errorf("a requested cancellation has cause %v", got)
+	}
+	stopping, stop := context.WithCancel(context.Background())
+	stop()
+	if got := cause(stopping, &fakeQueue{}); errors.Is(got, build.ErrCancelled) {
+		t.Errorf("a shutdown has cause %v", got)
+	}
+}

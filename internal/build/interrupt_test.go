@@ -52,24 +52,36 @@ func (f *reuseFixture) interrupt(t *testing.T, command string, status int) Run {
 }
 
 func TestAnInterruptedBuildRecordsHowItsStagesEnded(t *testing.T) {
-	// Whatever the step reports while it is being stopped, the build was killed.
+	// Whatever the step reports while it is being stopped, it did not fail.
 	for name, status := range map[string]int{"engine call cancelled": -1, "step exits 1": 1, "step terminated": 143} {
 		t.Run(name, func(t *testing.T) {
 			f := newInterruptFixture(t)
 			run := f.interrupt(t, "build", status)
 			recorded := f.store.runs[run.ID]
-			if recorded.Status != "failed" || recorded.Failure == nil || recorded.Failure.Kind != FailureKilled ||
+			if recorded.Status != StatusInterrupted || recorded.Failure == nil || recorded.Failure.Kind != FailureInterrupted || recorded.Error != InterruptedMessage ||
 				recorded.Failure.Stage != "build" || recorded.Failure.Phase != "stage_run" {
-				t.Fatalf("run = %+v failure = %+v, want killed in build's steps", recorded, recorded.Failure)
+				t.Fatalf("run = %+v failure = %+v, want interrupted in build's steps", recorded, recorded.Failure)
 			}
 			stopped, skipped := f.store.history[run.ID]["build"], f.store.history[run.ID]["installer"]
-			if stopped.Status != "failed" || stopped.FinishedAt.IsZero() || stopped.Phases[2].Status != "failed" {
-				t.Fatalf("interrupted stage = %+v, want it failed", stopped)
+			if stopped.Status != StatusInterrupted || stopped.FinishedAt.IsZero() || stopped.Phases[2].Status != StatusInterrupted {
+				t.Fatalf("interrupted stage = %+v, want it interrupted", stopped)
 			}
 			if skipped.Status != "skipped" {
 				t.Fatalf("later stage = %+v, want it skipped", skipped)
 			}
 		})
+	}
+}
+
+func TestACancelledBuildFailsAndIsNotCalledInterrupted(t *testing.T) {
+	f := newInterruptFixture(t)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	f.docker.failStage, f.docker.failStatus = "build", 143
+	f.docker.onRun = func(string) { cancel(ErrCancelled) }
+	run, err := f.service.Trigger(ctx, f.repo.URL, f.commit, "manual")
+	if err == nil || run.Status != "failed" || run.Failure == nil || run.Failure.Kind != FailureKilled ||
+		f.store.history[run.ID]["build"].Status != "failed" {
+		t.Fatalf("run = %+v failure = %+v, %v; want failed and killed", run, run.Failure, err)
 	}
 }
 
@@ -90,8 +102,8 @@ func TestTriggerClosesARunLeftByACrash(t *testing.T) {
 	}
 	next := f.trigger(t)
 	closed := f.store.runs["crashed"]
-	if closed.Status != "failed" || closed.Failure.Kind != FailureKilled || f.store.history["crashed"]["build"].Status != "failed" {
-		t.Fatalf("crashed run = %+v, want it closed as killed", closed)
+	if closed.Status != StatusInterrupted || closed.Failure.Kind != FailureInterrupted || f.store.history["crashed"]["build"].Status != StatusInterrupted {
+		t.Fatalf("crashed run = %+v, want it closed as interrupted", closed)
 	}
 	if f.store.runs["other"].Status != "running" || next.Status != "succeeded" {
 		t.Fatalf("other = %+v next = %+v", f.store.runs["other"], next)
@@ -149,6 +161,12 @@ func TestARetryKeepsTheFinishedStagesOfAnInterruptedBuild(t *testing.T) {
 			if count.Key.Stage == "build" && count.Key.StepKey == "" && count.Runs > 0 {
 				counted++
 			}
+		}
+	}
+	// A restart says nothing about how reliable the build is.
+	for _, summary := range recorder.runs {
+		if summary.Failure != nil {
+			t.Fatalf("an interruption was counted as a failure: %+v", summary)
 		}
 	}
 	if counted != 1 {

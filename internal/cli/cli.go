@@ -362,7 +362,11 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 // for a failure of the pipeline's own steps, which a plain run would only
 // repeat.
 func printFailureAdvice(out io.Writer, workspace, repositoryURL string, run build.Run) {
-	fmt.Fprintf(out, "Failure: %s\n", run.Failure.Summary())
+	if run.Failure.Kind == build.FailureInterrupted {
+		fmt.Fprintf(out, "Stopped: %s\n", run.Failure.Summary())
+	} else {
+		fmt.Fprintf(out, "Failure: %s\n", run.Failure.Summary())
+	}
 	command := fmt.Sprintf("%s -w %q run %s %s", product.Name, workspace, repositoryURL, run.Commit)
 	switch run.Failure.Kind {
 	case build.FailureBuild:
@@ -370,6 +374,9 @@ func printFailureAdvice(out io.Writer, workspace, repositoryURL string, run buil
 		fmt.Fprintln(out, "Fix the code and push a new commit, or, if the failure did not come from the code (a flaky test,")
 		fmt.Fprintln(out, "a failed download, a server the build depends on), build it again with a reason:")
 		fmt.Fprintf(out, "  %s --rebuild \"<what went wrong>\"\n", command)
+	case build.FailureInterrupted:
+		fmt.Fprintln(out, "The build was stopped before it finished. Run it again to continue; stages that had finished are kept:")
+		fmt.Fprintf(out, "  %s\n", command)
 	default:
 		fmt.Fprintln(out, "This failure did not come from the build's own steps, so running it again may pass:")
 		fmt.Fprintf(out, "  %s\n", command)
@@ -473,7 +480,9 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 		if run.RebuildReason != "" {
 			fmt.Fprintf(out, "  rebuild: %s\n", run.RebuildReason)
 		}
-		if run.Failure != nil {
+		if run.Failure != nil && run.Failure.Kind == build.FailureInterrupted {
+			fmt.Fprintf(out, "  %s\n", run.Failure.Summary())
+		} else if run.Failure != nil {
 			fmt.Fprintf(out, "  failure: %s\n", run.Failure.Summary())
 		}
 		if run.PassedOnRetry != "" {

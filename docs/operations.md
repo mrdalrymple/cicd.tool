@@ -349,13 +349,13 @@ The server can be stopped or upgraded at any time; nothing has to be drained fir
 | --- | --- | --- |
 | The job | Goes back to the queue at once | Goes back to the queue when its two-minute lease expires |
 | Starts again | As soon as a worker is running | After the lease expires |
-| The interrupted run | Recorded as failed, kind `killed` | Shows as running until the commit is built again, then recorded as failed, kind `killed` |
+| The interrupted run | Shows as `interrupted` | Shows as running until the commit is built again, then as `interrupted` |
 
 - **The build continues.** The retry is a new run that keeps the stages that had finished and starts at the first one that had not. That stage runs again from its first step. The build page and `cicd runs` say which run a kept stage ran in; its logs stay there.
 - **When a finished stage runs again:** if its stored outputs are missing or changed (the stage's log says so), together with every stage after it. A rebuild with a reason also runs everything, even if the rebuild itself was interrupted.
-- **Any `killed` run counts as interrupted,** so a build that was cancelled, or whose step ran out of memory, is continued in the same way.
+- **A `killed` build is continued in the same way** when you build it again: one that was cancelled, or whose step ran out of memory. It shows as failed. Interruptions recorded before the `interrupted` status existed also show as failed, kind `killed`.
 - **Side effects can happen twice** in the stage that was interrupted. A stage that deploys or uploads something must be safe to repeat.
-- **An interruption is not a build failure.** It never makes the commit count as already failed, so the retry does build.
+- **An interruption is not a failure.** It never makes the commit count as already failed, so the retry does build, and the reliability summary does not count it as a failure.
 - **`cicd run` is different.** It builds in your terminal, so nothing retries it. Run it again and it continues; after a crash, wait two minutes for the lease to expire.
 - **There is no drain mode** that finishes running builds and takes no new ones, and no page or API to ask for one.
 
@@ -520,13 +520,14 @@ Every package the build publishes takes its version, so leave `version` out of `
 
 A build of inputs that already built successfully is not built again. When a trigger's effective identity (the commit, its version and the digests of the packages it consumes) matches an earlier succeeded build, the new run reuses that build's packages: it runs no stages and finishes at once, and if the commit is now the default branch's head it moves the version labels to the earlier packages. The build page and `cicd runs` show which run was reused. A build whose packages are no longer in the package store is not reused; the commit builds again. A changed dependency makes a new identity, so the commit builds again.
 
-Every failed build records a kind of failure:
+Every failed or interrupted build records what kind of end it had:
 
 | Kind | What failed | A new trigger of the same inputs |
 | --- | --- | --- |
 | `build` | the pipeline's own work: a step exited non-zero, a declared output or package file is missing, the pipeline is invalid | records the same failure again without running (`repeated` in `cicd runs`) |
 | `infrastructure` | the tool or what it runs on: the engine, an image build or pull, copying files, the package store, Git | builds again |
 | `killed` | a step ended by a signal (exit status above 128, such as 137 out of memory), or the build was cancelled | builds again |
+| `interrupted` | nothing: the server or the `cicd run` command stopped before the build finished, so its status is `interrupted`, not `failed` | continues (see [Stopping and upgrading](#stopping-and-upgrading)) |
 
 A failure records the stage, the phase, the step number and command, the exit status and the end of the output. Linux stages locate the failed step; a Windows stage's failure is not located to a step, so it counts as `infrastructure`. A step that sets its own `EXIT` trap hides which step failed. A build failure that a later build of the same inputs passed is marked **passed on retry**, with a link to that build.
 

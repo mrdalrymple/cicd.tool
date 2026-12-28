@@ -27,10 +27,37 @@ const (
 	// A rerun may pass, so it never counts.
 	FailureInfrastructure = "infrastructure"
 	// FailureKilled is a step ended by a signal (exit status above 128, such as
-	// 137 when it runs out of memory), or a build that was cancelled. It never
-	// counts.
+	// 137 when it runs out of memory), or a build that someone cancelled. It
+	// never counts.
 	FailureKilled = "killed"
+	// FailureInterrupted is a build whose server or command stopped before it
+	// finished: a restart, an upgrade or a crash. Its run has the status
+	// StatusInterrupted instead of failed. It never counts.
+	FailureInterrupted = "interrupted"
 )
+
+// StatusInterrupted is the status of a run, stage and phase that stopped with
+// the server or command running them. They did not fail, and a retry continues.
+const StatusInterrupted = "interrupted"
+
+// ErrCancelled is the cause of a build context cancelled because someone asked
+// to cancel the build, which tells it from a server that is stopping.
+var ErrCancelled = errors.New("the build was cancelled")
+
+// interrupted reports whether a build's context ended without a request to
+// cancel the build.
+func interrupted(ctx context.Context) bool {
+	return ctx.Err() != nil && !errors.Is(context.Cause(ctx), ErrCancelled)
+}
+
+// unsuccessful is the status and error of a run, stage or phase that ended with
+// an error.
+func unsuccessful(ctx context.Context, err error) (status, message string) {
+	if interrupted(ctx) {
+		return StatusInterrupted, InterruptedMessage
+	}
+	return "failed", err.Error()
+}
 
 // Failure describes why a run failed, for people deciding what to do next and
 // for later analysis of failures that a rerun overturned.
@@ -68,6 +95,9 @@ func (f Failure) Summary() string {
 		where = append(where, "exit status "+strconv.Itoa(f.ExitStatus))
 	}
 	text := f.Kind + " failure"
+	if f.Kind == FailureInterrupted {
+		text = f.Kind
+	}
 	if len(where) > 0 {
 		text += " in " + strings.Join(where, ", ")
 	}
@@ -111,8 +141,14 @@ func classifyFailure(ctx context.Context, err error) Failure {
 			// Stopping the build is what made the stage fail, whatever the
 			// stage reported; it says nothing about the inputs.
 			failure.Kind = FailureKilled
+			if interrupted(ctx) {
+				failure.Kind = FailureInterrupted
+			}
 		}
 		return failure
+	}
+	if interrupted(ctx) {
+		return Failure{Kind: FailureInterrupted}
 	}
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return Failure{Kind: FailureKilled}
@@ -133,7 +169,7 @@ func locateFailure(err error, stage *StageRun) error {
 	}
 	marked.failure.Stage = stage.Name
 	for _, phase := range stage.Phases {
-		if phase.Status == "failed" {
+		if phase.Status == "failed" || phase.Status == StatusInterrupted {
 			marked.failure.Phase = phase.Name
 			marked.failure.Excerpt = excerpt(stage.Logs[phase.Name])
 			break

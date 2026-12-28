@@ -771,7 +771,7 @@ func (*memoryStore) IndexPackage(context.Context, packagestore.Package) error { 
 func (s *memoryStore) Outcomes(_ context.Context, identity string) ([]Run, error) {
 	var built []Run
 	for _, run := range s.runs {
-		if identity != "" && run.BaseIdentity == identity && (run.Status == "succeeded" || run.Status == "failed") && run.ReusedRun == "" {
+		if identity != "" && run.BaseIdentity == identity && (run.Status == "succeeded" || run.Status == "failed" || run.Status == StatusInterrupted) && run.ReusedRun == "" {
 			built = append(built, run)
 		}
 	}
@@ -845,11 +845,11 @@ func (s *memoryStore) CloseInterrupted(_ context.Context, repositoryID, commit s
 		if run.Repository != repositoryID || run.Commit != commit || run.Status != "running" {
 			continue
 		}
-		run.Status, run.FinishedAt, run.Error, run.ReusedRun = "failed", at, InterruptedMessage, ""
-		run.Failure = &Failure{Kind: FailureKilled}
+		run.Status, run.FinishedAt, run.Error, run.ReusedRun = StatusInterrupted, at, InterruptedMessage, ""
+		run.Failure = &Failure{Kind: FailureInterrupted}
 		for name, stage := range s.history[id] {
 			if stage.Status == "running" {
-				stage.Status, stage.FinishedAt, stage.Error = "failed", at, InterruptedMessage
+				stage.Status, stage.FinishedAt, stage.Error = StatusInterrupted, at, InterruptedMessage
 				run.Failure.Stage = name
 				s.history[id][name] = stage
 			}

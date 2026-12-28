@@ -165,8 +165,8 @@ type Renewer interface {
 // the job. It returns ErrLeaseLost or the renewal error in those cases, after
 // work has returned.
 func Hold(ctx context.Context, queue Renewer, job localdata.BuildJob, leaseDuration time.Duration, work func(context.Context)) error {
-	buildContext, cancelBuild := context.WithCancel(ctx)
-	defer cancelBuild()
+	buildContext, cancelBuild := context.WithCancelCause(ctx)
+	defer cancelBuild(nil)
 	stopHeartbeat := make(chan struct{})
 	heartbeatDone := make(chan struct{})
 	heartbeatErrors := make(chan error, 1)
@@ -190,16 +190,16 @@ func Hold(ctx context.Context, queue Renewer, job localdata.BuildJob, leaseDurat
 				cancel()
 				if err != nil {
 					heartbeatErrors <- fmt.Errorf("renew lease for build queue job %d: %w", job.ID, err)
-					cancelBuild()
+					cancelBuild(nil)
 					return
 				}
 				if !owned {
 					heartbeatErrors <- ErrLeaseLost
-					cancelBuild()
+					cancelBuild(nil)
 					return
 				}
 				if cancelRequested {
-					cancelBuild()
+					cancelBuild(build.ErrCancelled)
 					return
 				}
 			}

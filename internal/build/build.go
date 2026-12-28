@@ -173,7 +173,7 @@ type Run struct {
 	// RebuildReason says why someone asked for this build although the same
 	// inputs had built; empty for an ordinary build.
 	RebuildReason string
-	// Failure says why a failed run failed; nil otherwise. A run that records
+	// Failure says why a failed or interrupted run ended; nil otherwise. A run that records
 	// an earlier failure of the same inputs instead of building (ReusedRun set,
 	// status failed) carries that failure.
 	Failure *Failure `json:",omitempty"`
@@ -254,7 +254,7 @@ type Store interface {
 	Stages(context.Context, string) ([]StageRun, error)
 	ClaimDelivery(context.Context, string) (bool, error)
 	// CloseInterrupted records every run of a commit that is still marked as
-	// running, and the stage it was in, as failed and killed, and returns
+	// running, and the stage it was in, as interrupted, and returns
 	// those runs. Only the holder of the commit's build slot may call it,
 	// before recording its own run: any other running run is then dead.
 	CloseInterrupted(ctx context.Context, repositoryID, commit string, at time.Time) ([]Run, error)
@@ -562,8 +562,7 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	err = errors.Join(err, prepared.remove())
 	run.FinishedAt = s.now()
 	if err != nil {
-		run.Status = "failed"
-		run.Error = err.Error()
+		run.Status, run.Error = unsuccessful(ctx, err)
 		failure := classifyFailure(ctx, err)
 		run.Failure = &failure
 	} else {
@@ -948,7 +947,7 @@ func (s *Service) keepStages(ctx context.Context, order []string, run Run) (kept
 		return nil, nil, "", fmt.Errorf("look for an interrupted build of the same inputs: %w", err)
 	}
 	for _, candidate := range earlier {
-		if candidate.Failure == nil || candidate.Failure.Kind != FailureKilled {
+		if candidate.Failure == nil || candidate.Failure.Kind != FailureInterrupted && candidate.Failure.Kind != FailureKilled {
 			continue
 		}
 		recorded, err := s.Store.Stages(ctx, candidate.ID)
@@ -1020,8 +1019,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		outputHash, stagePath, stageErr := s.executeStage(ctx, root, checkout, repo, *run, name, stage, prepared, outputs, &stageRun)
 		stageRun.FinishedAt = s.now()
 		if stageErr != nil {
-			stageRun.Status = "failed"
-			stageRun.Error = stageErr.Error()
+			stageRun.Status, stageRun.Error = unsuccessful(ctx, stageErr)
 		} else {
 			stageRun.Status = "succeeded"
 			stageRun.OutputHash = outputHash
@@ -1038,7 +1036,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 					Status:     "skipped",
 					StartedAt:  s.now(),
 					FinishedAt: s.now(),
-					Error:      "run stopped after an earlier stage failed",
+					Error:      "run stopped after an earlier stage " + stageRun.Status,
 					Phases:     newStagePhases("skipped"),
 					Position:   position + offset + 2,
 				}
@@ -1514,8 +1512,7 @@ func (s *Service) runStagePhase(ctx context.Context, stage *StageRun, name strin
 	phase.Detail = detail
 	phase.FinishedAt = s.now()
 	if phaseErr != nil {
-		phase.Status = "failed"
-		phase.Error = phaseErr.Error()
+		phase.Status, phase.Error = unsuccessful(ctx, phaseErr)
 	} else {
 		phase.Status = "succeeded"
 	}

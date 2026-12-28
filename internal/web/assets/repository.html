@@ -118,7 +118,7 @@ async function loadBuilds(sha) {
           : 'Reused the outputs of build ' + build.run.ReusedRun + ', which built the same inputs.';
         card.append(reused);
       }
-      if (build.run.Failure) {
+      if (build.run.Failure && build.run.Status !== 'interrupted') {
         const failure = document.createElement('p');
         failure.className = 'build-error';
         failure.textContent = 'Failure kind: ' + build.run.Failure.kind +
@@ -139,8 +139,9 @@ async function loadBuilds(sha) {
       }
       if (build.run.Error) {
         const runError = document.createElement('p');
-        runError.className = 'build-error';
-        runError.textContent = 'Build error: ' + build.run.Error;
+        const interrupted = build.run.Status === 'interrupted';
+        runError.className = interrupted ? 'metadata' : 'build-error';
+        runError.textContent = (interrupted ? '' : 'Build error: ') + build.run.Error;
         card.append(runError);
       }
       if (build.run.EffectiveIdentity) {
@@ -154,7 +155,7 @@ async function loadBuilds(sha) {
         const stageList = document.createElement('div');
         for (const stage of build.stages) {
           const item = document.createElement('details');
-          item.open = stage.Status === 'failed';
+          item.open = stage.Status === 'failed' || stage.Status === 'interrupted';
           const summary = document.createElement('summary');
           summary.textContent = stage.Name + ': ' + stage.Status +
             (stage.StartedAt ? ' (started ' + new Date(stage.StartedAt).toLocaleString() +

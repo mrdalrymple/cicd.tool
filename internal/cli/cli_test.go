@@ -1120,6 +1120,9 @@ func TestFailureAdviceDependsOnTheKind(t *testing.T) {
 			t.Errorf("%s advice = %q", kind, got)
 		}
 	}
+	if got := advice(build.FailureInterrupted); !strings.Contains(got, "to continue") || strings.Contains(strings.ToLower(got), "fail") {
+		t.Errorf("interrupted advice = %q", got)
+	}
 }
 
 func TestVersionPrintsTheBuild(t *testing.T) {

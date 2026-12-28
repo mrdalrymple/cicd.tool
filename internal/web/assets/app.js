@@ -104,6 +104,7 @@ const statusShapes = {
   succeeded: '<path d="m8 12 3 3 5-6"></path>',
   failed: '<path d="m9 9 6 6M15 9l-6 6"></path>',
   running: '<path d="M12 7v5l3 2"></path>',
+  interrupted: '<path d="M10 9v6M14 9v6"></path>',
   queued: '<path d="M8 12h.01M12 12h.01M16 12h.01"></path>'
 };
 // Any other status (none, pending, skipped) shows as an empty circle.
@@ -138,14 +139,15 @@ function stageSection(title, runID, stage, phaseName) {
   summary.append(statusIcon(status));
   section.append(summary);
   const key = runID + '/' + stage.Name + '/' + phaseName;
-  section.open = openSections.has(key) ? openSections.get(key) : phaseName === 'stage_run' || status === 'failed';
+  section.open = openSections.has(key) ? openSections.get(key) : phaseName === 'stage_run' || status === 'failed' || status === 'interrupted';
   // The click comes before the section toggles.
   summary.addEventListener('click', () => openSections.set(key, !section.open));
   if (!phase) return section;
   section.append(element('p', 'metadata', phaseLabel(phase.name) +
     (timing(phase.started_at, phase.finished_at) ? ' | ' + timing(phase.started_at, phase.finished_at) : '')));
   if (phase.detail) section.append(element('p', '', phase.detail));
-  if (phase.error) section.append(element('pre', 'stage-phase-error', 'Error: ' + phase.error));
+  if (phase.error) section.append(phase.status === 'interrupted' ? element('p', 'metadata', phase.error) :
+    element('pre', 'stage-phase-error', 'Error: ' + phase.error));
   return section;
 }
 function showLogs(sections, key, stage, logs) {
@@ -179,7 +181,8 @@ async function showStage(detail, runID, stage) {
   if (times) detail.append(element('p', 'metadata', times));
   // A failed phase shows its own error; repeat the stage's only if it says more.
   const reported = (stage.Phases || []).some(phase => phase.error && (stage.Error || '').endsWith(phase.error));
-  if (stage.Error && !reported) detail.append(element('p', 'stage-phase-error', 'Stage error: ' + stage.Error));
+  if (stage.Error && !reported) detail.append(stage.Status === 'interrupted' ? element('p', 'metadata', stage.Error) :
+    element('p', 'stage-phase-error', 'Stage error: ' + stage.Error));
   if (stage.KeptFrom) {
     const kept = element('p', 'metadata', 'Kept from ');
     kept.append(runLink(stage.KeptFrom), ', an interrupted build of the same inputs. The stage did not run again; its logs are there.');
@@ -236,7 +239,7 @@ function stageBrowser(runID, stages) {
   });
   container.append(list, detail);
   select(stages.find(stage => stage.Name === selectedStages.get(runID)) ||
-    stages.find(stage => stage.Status === 'failed') ||
+    stages.find(stage => stage.Status === 'failed' || stage.Status === 'interrupted') ||
     stages.find(stage => stage.Status === 'running') || stages[0]);
   return container;
 }
@@ -304,7 +307,7 @@ function failureSummary(failure) {
     where.push(failure.phase.replaceAll('_', ' '));
   }
   if (failure.exit_status) where.push('exit status ' + failure.exit_status);
-  return failure.kind + ' failure' + (where.length ? ' in ' + where.join(', ') : '');
+  return failure.kind + (failure.kind === 'interrupted' ? '' : ' failure') + (where.length ? ' in ' + where.join(', ') : '');
 }
 
 // failureAdvice says whether running the same commit again can help.
@@ -313,6 +316,10 @@ function failureAdvice(failure) {
     return 'The build\'s own steps failed. Building this commit again records the same failure without running ' +
       'anything. Fix the code, or, if the failure did not come from the code (a flaky test, a failed download, ' +
       'a server the build depends on), use "Build again anyway" on the commit and give the reason.';
+  }
+  if (failure.kind === 'interrupted') {
+    return 'The server or command running this build stopped before it finished. The next build of this commit ' +
+      'continues it, keeping the stages that had finished. A server does that by itself when it starts again.';
   }
   if (failure.kind === 'killed') {
     return 'A step was stopped (out of memory, a signal or a cancellation). Building this commit again runs it again.';
@@ -355,12 +362,16 @@ function buildCard(build, linkToPage) {
     card.append(reused);
   }
   if (build.run.RebuildReason) card.append(element('p', 'metadata', 'Rebuilt on request: ' + build.run.RebuildReason));
+  // An interrupted build did not fail, so nothing about it is shown as an error.
+  const interrupted = build.run.Status === 'interrupted';
   if (build.run.Failure) {
-    card.append(element('p', 'build-error', 'Failure: ' + failureSummary(build.run.Failure)),
+    const summary = failureSummary(build.run.Failure);
+    card.append(interrupted ? element('p', '', summary[0].toUpperCase() + summary.slice(1)) :
+      element('p', 'build-error', 'Failure: ' + summary),
       element('p', 'metadata', failureAdvice(build.run.Failure)));
     if (build.run.Failure.excerpt) {
       const output = element('details');
-      output.append(element('summary', '', 'End of the failed output'), element('pre', '', build.run.Failure.excerpt));
+      output.append(element('summary', '', interrupted ? 'End of the output' : 'End of the failed output'), element('pre', '', build.run.Failure.excerpt));
       card.append(output);
     }
   }
@@ -371,7 +382,7 @@ function buildCard(build, linkToPage) {
     card.append(passed);
   }
   if (build.link_error) card.append(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
-  if (build.run.Error) card.append(element('p', 'build-error', 'Build error: ' + build.run.Error));
+  if (build.run.Error && !interrupted) card.append(element('p', 'build-error', 'Build error: ' + build.run.Error));
   if (build.run.EffectiveIdentity) card.append(element('p', '', 'Effective identity: ' + build.run.EffectiveIdentity));
   const packages = element('div', 'package-columns');
   packages.append(packageColumn('Package inbox', build.inbox, true),

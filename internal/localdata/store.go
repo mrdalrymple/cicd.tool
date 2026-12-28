@@ -394,7 +394,7 @@ func (s *Store) Runs(ctx context.Context, id string) ([]build.Run, error) {
 }
 
 // CloseInterrupted records the runs of a commit that are still marked as
-// running, and the stage each was in, as failed and killed, and returns them.
+// running, and the stage each was in, as interrupted, and returns them.
 // The stages' logs are left as they are. See build.Store for who may call it.
 func (s *Store) CloseInterrupted(ctx context.Context, repositoryID, commit string, at time.Time) ([]build.Run, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs
@@ -420,7 +420,7 @@ func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time
 	if err != nil {
 		return err
 	}
-	failure := build.Failure{Kind: build.FailureKilled}
+	failure := build.Failure{Kind: build.FailureInterrupted}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -433,7 +433,7 @@ func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time
 		failure.Stage = stage.Name
 		for index := range stage.Phases {
 			if phase := &stage.Phases[index]; phase.Status == "running" {
-				phase.Status, phase.FinishedAt, phase.Error = "failed", at, build.InterruptedMessage
+				phase.Status, phase.FinishedAt, phase.Error = build.StatusInterrupted, at, build.InterruptedMessage
 				failure.Phase = phase.Name
 			}
 		}
@@ -441,8 +441,8 @@ func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE stage_runs SET status='failed',finished_at=?,error=?,phases_json=?
-			WHERE run_id=? AND name=?`, timeText(at), build.InterruptedMessage, string(phases), run.ID, stage.Name); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE stage_runs SET status=?,finished_at=?,error=?,phases_json=?
+			WHERE run_id=? AND name=?`, build.StatusInterrupted, timeText(at), build.InterruptedMessage, string(phases), run.ID, stage.Name); err != nil {
 			return err
 		}
 	}
@@ -452,14 +452,14 @@ func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time
 	}
 	// A run interrupted while taking over an earlier run's outputs did not
 	// reuse them after all.
-	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status='failed',finished_at=?,error=?,failure_kind=?,failure_json=?,reused_run=''
-		WHERE id=? AND status='running'`, timeText(at), build.InterruptedMessage, failure.Kind, string(encoded), run.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,finished_at=?,error=?,failure_kind=?,failure_json=?,reused_run=''
+		WHERE id=? AND status='running'`, build.StatusInterrupted, timeText(at), build.InterruptedMessage, failure.Kind, string(encoded), run.ID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	run.Status, run.FinishedAt, run.Error, run.Failure, run.ReusedRun = "failed", at, build.InterruptedMessage, &failure, ""
+	run.Status, run.FinishedAt, run.Error, run.Failure, run.ReusedRun = build.StatusInterrupted, at, build.InterruptedMessage, &failure, ""
 	return nil
 }
 
@@ -475,7 +475,7 @@ func (s *Store) Outcomes(ctx context.Context, identity string) ([]build.Run, err
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs
-		WHERE status IN ('succeeded','failed') AND reused_run='' AND `+sameInputs+`
+		WHERE status IN ('succeeded','failed','interrupted') AND reused_run='' AND `+sameInputs+`
 		ORDER BY julianday(started_at) DESC`, identity, identity)
 	if err != nil {
 		return nil, fmt.Errorf("find builds with identity %q: %w", identity, err)
