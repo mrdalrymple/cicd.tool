@@ -138,6 +138,7 @@ signing:
     windows:
       container: { dockerfile: signers/windows/Dockerfile }
       platform: windows/amd64
+      directory: C:\files                # where the files go; optional
       command: C:\signer\sign.ps1        # reads SIGN_FILES, SIGN_CERTIFICATE, ...
     linux:
       container: { image: registry.example.com/signers/gpg:3 }
