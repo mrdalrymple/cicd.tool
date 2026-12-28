@@ -140,7 +140,7 @@ func (f *fakeCluster) exec(in io.Reader, stdout, stderr io.Writer, rest []string
 	case "sh", "powershell.exe":
 		script := command[len(command)-1]
 		if strings.Contains(script, "find . -mindepth 1 -print0") {
-			directory, _, _ := strings.Cut(strings.TrimPrefix(script, "cd "), " ")
+			directory, _, _ := strings.Cut(strings.TrimPrefix(script, "cd '"), "' && ")
 			root := f.podPath(directory)
 			if _, mark, ok := strings.Cut(script, "&& printf "); ok {
 				defer io.WriteString(stdout, mark)

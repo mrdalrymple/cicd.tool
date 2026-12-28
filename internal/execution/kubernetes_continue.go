@@ -256,7 +256,7 @@ func (p kubernetesPlatform) Launch(ctx context.Context, pod, command string, env
 	if err != nil {
 		return err
 	}
-	script := ". " + credentialsFile + "\ncd " + p.workspacePath() + "\n" + command
+	script := ". " + credentialsFile + "\ncd " + shellQuote(p.workspacePath()) + "\n" + command
 	shell := func(script string) func() error {
 		return func() error {
 			return p.reach(ctx, pod, func() error {

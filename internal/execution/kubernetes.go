@@ -445,6 +445,11 @@ func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string) (stri
 
 var envVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// shellQuote quotes text for a POSIX shell, which then reads it as written.
+func shellQuote(text string) string {
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
+}
+
 // credentialScript turns variables into `export` lines. Each value is single
 // quoted, so the shell reads it back as written.
 func credentialScript(env map[string]string) (string, error) {
@@ -461,7 +466,7 @@ func credentialScript(env map[string]string) (string, error) {
 		if strings.ContainsRune(env[name], 0) {
 			return "", fmt.Errorf("the value of %s contains a NUL byte, which an environment variable cannot hold", name)
 		}
-		script.WriteString("export " + name + "='" + strings.ReplaceAll(env[name], "'", `'\''`) + "'\n")
+		script.WriteString("export " + name + "=" + shellQuote(env[name]) + "\n")
 	}
 	return script.String(), nil
 }
@@ -489,7 +494,7 @@ func (p kubernetesPlatform) ExecEnv(ctx context.Context, pod, command string, en
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
 			"Set-Location '"+p.workspacePath()+"'\n"+command)
 	} else {
-		script := "cd " + p.workspacePath() + "\n" + command
+		script := "cd " + shellQuote(p.workspacePath()) + "\n" + command
 		if len(env) > 0 {
 			file := credentialsDir + "/env"
 			exports, err := credentialScript(env)
@@ -646,7 +651,7 @@ func (p kubernetesPlatform) listWorkspace(ctx context.Context, pod string) (name
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
 			"Set-Location '"+p.workspacePath()+"'; Get-ChildItem -Recurse -Force -Name | ForEach-Object { $_ + [char]0 }")
 	} else {
-		args = append(args, "sh", "-ec", "cd "+p.workspacePath()+" && find . -mindepth 1 -print0 && printf "+mark)
+		args = append(args, "sh", "-ec", "cd "+shellQuote(p.workspacePath())+" && find . -mindepth 1 -print0 && printf "+mark)
 	}
 	var output, stderr bytes.Buffer
 	if err := p.k.run(ctx, nil, &output, &stderr, args...); err != nil {

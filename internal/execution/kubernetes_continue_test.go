@@ -42,7 +42,7 @@ func newShellPod(t *testing.T) *shellPod {
 		t.Skip("no sh on this machine")
 	}
 	p := &shellPod{fakeCluster: newFakeCluster(t), sh: sh, state: runningPod}
-	for _, dir := range []string{controlDir, credentialsDir, "/workspace", "/inbox", "/signing"} {
+	for _, dir := range []string{controlDir, credentialsDir, "/workspace", "/inbox", "/signing files"} {
 		if err := os.MkdirAll(p.podPath(dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -459,14 +459,14 @@ func TestAPodHasASignersFilesAtItsDirectory(t *testing.T) {
 	p := newShellPod(t)
 	k := &Kubernetes{Context: "test-cluster", Namespace: "builds", PollEvery: 20 * time.Millisecond, runKubectl: p.run}
 	cluster := &Cluster{Images: noImages{}, Pods: k}
-	placed, err := cluster.ForPlatform("linux/amd64").(build.WorkspacePlacer).WithWorkspace("/signing")
+	placed, err := cluster.ForPlatform("linux/amd64").(build.WorkspacePlacer).WithWorkspace("/signing files")
 	if err != nil {
 		t.Fatal(err)
 	}
 	stage := placed.(build.StageContinuer)
 	pod, _, _ := p.start(t, stage, time.Minute)
 	container := p.manifests[0]["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
-	if mount := container["volumeMounts"].([]any)[0].(map[string]any)["mountPath"]; mount != "/signing" || container["workingDir"] != "/signing" {
+	if mount := container["volumeMounts"].([]any)[0].(map[string]any)["mountPath"]; mount != "/signing files" || container["workingDir"] != "/signing files" {
 		t.Errorf("mounted at %v, starting in %v", mount, container["workingDir"])
 	}
 	if err := stage.Launch(context.Background(), pod, `printf ' signed by %s' "$SIGN_CERTIFICATE" >> input.txt; mkdir sub; echo new > sub/.hidden`,

@@ -748,7 +748,7 @@ Credentials arrive as variables too, named as described under [Credentials](#cre
 - **The image needs the same tools as a stage image:** `sh`, `tar`, `find`, `cat`, `head`, `mv`, `sleep` and `tail`.
 - **`images.push` sends signer images to the registry too,** under `<prefix>/signers/<name>`, because the cluster has to pull them. Anyone who can read the registry can read them, so never put a secret in a signer's folder. A signer image pinned by digest is not pushed.
 - **`directory` may not contain or be inside `/run/stage-control` or `/run/stage-credentials`,** which the pod uses itself.
-- **A server that stops while files are being signed** removes the signer's pod, and the files are signed again when the build resumes. After a crash the pod is removed once the job is claimed again. The stages before it are kept.
+- **A server that stops while files are being signed** removes the signer's pod, and the files are signed again when the build resumes. After a crash the pod is removed once the job is claimed again. The stages before it are kept. A crash in the moment before the signer starts, as with any stage, can leave an idle pod that has not been given its credentials; it ends itself after 24 hours.
 
 ## Data cleanup
 
