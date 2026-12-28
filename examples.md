@@ -91,7 +91,7 @@ The image-builder backend and image cache policy, execution backend (including K
 
 ## Signing, promotion and storage policies (designed, not built)
 
-Signing is a stage of its own. It names no certificate, tool or profile; the control repo decides those. The unsigned files stay available as the `from` stage's outputs, so the same pipeline can publish both:
+Signing is a stage of its own. It names a signer that the control repo defines, but no certificate or profile. The unsigned files stay available as the `from` stage's outputs, so the same pipeline can publish both:
 
 ```yaml
 stages:
@@ -103,6 +103,7 @@ stages:
 
   sign-binaries:
     sign:
+      signer: windows         # defined in the control repo
       from: build
       files: ["*.exe"]        # passes on mytool.pdb unchanged
 
@@ -116,6 +117,7 @@ stages:
 
   sign-installer:
     sign:
+      signer: windows
       from: installer
       files: ["*.msi"]
 
@@ -127,21 +129,33 @@ packages:
         to: symbols/
 ```
 
-The control repo defines the signing profiles, which promotions exist, and the storage policies:
+The control repo defines the signers, the signing profiles, which promotions exist, and the storage policies:
 
 ```yaml
 # Control repo (sketch; every key provisional)
 signing:
+  signers:                               # how to sign
+    windows:
+      container: { dockerfile: signers/windows/Dockerfile }
+      platform: windows/amd64
+      command: C:\signer\sign.ps1        # reads SIGN_FILES, SIGN_CERTIFICATE, ...
+    linux:
+      container: { image: registry.example.com/signers/gpg:3 }
+      platform: linux/amd64
+      command: /signer/sign.sh
+      adds: ["*.asc"]                    # files it may add; none by default
   default_profile: preprod
-  profiles:
+  profiles:                              # with what, for each signer
     preprod:
-      signer: { image: registry.example.com/signers/authenticode:3 }
-      credentials: [signing/preprod-cert]
-      certificate: certs/preprod.cer     # public part only
+      windows:
+        certificate: Acme Preprod
+        public_certificate: certs/preprod.cer
+        credentials: [signing/preprod-cert]
     production:
-      signer: { dockerfile: signers/hsm-client/Dockerfile }
-      credentials: [signing/hsm-token]
-      certificate: certs/production.cer
+      windows:
+        certificate: Acme Production
+        public_certificate: certs/production.cer
+        credentials: [signing/hsm-token]
   promotions:
     production:
       profile: production
@@ -161,8 +175,8 @@ repositories:
         "release/*": durable
 ```
 
-- A signing stage passes on everything it receives from `from` and signs the files matching `files`. The tool runs the profile's signer container, not a build step, so the signing credentials never reach repository code. The control repo may override the patterns.
-- Every ordinary build signs with the default profile. The profile's certificate fingerprint and signer image digest are part of the build identity, so a renewed certificate makes a new build.
+- A signing stage passes on everything it receives from `from` and signs the files matching `files`. The tool runs the named signer's container, not a build step, so the signing credentials never reach repository code. The control repo may override the patterns.
+- Every ordinary build signs with the default profile. The certificate fingerprint and signer image digest are part of the build identity, so a renewed certificate makes a new build.
 - Promoting a build (for example `promote <run> production`, command provisional) reuses `build`'s stored outputs without compiling, signs them with the production profile, runs `installer` again on the production-signed executable, and signs the installer. It publishes `acme/mytool` with the same version under the production profile and locks that version's label. Dependencies are swapped for their production packages; if one was never promoted, the promotion stops and names it.
 - Each published version records its profile (built; always `none` until signing is). A consumer's `version: "1.4.12.7"` or `commit:` selector resolves among the packages of builds of its own kind, so ordinary builds get preprod or unsigned packages and promotions get production ones; `sha256:` is exact.
 - Builds of feature branches are stored under `scratch`. When a commit reaches `main` or a release branch, its packages move to `durable` without a rebuild, or are built again if `scratch` has already removed them.
