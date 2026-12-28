@@ -324,10 +324,12 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 		// Credentials are resolved from the control repo only for stages that ask.
-		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
-		Registry:    registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
-		Summary:     newSummaryRecorder(store, cfg, images, out, "[run]"),
-		ImageUses:   store,
+		Credentials:       liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
+		Signing:           images,
+		SignerCredentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
+		Registry:          registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
+		Summary:           newSummaryRecorder(store, cfg, images, out, "[run]"),
+		ImageUses:         store,
 	}
 	if !isFullCommitSHA(commit) {
 		resolved, err := git.ResolveRef(context.Background(), repositoryURL, commit)
@@ -647,6 +649,7 @@ func refreshConfiguredRepositories(
 type controlSettings interface {
 	build.ImageNamer
 	build.PackagePolicies
+	build.Signing
 	credentialDefiner
 	reliabilitySource
 }

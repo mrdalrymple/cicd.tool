@@ -445,25 +445,47 @@ func (r *Resolver) StageEnv(c Consumer, names []string) (map[string]string, erro
 	if r.cfg.RepoStores != nil {
 		granted = r.cfg.RepoStores(c.Repo)
 	}
+	return r.environment(c, names, "stage", func(store StoreDefinition) (string, error) {
+		if store.Use != UsePipelines {
+			return "store is internal", fmt.Errorf("credential store %q is internal and cannot be read by a pipeline", store.Name)
+		}
+		if !contains(granted, store.Name) {
+			return "repository does not name the store", fmt.Errorf("repository %q does not use credential store %q; add it to that repository's credential_stores in the control repo", c.Repo, store.Name)
+		}
+		return "", nil
+	})
+}
+
+// SignerEnv resolves the credentials the control repo gives a signer, for one
+// signing stage. The controller asks for them, not the pipeline, so they must be
+// in internal stores, which no stage can read. Like StageEnv it is all or none.
+func (r *Resolver) SignerEnv(c Consumer, names []string) (map[string]string, error) {
+	return r.environment(c, names, "signer", func(store StoreDefinition) (string, error) {
+		if store.Use != UseInternal {
+			return "store is not internal", fmt.Errorf("credential store %q is for pipelines; a signer may only read an internal store", store.Name)
+		}
+		return "", nil
+	})
+}
+
+// environment resolves credentials into environment variables for who asks.
+// allowed returns why a store may not be read, for the audit trail and as error.
+func (r *Resolver) environment(c Consumer, names []string, who string, allowed func(StoreDefinition) (string, error)) (map[string]string, error) {
 	env := map[string]string{}
 	for _, name := range names {
 		ref, err := ParseRef(name)
 		if err != nil {
 			r.record(name, c, OutcomeFailed, "malformed")
-			return nil, fmt.Errorf("stage requests %w", err)
+			return nil, fmt.Errorf("%s requests %w", who, err)
 		}
 		store, cred, err := r.find(ref)
 		if err != nil {
 			r.record(name, c, OutcomeFailed, "not defined")
-			return nil, fmt.Errorf("stage requests credential %s: %w", name, err)
+			return nil, fmt.Errorf("%s requests credential %s: %w", who, name, err)
 		}
-		if store.Use != UsePipelines {
-			r.record(name, c, OutcomeDenied, "store is internal")
-			return nil, fmt.Errorf("credential store %q is internal and cannot be read by a pipeline", ref.Store)
-		}
-		if !contains(granted, ref.Store) {
-			r.record(name, c, OutcomeDenied, "repository does not name the store")
-			return nil, fmt.Errorf("repository %q does not use credential store %q; add it to that repository's credential_stores in the control repo", c.Repo, ref.Store)
+		if detail, err := allowed(store); err != nil {
+			r.record(name, c, OutcomeDenied, detail)
+			return nil, err
 		}
 		if cred.Type == TypeFile {
 			r.record(name, c, OutcomeFailed, "file injection not built")
@@ -532,6 +554,15 @@ func (l Live) StageEnv(c Consumer, names []string) (map[string]string, error) {
 		return nil, err
 	}
 	return r.StageEnv(c, names)
+}
+
+// SignerEnv is Resolver.SignerEnv over the current configuration.
+func (l Live) SignerEnv(c Consumer, names []string) (map[string]string, error) {
+	r, err := l.resolver()
+	if err != nil {
+		return nil, err
+	}
+	return r.SignerEnv(c, names)
 }
 
 // Internal is Resolver.Internal over the current configuration.

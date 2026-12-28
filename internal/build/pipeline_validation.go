@@ -45,6 +45,9 @@ func LoadPipeline(checkout string) (*pipeline.Pipeline, []string, error) {
 	}
 
 	for name, stage := range spec.Stages {
+		if stage.Sign != nil {
+			continue
+		}
 		dockerfile := filepath.Join(checkout, filepath.FromSlash(stage.Dockerfile))
 		if info, err := os.Stat(dockerfile); err != nil {
 			if errors.Is(err, os.ErrNotExist) {

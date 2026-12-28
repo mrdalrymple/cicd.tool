@@ -674,3 +674,32 @@ func TestPushWithoutALoginUsesTheHostsDockerAndHubIsKeyedByItsIndex(t *testing.T
 		t.Error("an incomplete login was accepted")
 	}
 }
+
+func TestWithWorkspacePlacesTheFilesAndPullsPinnedImagesFirst(t *testing.T) {
+	var commands []string
+	cli := &DockerCLI{Contexts: map[string]string{"linux": "local"}, runCommand: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		command := strings.Join(args, " ")
+		commands = append(commands, command)
+		if strings.Contains(command, "context inspect") {
+			return []byte(`[{"Name":"local","Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]`), nil
+		}
+		if strings.Contains(command, " run ") {
+			return []byte("id\n"), nil
+		}
+		return nil, nil
+	}}
+	image := "example.com/signer@sha256:" + strings.Repeat("a", 64)
+	engine := dockerPlatform{cli: cli, platform: "linux/amd64"}.WithWorkspace("/files")
+	id, err := engine.Start(context.Background(), image, t.TempDir(), t.TempDir())
+	if err != nil || id != "id" {
+		t.Fatalf("container = %q, %v", id, err)
+	}
+	if _, err := engine.Exec(context.Background(), id, "sign"); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(commands, "\n")
+	pull, run := strings.Index(all, "pull --platform linux/amd64 "+image), strings.Index(all, "target=/files")
+	if pull < 0 || run < pull || strings.Count(all, "--workdir /files") != 2 || strings.Contains(all, "/workspace") {
+		t.Errorf("commands:\n%s", all)
+	}
+}

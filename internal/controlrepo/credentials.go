@@ -77,7 +77,16 @@ func validateCredentialConfig(registry *Registry) error {
 			}
 		}
 	}
+	signerCredential := func(what string, ref credentials.Ref) error {
+		return find(what, ref, credentials.TypeToken, credentials.TypeBasic)
+	}
+	if err := registry.Signing.Validate(signerCredential); err != nil {
+		return err
+	}
 	for _, registration := range registry.Repositories {
+		if err := registry.Signing.ValidateRepository(registration.Signing, signerCredential); err != nil {
+			return fmt.Errorf("repository %q: %w", registration.URL, err)
+		}
 		for _, name := range registration.CredentialStores {
 			store, ok := registry.CredentialStores[name]
 			if !ok {

@@ -39,6 +39,14 @@ type stage struct {
 	Outbox    []string  `yaml:"outbox"`
 	// Credentials names the control-repo credentials this stage asks for.
 	Credentials []string `yaml:"credentials"`
+	// Sign makes this a signing stage, which has nothing else.
+	Sign *sign `yaml:"sign"`
+}
+
+type sign struct {
+	Certificate string   `yaml:"certificate"`
+	From        string   `yaml:"from"`
+	Files       []string `yaml:"files"`
 }
 
 type Pipeline struct {
@@ -66,6 +74,18 @@ type Stage struct {
 	// control repo says what each one is and who may use it; a name never
 	// carries a value.
 	Credentials []string
+	// Sign is set for a signing stage: the tool runs a signer from the control
+	// repo on another stage's outputs, instead of steps from this repository.
+	Sign *Sign
+}
+
+// Sign is what a signing stage signs. It passes on every output of From.
+type Sign struct {
+	// Certificate is an ID that the control repo gives a meaning.
+	Certificate string
+	From        string
+	// Files are patterns relative to From's outputs, like outbox patterns.
+	Files []string
 }
 
 type Package struct {
@@ -116,6 +136,12 @@ func Load(reader io.Reader) (*Pipeline, []string, error) {
 	for name, raw := range doc.Stages {
 		if !validIdentifier(name) {
 			return nil, nil, fmt.Errorf("stage name %q must contain only letters, numbers, underscores, and hyphens", name)
+		}
+		if raw.Sign != nil {
+			result.Stages[name] = Stage{Sign: &Sign{
+				Certificate: raw.Sign.Certificate, From: raw.Sign.From, Files: append([]string(nil), raw.Sign.Files...),
+			}}
+			continue
 		}
 		stageInbox, err := parseInbox(name, raw.Inbox)
 		if err != nil {
@@ -432,6 +458,13 @@ func validateDocument(doc document) ([]string, error) {
 	images := imageNames{}
 	for _, name := range stageNames {
 		current := doc.Stages[name]
+		if current.Sign != nil {
+			if err := validateSign(name, current, doc.Stages); err != nil {
+				return nil, err
+			}
+			dependencies[name][current.Sign.From] = struct{}{}
+			continue
+		}
 		container, err := parseContainer(name, current.Container)
 		if err != nil {
 			return nil, err
@@ -507,6 +540,32 @@ func validateDocument(doc document) ([]string, error) {
 		return nil, fmt.Errorf("stage dependency cycle detected (unresolved stages: %s)", strings.Join(cycleStages, ", "))
 	}
 	return order, nil
+}
+
+// validateSign checks a signing stage. Everything about how it signs is the
+// control repo's to say, so it takes nothing but its own three keys.
+func validateSign(name string, current stage, stages map[string]stage) error {
+	if current.Container.Kind != 0 || current.Inbox.Kind != 0 || current.Steps != nil || current.Outbox != nil || current.Credentials != nil {
+		return fmt.Errorf("stage %q is a signing stage, so it cannot also set container, inbox, steps, outbox or credentials", name)
+	}
+	if !credentials.ValidID(current.Sign.Certificate) {
+		return fmt.Errorf("stage %q sign.certificate %q must be the ID of a certificate the control repo defines", name, current.Sign.Certificate)
+	}
+	if _, exists := stages[current.Sign.From]; !exists {
+		return fmt.Errorf("stage %q sign.from references unknown stage %q", name, current.Sign.From)
+	}
+	if len(current.Sign.Files) == 0 {
+		return fmt.Errorf("stage %q sign.files must list at least one file to sign", name)
+	}
+	for _, pattern := range current.Sign.Files {
+		if err := validatePipelinePath(pattern); err != nil {
+			return fmt.Errorf("stage %q sign.files path %q: %w", name, pattern, err)
+		}
+		if _, err := path.Match(pattern, ""); err != nil {
+			return fmt.Errorf("stage %q sign.files pattern %q: %w", name, pattern, err)
+		}
+	}
+	return nil
 }
 
 func parseInbox(stageName string, node yaml.Node) (map[string]string, error) {

@@ -750,10 +750,12 @@ func runWorkerService(
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
 		Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
 		// Credentials are resolved from the control repo only for stages that ask.
-		Credentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
-		Registry:    registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
-		Summary:     newSummaryRecorder(store, cfg, images, out, "[worker]"),
-		ImageUses:   store,
+		Credentials:       liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
+		Signing:           images,
+		SignerCredentials: liveCredentials(workspace, images, lookup, auditRecorder(store, out)),
+		Registry:          registryLogins{liveCredentials(workspace, images, lookup, auditRecorder(store, out))},
+		Summary:           newSummaryRecorder(store, cfg, images, out, "[worker]"),
+		ImageUses:         store,
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup

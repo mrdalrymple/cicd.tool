@@ -315,3 +315,26 @@ func TestLiveRereadsTheConfigurationOnEveryCall(t *testing.T) {
 		t.Fatalf("configuration read failure = %v", err)
 	}
 }
+
+func TestSignerEnvReadsOnlyInternalStores(t *testing.T) {
+	stores := []StoreDefinition{
+		{Name: "signing", Type: StoreBuiltin, Use: UseInternal, Credentials: map[string]Credential{"service": {Type: TypeToken}}},
+		{Name: "team", Type: StoreBuiltin, Use: UsePipelines, Credentials: map[string]Credential{"service": {Type: TypeToken}}},
+	}
+	events := &recorder{}
+	resolver, err := NewResolver(Config{Stores: stores, RepoStores: func(string) []string { return []string{"team"} }},
+		func(StoreDefinition) (SecretProvider, error) { return fakeProvider{"service/token": "value"}, nil }, events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer := Consumer{Repo: "https://github.com/acme/tool", Stage: "signed"}
+	if env, err := resolver.SignerEnv(consumer, []string{"signing/service"}); err != nil || env["SERVICE"] != "value" {
+		t.Fatalf("env = %v, %v", env, err)
+	}
+	if env, err := resolver.SignerEnv(consumer, []string{"signing/service", "team/service"}); err == nil || env != nil {
+		t.Fatalf("a pipeline store: %v, %v", env, err)
+	}
+	if last := events.events[len(events.events)-1]; last.Outcome != OutcomeDenied || last.Consumer.Stage != "signed" {
+		t.Errorf("last audit event = %+v", last)
+	}
+}

@@ -195,6 +195,12 @@ func (s *Service) pickUp(ctx context.Context, repo Repository, record DetachedSt
 	if err != nil {
 		return run, prepared, nil, err
 	}
+	for name, stage := range prepared.spec.Stages {
+		// No backend that continues stages signs, so this run should not exist.
+		if stage.Sign != nil {
+			return run, prepared, nil, gone("its pipeline has the signing stage %s, and such a build is not continued", name)
+		}
+	}
 	prepared.eventID, prepared.returns = record.EventID, true
 	if prepared.dependencies, err = s.recordedDependencies(ctx, run.ID); err != nil {
 		return run, prepared, nil, err

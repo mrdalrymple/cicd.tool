@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"app/internal/packagestore"
+	"app/internal/signing"
 )
 
 // ManifestVersion identifies the manifest layout. It is part of every
@@ -31,6 +33,9 @@ type Manifest struct {
 	// the steps see.
 	BuildVersion string               `json:"build_version,omitempty"`
 	Packages     []ManifestDependency `json:"packages,omitempty"`
+	// Signing is what the signing stages sign with; without any it is left
+	// out, so the fingerprints of other builds are unchanged.
+	Signing []ManifestSigning `json:"signing,omitempty"`
 	// Rebuild is set only on a build someone asked for again although the
 	// same inputs had built: it holds that run's own ID, so every rebuild is
 	// a distinct build that deduplication never skips. Without it the field
@@ -46,6 +51,41 @@ type ManifestDependency struct {
 	Alias   string `json:"alias"`
 	Package string `json:"package"`
 	Digest  string `json:"digest"`
+}
+
+// ManifestSigning is what one certificate ID stood for. Where the control repo
+// defines it (shared or for one repository) and which credentials the signer
+// gets are deliberately absent.
+type ManifestSigning struct {
+	ID          string `json:"id"`
+	Profile     string `json:"profile"`
+	Certificate string `json:"certificate"`
+	// Fingerprint is that of the public certificate, when it is known.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Signer is the digest of the signer's image, or the hash of what it is
+	// built from.
+	Signer    string   `json:"signer"`
+	Platform  string   `json:"platform"`
+	Directory string   `json:"directory,omitempty"`
+	Command   string   `json:"command"`
+	Adds      []string `json:"adds,omitempty"`
+}
+
+func manifestSigning(resolved map[string]signing.Resolved) []ManifestSigning {
+	var result []ManifestSigning
+	for _, id := range sortedKeys(resolved) {
+		current := resolved[id]
+		signer := "context:" + current.Hash
+		if _, digest, pinned := strings.Cut(current.Image, "@"); pinned {
+			signer = digest
+		}
+		result = append(result, ManifestSigning{
+			ID: id, Profile: current.Profile, Certificate: current.Certificate, Fingerprint: current.Fingerprint,
+			Signer: signer, Platform: current.Signer.Platform, Directory: current.Signer.Directory,
+			Command: current.Signer.Command, Adds: current.Signer.Adds,
+		})
+	}
+	return result
 }
 
 // NewManifest assembles the manifest of a run from its resolved inputs.

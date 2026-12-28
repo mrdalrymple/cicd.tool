@@ -19,6 +19,7 @@ import (
 	"app/internal/config"
 	"app/internal/credentials"
 	"app/internal/packagestore"
+	"app/internal/signing"
 	"app/internal/sourcelink"
 )
 
@@ -54,6 +55,8 @@ type Registry struct {
 	CredentialStores map[string]credentials.StoreDefinition `yaml:"credential_stores,omitempty"`
 	// InternalCredentials names the credentials the controller's own flows use.
 	InternalCredentials InternalCredentials `yaml:"internal_credentials,omitempty"`
+	// Signing defines the signers, and the certificates repositories share.
+	Signing signing.Settings `yaml:"signing,omitempty"`
 	// Reliability may narrow the deployment's reliability summary settings:
 	// switch it off, or keep it for less time.
 	Reliability  config.ReliabilityConfig `yaml:"reliability,omitempty"`
@@ -67,6 +70,8 @@ type Registration struct {
 	// CredentialStores names the stores this repository's pipelines may read.
 	// A repository that names none can use no credentials.
 	CredentialStores []string `yaml:"credential_stores,omitempty"`
+	// Signing says which certificates this repository's pipelines may sign with.
+	Signing signing.RepositorySettings `yaml:"signing,omitempty"`
 }
 
 type DuplicateRegistration struct {

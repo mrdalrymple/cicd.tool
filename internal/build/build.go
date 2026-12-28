@@ -17,6 +17,7 @@ import (
 	"app/internal/imagename"
 	"app/internal/packagestore"
 	"app/internal/pipeline"
+	"app/internal/signing"
 	"app/internal/version"
 )
 
@@ -432,6 +433,9 @@ type Service struct {
 	Policies PackagePolicies
 	// Credentials is optional; without it a stage that requests credentials fails.
 	Credentials StageCredentials
+	// Signing and SignerCredentials are needed only for signing stages.
+	Signing           Signing
+	SignerCredentials SignerCredentials
 	// Summary is optional; without it nothing is added to the reliability
 	// summary.
 	Summary SummaryRecorder
@@ -554,6 +558,9 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 			return Run{}, errors.Join(prepareErr, prepared.remove())
 		}
 		if prepareErr == nil {
+			if err := s.resolveSigning(ctx, repo, &prepared); err != nil {
+				return Run{}, errors.Join(err, prepared.remove())
+			}
 			run.BaseIdentity, run.EffectiveIdentity, prepareErr = identities(repo, run, prepared)
 		}
 	}
@@ -667,6 +674,7 @@ func (s *Service) repeatFailure(ctx context.Context, prepared preparedRun, run R
 // identity, which a rebuild marks with its own run ID.
 func identities(repo Repository, run Run, prepared preparedRun) (base, effective string, err error) {
 	manifest := NewManifest(repo.ID, run.Commit, run.Version, prepared.dependencies)
+	manifest.Signing = manifestSigning(prepared.signing)
 	if base, err = manifest.Fingerprint(); err != nil || run.RebuildReason == "" {
 		return base, base, err
 	}
@@ -848,6 +856,8 @@ type preparedRun struct {
 	dependencies map[string]packagestore.Entry
 	// version is the build's version, or nil when the commit has no version file.
 	version *version.Build
+	// signing holds what each certificate ID the pipeline signs with means.
+	signing map[string]signing.Resolved
 	// eventID and returns are those of the request: which job this is, and
 	// whether it comes back when this process stops.
 	eventID string
@@ -906,7 +916,13 @@ func (s *Service) dockerForPlatform(platform string) Docker {
 func (s *Service) checkStageEngines(ctx context.Context, prepared preparedRun) error {
 	checked := make(map[string]bool)
 	for _, name := range prepared.order {
-		platform := prepared.spec.Stages[name].Platform
+		stage := prepared.spec.Stages[name]
+		platform := stage.Platform
+		if stage.Sign != nil {
+			if _, err := s.signerRunner(platform, ""); err != nil {
+				return fmt.Errorf("%w: stage %q: %w", ErrInfrastructureUnavailable, name, err)
+			}
+		}
 		if checked[platform] {
 			continue
 		}
@@ -1076,7 +1092,13 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 				return fmt.Errorf("record stage %q start: %w", name, err)
 			}
 		}
-		outputHash, stagePath, containerID, stageErr := s.executeStage(ctx, root, checkout, repo, *run, name, stage, prepared, outputs, &stageRun, from)
+		var outputHash, stagePath, containerID string
+		var stageErr error
+		if stage.Sign != nil {
+			outputHash, stagePath, stageErr = s.executeSignStage(ctx, root, repo, *run, name, stage, prepared, outputs, &stageRun)
+		} else {
+			outputHash, stagePath, containerID, stageErr = s.executeStage(ctx, root, checkout, repo, *run, name, stage, prepared, outputs, &stageRun, from)
+		}
 		if stageErr != nil && stageRun.left(ctx) {
 			return fmt.Errorf("stage %q: %w", name, ErrLeftRunning)
 		}
@@ -1111,7 +1133,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 			return fmt.Errorf("stage %q: %w", name, locateFailure(stageErr, &stageRun))
 		}
 	}
-	if err := s.publishPackages(ctx, root, repo, *run, packageVersions(spec.Packages, run.Version), outputs); err != nil {
+	if err := s.publishPackages(ctx, root, repo, *run, packageVersions(spec.Packages, run.Version), outputs, prepared.signingProfile()); err != nil {
 		return fmt.Errorf("artifact stashing: %w", err)
 	}
 	return nil
@@ -1134,7 +1156,7 @@ func packageVersions(packages map[string]pipeline.Package, buildVersion string) 
 
 // publishPackages collects every declared package before publishing any, then
 // moves version labels once all of them are stored.
-func (s *Service) publishPackages(ctx context.Context, root string, repo Repository, run Run, packages map[string]pipeline.Package, outputs map[string]string) error {
+func (s *Service) publishPackages(ctx context.Context, root string, repo Repository, run Run, packages map[string]pipeline.Package, outputs map[string]string, profile string) error {
 	names := sortedKeys(packages)
 	sources := make(map[string]string, len(names))
 	for index, name := range names {
@@ -1166,8 +1188,7 @@ func (s *Service) publishPackages(ctx context.Context, root string, repo Reposit
 		entry, err := s.Packages.Publish(ctx, packagestore.Publication{
 			Package: name, Repository: repo.URL, Commit: run.Commit, RunID: run.ID, Source: sources[name],
 			Storage: policies[name],
-			// There are no signing stages yet, so nothing a build publishes is signed.
-			Profile: packagestore.ProfileNone,
+			Profile: profile,
 		})
 		if err != nil {
 			return fmt.Errorf("publish package %q: %w", name, err)

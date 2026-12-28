@@ -47,9 +47,28 @@ type dockerStartAttempt struct {
 type dockerPlatform struct {
 	cli      *DockerCLI
 	platform string
+	// workspace is where the container has the stage's files; empty means the
+	// platform's usual directory.
+	workspace string
 }
 
-var _ build.Docker = dockerPlatform{}
+var (
+	_ build.Docker          = dockerPlatform{}
+	_ build.WorkspacePlacer = dockerPlatform{}
+)
+
+// WithWorkspace returns this engine with stages' files at another directory.
+func (d dockerPlatform) WithWorkspace(directory string) build.Docker {
+	d.workspace = directory
+	return d
+}
+
+func (d dockerPlatform) workspacePath() string {
+	if d.workspace != "" {
+		return d.workspace
+	}
+	return dockerWorkspacePath(d.platform)
+}
 
 func (d *DockerCLI) ForPlatform(platform string) build.Docker {
 	return dockerPlatform{cli: d, platform: platform}
@@ -164,11 +183,16 @@ func registryAuthKey(server string) string {
 // Start mounts the host directories into the container, which is why only
 // engines on this machine are supported.
 func (d dockerPlatform) Start(ctx context.Context, image, source, inbox string) (string, error) {
-	workspace := dockerWorkspacePath(d.platform)
+	workspace := d.workspacePath()
 	inboxTarget := build.InboxRoot(d.platform)
 	entrypoint, keepAlive := "sh", []string{"-c", "while :; do sleep 3600; done"}
 	if strings.HasPrefix(d.platform, "windows/") {
 		entrypoint, keepAlive = "cmd.exe", []string{"/S", "/C", "ping -t 127.0.0.1 >NUL"}
+	}
+	if strings.Contains(image, "@sha256:") {
+		if err := d.pullMissing(ctx, image); err != nil {
+			return "", err
+		}
 	}
 	workspaceMount, err := d.bindMount(ctx, source, workspace)
 	if err != nil {
@@ -193,6 +217,19 @@ func (d dockerPlatform) Start(ctx context.Context, image, source, inbox string) 
 		return "", fmt.Errorf("start stage container: Docker returned no container ID")
 	}
 	return containerID, nil
+}
+
+// pullMissing pulls an image pinned by digest unless the engine has it. Left to
+// "docker run", the pull's progress would be mixed with the container ID.
+func (d dockerPlatform) pullMissing(ctx context.Context, image string) error {
+	exists, err := d.ImageExists(ctx, image)
+	if err != nil || exists {
+		return err
+	}
+	if _, err := d.cli.runForPlatform(ctx, d.platform, "pull", "--platform", d.platform, image); err != nil {
+		return fmt.Errorf("pull image %s: %w", image, err)
+	}
+	return nil
 }
 
 // bindMount builds a --mount value. The source is resolved on the machine that
@@ -251,7 +288,7 @@ func (d dockerPlatform) ReleaseWorkspace(ctx context.Context, container string) 
 		return nil
 	}
 	_, err := d.cli.runForPlatform(ctx, d.platform, "exec", "--user", "0",
-		"--workdir", dockerWorkspacePath(d.platform), container,
+		"--workdir", d.workspacePath(), container,
 		"sh", "-ec", `chown -R "$(stat -c %u:%g .)" .`)
 	return err
 }
@@ -271,7 +308,7 @@ func (d dockerPlatform) Exec(ctx context.Context, container, command string) (st
 // reads each value from its own environment, so values are not visible in a
 // process listing.
 func (d dockerPlatform) ExecEnv(ctx context.Context, container, command string, env map[string]string) (string, error) {
-	args := []string{"exec", "-i", "--workdir", dockerWorkspacePath(d.platform)}
+	args := []string{"exec", "-i", "--workdir", d.workspacePath()}
 	names := make([]string, 0, len(env))
 	for name := range env {
 		names = append(names, name)
