@@ -118,9 +118,13 @@ func TestProfilesKeepTheirOwnEntriesAndLabels(t *testing.T) {
 	store := newStore(t)
 	publishAs := func(profile, set, content string) Entry {
 		t.Helper()
+		var origin *Origin
+		if set != OrdinaryLabels {
+			origin = &Origin{Entry: "earlier"}
+		}
 		entry, err := store.Publish(ctx, Publication{
 			Package: "acme/lib", Repository: "https://example.com/acme/lib", Commit: commitA, RunID: "run",
-			Source: source(t, content), Profile: profile, LabelSet: set,
+			Source: source(t, content), Profile: profile, LabelSet: set, Origin: origin,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -137,10 +141,11 @@ func TestProfilesKeepTheirOwnEntriesAndLabels(t *testing.T) {
 	if want := EntryName(commitA, unsigned.Digest, ""); unsigned.Name != want {
 		t.Fatalf("unsigned entry = %q, want the name used before profiles, %q", unsigned.Name, want)
 	}
-	for _, entry := range []Entry{unsigned, promoted} {
-		if err := store.SetLabel(ctx, "acme/lib", "1.0", entry.Name); err != nil {
-			t.Fatal(err)
-		}
+	if err := store.SetLabel(ctx, "acme/lib", "1.0", unsigned.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReleaseLabel(ctx, "acme/lib", "1.0", promoted.Name); err != nil {
+		t.Fatal(err)
 	}
 	// A package that starts being signed keeps moving the ordinary label.
 	if err := store.SetLabel(ctx, "acme/lib", "1.0", signed.Name); err != nil {
@@ -152,6 +157,9 @@ func TestProfilesKeepTheirOwnEntriesAndLabels(t *testing.T) {
 		{"production", "1.0", promoted.Name},
 		{"production", "commit:" + commitA, promoted.Name},
 		{"production", signed.Digest, signed.Name},
+		// One digest in two sets: each finds its own.
+		{OrdinaryLabels, unsigned.Digest, unsigned.Name},
+		{"production", unsigned.Digest, promoted.Name},
 	} {
 		if got, err := store.ResolveIn(ctx, test.set, "acme/lib", test.selector); err != nil || got.Name != test.want {
 			t.Errorf("ResolveIn(%q, %q) = %q, %v, want %q", test.set, test.selector, got.Name, err, test.want)

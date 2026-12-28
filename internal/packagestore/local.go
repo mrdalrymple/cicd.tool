@@ -75,6 +75,9 @@ type Manifest struct {
 	// LabelSet is the set of labels that may point at this package, and the one
 	// in which a commit selector finds it.
 	LabelSet string `json:"label_set,omitempty"`
+	// PromotedFrom is what a promoted package came from; empty for the package
+	// of an ordinary build.
+	PromotedFrom []Origin `json:"promoted_from,omitempty"`
 }
 
 // Entry is one published package and where it is stored.
@@ -118,6 +121,9 @@ type Publication struct {
 	Profile string
 	// LabelSet is OrdinaryLabels unless the package comes from a promotion.
 	LabelSet string
+	// Origin is what a promotion promoted; nil for an ordinary build. Its time
+	// is set when it is stored.
+	Origin *Origin
 }
 
 // Local is a package store in a local or mounted directory.
@@ -247,6 +253,9 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 			return Entry{}, fmt.Errorf("publish package %q: label set: %w", publication.Package, err)
 		}
 	}
+	if (publication.LabelSet == OrdinaryLabels) != (publication.Origin == nil) {
+		return Entry{}, fmt.Errorf("publish package %q: a promoted package needs both a label set and what it was promoted from", publication.Package)
+	}
 	if err := l.Claim(ctx, publication.Package, publication.Repository); err != nil {
 		return Entry{}, err
 	}
@@ -283,6 +292,11 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 		Package: publication.Package, Digest: digest, Commit: strings.ToLower(publication.Commit),
 		Repository: RepositoryIdentity(publication.Repository), RunID: publication.RunID,
 		PublishedAt: now().UTC(), Files: files, Profile: profile, LabelSet: publication.LabelSet,
+	}
+	if publication.Origin != nil {
+		origin := *publication.Origin
+		origin.PromotedAt = manifest.PublishedAt
+		manifest.PromotedFrom = []Origin{origin}
 	}
 	switch publication.Storage.Method {
 	case "", MethodNone:
@@ -323,6 +337,9 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 			return Entry{}, fmt.Errorf("store package %q: %s is already published with profile %q and label set %q",
 				publication.Package, destination, existing.Profile, existing.LabelSet)
 		}
+		if len(manifest.PromotedFrom) > 0 {
+			return addOrigin(directory, existing, manifest.PromotedFrom[0])
+		}
 		return existing, nil
 	}
 	return Entry{Manifest: manifest, Name: name, Dir: filepath.Join(destination, filesDir)}, nil
@@ -352,8 +369,9 @@ func labelDir(directory, set string) string {
 	return filepath.Join(directory, labelsDir, "."+set)
 }
 
-// SetLabel points a label at an entry, moving it if it already exists. It acts
-// in the entry's own label set, so it never moves another set's label.
+// SetLabel points a label at the entry of an ordinary build, moving it if it
+// already exists. It refuses a promoted entry, whose labels are locked: only
+// ReleaseLabel sets those.
 func (l Local) SetLabel(ctx context.Context, name, label, entry string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -369,7 +387,10 @@ func (l Local) SetLabel(ctx context.Context, name, label, entry string) error {
 	if err != nil {
 		return fmt.Errorf("label package %q: %w", name, err)
 	}
-	labels := labelDir(directory, target.LabelSet)
+	if target.LabelSet != OrdinaryLabels {
+		return fmt.Errorf("label package %q: %s was promoted to %q, and the labels of promoted packages are locked; only a promotion sets them", name, entry, target.LabelSet)
+	}
+	labels := labelDir(directory, OrdinaryLabels)
 	if err := os.MkdirAll(labels, 0o755); err != nil {
 		return fmt.Errorf("create label directory: %w", err)
 	}
@@ -385,8 +406,8 @@ func (l Local) Resolve(ctx context.Context, name, selector string) (Entry, error
 }
 
 // ResolveIn returns the published package a selector picks in a label set.
-// Labels and commits are looked up in that set; a digest names exact content
-// in any set.
+// Labels and commits are looked up in that set. A digest names exact content in
+// any set, but when several entries hold it, one of that set is preferred.
 func (l Local) ResolveIn(ctx context.Context, set, name, selector string) (Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return Entry{}, err
@@ -432,7 +453,7 @@ func (l Local) ResolveIn(ctx context.Context, set, name, selector string) (Entry
 		if parsed.Commit != "" && (entry.LabelSet != set || !strings.HasPrefix(entry.Commit, parsed.Commit)) {
 			continue
 		}
-		if match == nil {
+		if match == nil || parsed.Digest != "" && match.LabelSet != set && entry.LabelSet == set {
 			match = entry
 		} else if parsed.Commit != "" && entry.Commit != match.Commit {
 			return Entry{}, fmt.Errorf("%s@%s is ambiguous: it matches commits %s and %s", name, selector, match.Commit, entry.Commit)
