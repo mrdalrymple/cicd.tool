@@ -460,15 +460,16 @@ function blockedCard(item) {
   heading.textContent = 'Build blocked: ' + ((repository && repository.FullName) || item.repository_url) +
     ' @ ' + shortSHA(item.commit);
   const summary = document.createElement('p');
-  summary.textContent = 'The build infrastructure was unavailable, so nothing ran. Fix it, then retry. (Last tried ' +
-    new Date(item.blocked_at).toLocaleString() + ')';
+  summary.textContent = item.summary;
+  const advice = document.createElement('p');
+  advice.textContent = item.advice + ' (Last tried ' + new Date(item.blocked_at).toLocaleString() + ')';
   const details = document.createElement('details');
   const label = document.createElement('summary');
-  label.textContent = 'Error details';
+  label.textContent = 'Full error';
   const reason = document.createElement('pre');
   reason.textContent = item.reason;
   details.append(label, reason);
-  card.append(heading, summary);
+  card.append(heading, summary, advice);
   for (const [action, text] of [['retry', 'Retry'], ['dismiss', 'Dismiss']]) {
     const button = document.createElement('button');
     button.type = 'button';

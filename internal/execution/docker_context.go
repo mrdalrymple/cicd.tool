@@ -310,6 +310,20 @@ func (d *DockerCLI) checkPlatformReady(ctx context.Context, platform string) err
 	if err != nil {
 		return err
 	}
+	err = d.checkOSReady(ctx, targetOS)
+	if err != nil && ctx.Err() == nil && !d.Supports(targetOS) {
+		return &build.PlatformUnsupportedError{Platform: platform, Err: err}
+	}
+	return err
+}
+
+// Supports reports whether this host could have an engine for a container OS,
+// running or not. An engine that someone configured counts as one.
+func (d *DockerCLI) Supports(targetOS string) bool {
+	return d.hostLimitHint(targetOS) == "" || strings.TrimSpace(d.Contexts[targetOS]) != ""
+}
+
+func (d *DockerCLI) checkOSReady(ctx context.Context, targetOS string) error {
 	engine, err := d.contextForPlatform(ctx, targetOS)
 	if err != nil {
 		return err
@@ -859,7 +873,7 @@ func (d *DockerCLI) hostLimitHint(targetOS string) string {
 	}
 	return "This is a " + hostName(d.hostOS()) + " host, which can only run Linux containers, so a Windows stage cannot run here. " +
 		"Run Windows stages on a Windows host (which can build Linux and Windows stages together). " +
-		"Running them from a Linux host needs Kubernetes with Windows nodes, which is planned but not available yet"
+		"Running stages on Kubernetes does not change this, because this host still builds their images"
 }
 
 func (d *DockerCLI) hintSuffix(targetOS string) string {

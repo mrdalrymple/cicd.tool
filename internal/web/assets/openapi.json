@@ -86,7 +86,7 @@
         "tags": ["Scheduler"], "summary": "List builds blocked by unavailable infrastructure or unpublished dependencies", "operationId": "listBlockedBuilds",
         "x-used-by-ui": true,
         "responses": {
-          "200": {"description": "Blocked builds.", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object", "properties": {"repository_url": {"type": "string"}, "commit": {"type": "string"}, "reason": {"type": "string"}, "blocked_at": {"type": "string", "format": "date-time"}}}}}}},
+          "200": {"description": "Blocked builds.", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object", "properties": {"repository_url": {"type": "string"}, "commit": {"type": "string"}, "kind": {"type": "string", "enum": ["platform", "package", "infrastructure", ""], "description": "platform: this server cannot run a stage's platform. package: a dependency is not published. infrastructure: something else was not ready. Empty for builds blocked before kinds were recorded."}, "subject": {"type": "string", "description": "The platform or packages."}, "summary": {"type": "string", "description": "What is wrong, in one line."}, "advice": {"type": "string"}, "reason": {"type": "string", "description": "The full error."}, "blocked_at": {"type": "string", "format": "date-time"}}}}}}},
           "500": {"$ref": "#/components/responses/Error"}
         }
       }

@@ -308,13 +308,15 @@ func (s *Store) CompleteBuildJob(ctx context.Context, job BuildJob, runErr error
 // claimed until RetryBlockedBuilds queues them again, and the claim does not
 // count as an attempt.
 func (s *Store) BlockBuildJob(ctx context.Context, job BuildJob, reason error) error {
+	kind, subject := build.ClassifyBlocked(reason)
 	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
 		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'blocked' END,
 		last_error=CASE WHEN cancel_requested=1 THEN 'cancelled by request' ELSE ? END,
+		blocked_kind=?,blocked_subject=?,
 		finished_at=?,started_at='',attempts=attempts-1,
 		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
 		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?`,
-		reason.Error(), time.Now().UTC().Format(time.RFC3339Nano), job.ID, job.WorkerID, job.LeaseToken)
+		reason.Error(), kind, subject, time.Now().UTC().Format(time.RFC3339Nano), job.ID, job.WorkerID, job.LeaseToken)
 	if err != nil {
 		return fmt.Errorf("block build queue job %d: %w", job.ID, err)
 	}
@@ -329,7 +331,7 @@ func (s *Store) BlockBuildJob(ctx context.Context, job BuildJob, reason error) e
 }
 
 func (s *Store) BlockedBuilds(ctx context.Context) ([]build.BlockedBuild, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT repository_url,commit_sha,last_error,finished_at
+	rows, err := s.db.QueryContext(ctx, `SELECT repository_url,commit_sha,blocked_kind,blocked_subject,last_error,finished_at
 		FROM build_queue WHERE status='blocked' ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("list blocked builds: %w", err)
@@ -339,12 +341,13 @@ func (s *Store) BlockedBuilds(ctx context.Context) ([]build.BlockedBuild, error)
 	for rows.Next() {
 		var item build.BlockedBuild
 		var blockedAt string
-		if err := rows.Scan(&item.RepositoryURL, &item.Commit, &item.Reason, &blockedAt); err != nil {
+		if err := rows.Scan(&item.RepositoryURL, &item.Commit, &item.Kind, &item.Subject, &item.Reason, &blockedAt); err != nil {
 			return nil, fmt.Errorf("read blocked build: %w", err)
 		}
 		if item.BlockedAt, err = time.Parse(time.RFC3339Nano, blockedAt); err != nil {
 			return nil, fmt.Errorf("parse blocked build time %q: %w", blockedAt, err)
 		}
+		item.Explain()
 		blocked = append(blocked, item)
 	}
 	if err := rows.Err(); err != nil {

@@ -313,7 +313,7 @@ func (s *setup) findDockerCLI() (string, error) {
 // the user to reach it, a group change that only takes effect on the next login,
 // so setup checks and explains instead of running sudo itself.
 func (s *setup) setupLinux(ctx context.Context) (Result, error) {
-	s.say("Linux host: this machine runs Linux containers only. Windows stages need a Windows host (or Kubernetes, which is planned).")
+	s.say("Linux host: this machine runs Linux containers only. Windows stages need a Windows host.")
 	if s.Engine != "" && s.Engine != "auto" {
 		return Result{}, fmt.Errorf("--engine %s only applies to Windows hosts", s.Engine)
 	}

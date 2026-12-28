@@ -32,7 +32,7 @@ func TestBlockedBuildWaitsForRetryAcrossRestarts(t *testing.T) {
 		return job, claimed
 	}
 	job, _ := claim()
-	if err := store.BlockBuildJob(ctx, job, errors.New("engine refused")); err != nil {
+	if err := store.BlockBuildJob(ctx, job, &build.MissingPackagesError{Packages: []string{"acme/lib@1.0"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -49,7 +49,8 @@ func TestBlockedBuildWaitsForRetryAcrossRestarts(t *testing.T) {
 		t.Fatalf("duplicate of blocked build = %v, %v; want ignored", added, err)
 	}
 	blocked, err := store.BlockedBuilds(ctx)
-	if err != nil || len(blocked) != 1 || blocked[0].Reason != "engine refused" {
+	if err != nil || len(blocked) != 1 || !strings.Contains(blocked[0].Reason, "acme/lib@1.0") ||
+		blocked[0].Kind != build.BlockedPackage || !strings.Contains(blocked[0].Summary, "acme/lib@1.0") {
 		t.Fatalf("blocked builds = %#v, %v", blocked, err)
 	}
 	stats, err := store.BuildQueueStats(ctx)

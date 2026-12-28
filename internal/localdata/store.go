@@ -171,6 +171,9 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		// the same repository: a webhook names it by its clone URL, polling and
 		// the UI by its registered URL.
 		`ALTER TABLE build_queue ADD COLUMN repository_key TEXT NOT NULL DEFAULT ''`,
+		// What a blocked job waits for; last_error has the full error.
+		`ALTER TABLE build_queue ADD COLUMN blocked_kind TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE build_queue ADD COLUMN blocked_subject TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE stage_runs ADD COLUMN phases_json TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE stage_runs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE stage_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '{}'`,

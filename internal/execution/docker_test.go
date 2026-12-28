@@ -136,6 +136,18 @@ func TestLinuxHostExplainsItCannotRunWindowsStages(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "can only run Linux containers") || !strings.Contains(err.Error(), "Kubernetes") {
 		t.Fatalf("err = %v; want the Linux-host limitation, not a generic daemon message", err)
 	}
+	if kind, subject := build.ClassifyBlocked(err); kind != build.BlockedPlatform || subject != "windows/amd64" {
+		t.Fatalf("blocked by %q %q, want the platform", kind, subject)
+	}
+	if docker.Supports("windows") || !docker.Supports("linux") {
+		t.Fatal("a Linux host supports Linux containers only")
+	}
+	configured := &DockerCLI{goos: "linux", Contexts: map[string]string{"windows": "win"},
+		runCommand: func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("down") }}
+	err = configured.ForPlatform("windows/amd64").CheckBuildReadiness(context.Background())
+	if kind, _ := build.ClassifyBlocked(err); err == nil || kind != build.BlockedInfrastructure {
+		t.Fatalf("a configured engine that is down is blocked by %q (%v), want infrastructure", kind, err)
+	}
 	if err := docker.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background()); err != nil {
 		t.Fatalf("Linux stage on a Linux host = %v; want success", err)
 	}

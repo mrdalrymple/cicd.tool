@@ -30,14 +30,6 @@ var ErrInfrastructureUnavailable = errors.New("build infrastructure is unavailab
 // depends on has not been published. Nothing ran and no run is recorded.
 var ErrDependencyUnavailable = errors.New("package dependency is not available")
 
-// BlockedBuild is a queued build held until someone retries or dismisses it.
-type BlockedBuild struct {
-	RepositoryURL string    `json:"repository_url"`
-	Commit        string    `json:"commit"`
-	Reason        string    `json:"reason"`
-	BlockedAt     time.Time `json:"blocked_at"`
-}
-
 const (
 	WorkerStateStarting    = "starting"
 	WorkerStateReady       = "ready"
@@ -944,7 +936,7 @@ func (s *Service) resolveDependencies(ctx context.Context, spec *pipeline.Pipeli
 		resolved[alias] = entry
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("%w: nothing published matches %s", ErrDependencyUnavailable, strings.Join(missing, ", "))
+		return nil, &MissingPackagesError{Packages: missing}
 	}
 	return resolved, nil
 }

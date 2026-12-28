@@ -159,7 +159,7 @@ func (d *diagnosis) host() {
 	case "windows":
 		can = "Linux and Windows containers, at the same time, on separate engines"
 	case "linux":
-		can = "Linux containers only; Windows stages need a Windows host (or Kubernetes, which is planned)"
+		can = "Linux containers only; Windows stages need a Windows host"
 	default:
 		can = "not supported by this tool's setup; use Docker Desktop and the default Docker context"
 	}
@@ -458,7 +458,7 @@ func (d *diagnosis) verdict(ctx context.Context, targetOS string, expected bool,
 		return verdict
 	}
 	if targetOS == "windows" && d.GOOS != "windows" && d.Config.Docker.Contexts["windows"] == "" {
-		verdict.Summary = "this host cannot run Windows containers; run Windows stages on a Windows host (Kubernetes with Windows nodes is planned)"
+		verdict.Summary = "this host cannot run Windows containers; run Windows stages on a Windows host"
 		return verdict
 	}
 	resolution := d.Engines.ResolveEngine(ctx, targetOS)

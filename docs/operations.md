@@ -339,7 +339,7 @@ Producers (the UI/API, webhook, and polling) add jobs to a queue in the workspac
 - **When full:** webhook requests receive HTTP 503. GitHub does not redeliver failed deliveries automatically, so raise the limit or reconcile deliveries if a missed webhook build is unacceptable.
 - **Crashes:** a worker crash leaves its claimed job leased, and a worker retries it after the lease expires (two minutes), keeping the stages that had finished (see [Stopping and upgrading](#stopping-and-upgrading)). The stage that was running runs again, or, in a Linux pod, is picked up where it is. Keep side effects safe to repeat all the same.
 - **Failures:** a failed pipeline is recorded as a failed job and is not retried automatically.
-- **Blocked builds:** if a Docker engine the pipeline needs is unreachable, the job is held as `blocked` instead: no run is recorded and no stage runs. The Builds page lists blocked builds with the error and **Retry** and **Dismiss** buttons. Fix Docker, then retry; there is no need to restart the service. Blocked builds are never started automatically, including at startup. They count toward the queue limit. Ordinary queued jobs, and jobs interrupted by a shutdown, still resume at startup. An engine lost after stages have started is recorded as a failed run.
+- **Blocked builds:** if something the pipeline needs is not ready, the job is held as `blocked` instead: no run is recorded and no stage runs. The Builds page lists blocked builds with what is wrong, what to do, the full error, and **Retry** and **Dismiss** buttons. There are three kinds: this server cannot run a stage's platform (such as a Windows stage on a Linux server, where a retry alone does not help), a package dependency is not published, or something is not ready, such as a stopped Docker engine. Fix the cause, then retry; there is no need to restart the service. Blocked builds are never started automatically, including at startup. They count toward the queue limit. Ordinary queued jobs, and jobs interrupted by a shutdown, still resume at startup. An engine lost after stages have started is recorded as a failed run.
 
 ### Stopping and upgrading
 
@@ -405,7 +405,7 @@ Local Docker stages support Linux and Windows containers when a compatible engin
 | Host | Linux stages | Windows stages |
 | --- | --- | --- |
 | Windows | A Docker Engine inside WSL 2 | Docker Desktop's Windows engine, or a Docker Engine for Windows installed by `scripts\setup-docker.ps1` |
-| Linux | The host's Docker Engine | Not possible. Needs Kubernetes with Windows nodes, which has a first, unverified implementation (see [Execution backend](#execution-backend)) |
+| Linux | The host's Docker Engine | Not possible, also with Kubernetes: this host builds the stage images, and cannot build Windows ones (see [Execution backend](#execution-backend)) |
 
 A Windows host builds both OS types at once because each has its own engine; Docker Desktop alone serves one at a time. A Linux host can only run Linux containers, and a Windows stage routed to one fails with a message saying so.
 
