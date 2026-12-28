@@ -71,6 +71,13 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			worker_id TEXT PRIMARY KEY, status TEXT NOT NULL, detail TEXT NOT NULL,
 			last_seen_at TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS component_health (
+			name TEXT NOT NULL, reporter TEXT NOT NULL, label TEXT NOT NULL, state TEXT NOT NULL,
+			summary TEXT NOT NULL, detail TEXT NOT NULL, url TEXT NOT NULL,
+			version TEXT NOT NULL, version_url TEXT NOT NULL,
+			checked_at TEXT NOT NULL, last_online_at TEXT NOT NULL, stale_after_ms INTEGER NOT NULL,
+			PRIMARY KEY (name, reporter)
+		)`,
 		`CREATE TABLE IF NOT EXISTS build_queue (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
 			repository_url TEXT NOT NULL, ref TEXT NOT NULL, commit_sha TEXT NOT NULL,

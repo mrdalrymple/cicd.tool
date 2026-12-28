@@ -43,3 +43,17 @@ func TestValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestRepositoryLinksWithoutCredentials(t *testing.T) {
+	for remote, want := range map[string][2]string{
+		"https://github.com/acme/control.git":        {"github.com/acme/control", "https://github.com/acme/control"},
+		"https://me:secret@git.example:8443/a/b.git": {"git.example/a/b", "https://git.example:8443/a/b"},
+		"git@github.com:acme/control.git":            {"github.com/acme/control", "https://github.com/acme/control"},
+		"ssh://git@git.example/acme/control.git":     {"git.example/acme/control", ""},
+		`C:\repos\control`:                           {`C:\repos\control`, ""},
+	} {
+		if name, link := Repository(remote); name != want[0] || link != want[1] {
+			t.Errorf("Repository(%q) = %q, %q, want %q", remote, name, link, want)
+		}
+	}
+}

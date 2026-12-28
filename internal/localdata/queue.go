@@ -513,6 +513,10 @@ func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (bui
 	if err != nil {
 		return build.OperationalStats{}, err
 	}
+	result.Components, err = s.componentOverview(ctx, result.Workers)
+	if err != nil {
+		return build.OperationalStats{}, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT started_at FROM runs
 		WHERE julianday(started_at) >= julianday(?)`,
 		since.UTC().Format(time.RFC3339Nano))

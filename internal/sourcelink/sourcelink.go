@@ -83,6 +83,25 @@ func CommitURL(configured []Pattern, repositoryURL, sha string) string {
 	return ""
 }
 
+// Repository returns a remote's name for display, and its web page or "" when
+// that is not known. Neither has the user or password a remote may contain.
+func Repository(remote string) (name, link string) {
+	host, path := split(remote)
+	if host == "" || path == "" {
+		return strings.TrimSpace(remote), ""
+	}
+	name = host + "/" + path
+	if parsed, err := url.Parse(strings.TrimSpace(remote)); err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") {
+		page := url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: "/" + path}
+		return name, page.String()
+	}
+	if strings.EqualFold(host, github.Host) {
+		page := url.URL{Scheme: "https", Host: github.Host, Path: "/" + path}
+		return name, page.String()
+	}
+	return name, ""
+}
+
 // split returns a remote's host name and repository path. It understands URLs
 // and the scp-like "user@host:path" form; local paths have no host.
 func split(remote string) (host, path string) {

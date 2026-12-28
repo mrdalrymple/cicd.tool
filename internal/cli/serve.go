@@ -236,6 +236,9 @@ func prepareServe(
 		if err != nil {
 			return servePlan{}, err
 		}
+		if store != nil {
+			controlRepository.OnSync = controlRepoReporter(store, controlRepository, controlRepoStaleAfter(options), out)
+		}
 		if err := controlRepository.Sync(context.Background()); err != nil {
 			return servePlan{}, err
 		}
@@ -758,6 +761,11 @@ func runWorkerService(
 	go func() {
 		defer workers.Done()
 		cleanUpDetachedStages(ctx, service, detachedCleanupInterval, out)
+	}()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		reportComponents(ctx, store, hostname, workerComponents(cfg), build.ComponentCheckInterval, out)
 	}()
 	for index := 0; index < concurrency; index++ {
 		workers.Add(1)

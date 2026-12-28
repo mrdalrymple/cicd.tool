@@ -27,6 +27,8 @@ const RegistryPath = "repositories.yaml"
 type Repository struct {
 	path string
 	mu   sync.Mutex
+	// OnSync, when set, is told how each Sync ended. Set it before first use.
+	OnSync func(context.Context, error)
 
 	// The settings last read for pages and publishing, and the file they came
 	// from. They have their own lock so that neither waits for a fetch or push.
@@ -262,7 +264,16 @@ func (r *Repository) cachedRegistry() (registry Registry, fresh bool, err error)
 	return r.settings, fresh, r.settingsErr
 }
 
+// Sync fetches the control repo and fast-forwards the checkout to it.
 func (r *Repository) Sync(ctx context.Context) error {
+	err := r.sync(ctx)
+	if r.OnSync != nil {
+		r.OnSync(ctx, err)
+	}
+	return err
+}
+
+func (r *Repository) sync(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

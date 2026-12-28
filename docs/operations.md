@@ -686,7 +686,7 @@ Data past its retention is cleaned up only by the `maintenance` component, which
 | `build_history`: completed runs, their stages and stored outputs | `artifact_retention_days` | kept forever |
 | `credential_audit`: change events, routine resolves and their daily rollups | `credential_audit` (see [Credentials](#credentials)) | 365 / 30 days |
 | `reliability`: the daily counts of the [reliability summary](#reliability-summary) | `reliability.retention_days` | 180 days |
-| `operational`: control-repo update events; health rows of workers that stopped checking in; finished queue jobs and webhook delivery IDs | `operational.events_days`, `worker_days`, `queue_days` | 90 / 7 / 30 days |
+| `operational`: control-repo update events; health rows of workers and components that are no longer checked; finished queue jobs and webhook delivery IDs | `operational.events_days`, `worker_days`, `queue_days` | 90 / 7 / 30 days |
 | `stage_images`: stage images in the local Docker engine that no build has used for a while | `docker.unused_image_days` | 30 days |
 
 **Stage images.** Every build records the images it uses, and cleanup removes the names no build has used for `docker.unused_image_days`; a build that needs one again builds it again. Only names recorded in this workspace are ever removed, so your other images are safe, and so are stage images from before this was recorded: remove those yourself with `docker image rm`. Cleanup never starts Docker and never forces a removal. Images whose engine is not running, or that a container still uses, are tried again next time. Copies in a registry are not touched; set retention there. Run maintenance on the machine whose engine builds the images: elsewhere there is nothing for it to remove.
@@ -740,11 +740,20 @@ For local development, `.\clean.ps1` clears the dev workspace (`.dev\workspace`)
 
 The Status tab (`serve status`, at `/status`) gives an out-of-the-box view of the running server:
 
+- which components are online,
 - queue state, queue wait time, and build start patterns,
-- worker readiness and Docker diagnostics,
 - the ten most recent control-repo update events.
 
-Worker health is shared through the workspace database, so separately running worker and status components report the same thing. The Status page shows each worker's last heartbeat, marks a worker stale after 45 seconds without a check-in, and reports when no worker has checked in during the last 24 hours.
+| Component | Online means | Checked |
+| --- | --- | --- |
+| Control repository | The last sync worked. Shows the commit in use, with links to it and to the repository. | At startup, on every poll and on a webhook for it |
+| Build workers | At least one worker is ready to take builds | Every 15 seconds |
+| Build agents (Kubernetes) | The cluster answers and the server may create, get, delete and exec into pods in the builds namespace. It does not check that a node exists for a platform. | Every minute |
+| Image builder, Linux and Windows (Kubernetes), or Build agents, Linux and Windows (Docker) | The Docker engine for that container OS answers | Every minute |
+
+**Offline** is a fault, with the error beside it. **Not available** is something this installation does not have, such as Windows containers on a Linux server; builds that need it are blocked. **No recent check** means that whatever checks the component has stopped. The checks never start or change anything. The registry that stage images are pushed to is not checked.
+
+The checks are shared through the workspace database, so separately running worker and status components report the same thing. When several machines run workers, each one's checks are shown. A worker counts as gone after 45 seconds without a check-in. `/api/status` also lists the individual workers.
 
 The design favors useful built-in views with clean reporting boundaries. Future integrations, such as exporting operational data to Splunk, can build on these without delaying current features or requiring users to assemble a monitoring stack.
 

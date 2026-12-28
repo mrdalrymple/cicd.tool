@@ -123,6 +123,7 @@ type OperationalStats struct {
 	WindowStart             time.Time          `json:"window_start"`
 	Queue                   QueueStats         `json:"queue"`
 	QueueLimit              int                `json:"queue_limit"`
+	Components              []ComponentHealth  `json:"components"`
 	Workers                 []WorkerHealth     `json:"workers"`
 	BuildStartsByHour       []BuildStartBucket `json:"build_starts_by_hour"`
 	AverageQueueTimeSeconds float64            `json:"average_queue_time_seconds"`

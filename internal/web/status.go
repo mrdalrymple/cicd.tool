@@ -32,8 +32,8 @@ const (
 	StatusAPIPath = "/api/status"
 )
 
-// StatusHandler serves the Status tab: how this server is doing (the queue,
-// workers, control-repo updates and build start patterns) and its API.
+// StatusHandler serves the Status tab: how this server is doing (what is online,
+// the queue, control-repo updates and build start patterns) and its API.
 type StatusHandler struct {
 	Surface    StatusSurface
 	Operations OperationalReporter
@@ -133,13 +133,19 @@ section{margin:1.5rem 0}dl{display:grid;grid-template-columns:repeat(2,minmax(0,
 dt{font-weight:600}dd{margin:0}table{border-collapse:collapse;width:100%}
 th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 #error{color:#a00}
+#components td{vertical-align:top;overflow-wrap:anywhere}
+#components p{margin:.25rem 0 0}
+#components .muted{color:#555;font-size:.85rem;white-space:pre-wrap}
+.state{white-space:nowrap;font-weight:600;color:#57606a}
+.state-online{color:#1a7f37}
+.state-offline{color:#a00}
 </style></head>
 <body>`))
 	if showNavigation {
 		writeNavigation(writer, "status", tabs)
 	}
 	_, _ = fmt.Fprintf(writer, `<main><h1>Status</h1>
-<p>How this server is doing: its build queue, workers and recent control-repo updates. Times are in UTC.</p>
+<p>What is online, the build queue and recent control-repo updates. Times are in UTC.</p>
 <p id="version">Version: `+html.EscapeString(product.BuildDescription())+`</p>
 <p id="error" role="status"></p>
 <form id="auth-form" hidden>
@@ -147,11 +153,11 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 <input id="auth-token" type="password" autocomplete="off">
 <button type="submit">Authenticate</button>
 </form>
+<section><h2>Components</h2>
+<table id="components"><thead><tr><th>Component</th><th>Status</th><th>Details</th><th>Last checked</th></tr></thead>
+<tbody id="component-rows"></tbody></table></section>
 <section><h2>Recent events (last 10)</h2><ol id="events"></ol><p id="no-events"></p></section>
 <section><h2>Build queue</h2><dl id="queue"></dl></section>
-<section><h2>Workers</h2><p id="no-workers"></p>
-<table><thead><tr><th>Worker</th><th>Status</th><th>Diagnostic</th><th>Last report (UTC)</th></tr></thead>
-<tbody id="workers"></tbody></table></section>
 <section><h2>Build starts by day and hour (last 30 days)</h2>
 <table><thead><tr><th>UTC weekday</th><th>Hour</th><th>Build starts</th></tr></thead><tbody id="starts"></tbody></table>
 <p id="no-starts"></p></section>
@@ -162,7 +168,7 @@ const statusPath = %q;
 const error = document.getElementById('error');
 const events = document.getElementById('events');
 const queue = document.getElementById('queue');
-const workers = document.getElementById('workers');
+const components = document.getElementById('component-rows');
 const starts = document.getElementById('starts');
 const authForm = document.getElementById('auth-form');
 const authTokenInput = document.getElementById('auth-token');
@@ -178,6 +184,61 @@ function addMetric(label, value) {
   const detail = document.createElement('dd');
   detail.textContent = value;
   queue.append(term, detail);
+}
+const stateLabels = {online: 'Online', offline: 'Offline', unavailable: 'Not available', unknown: 'No recent check'};
+function timeAgo(value) {
+  const minutes = Math.floor((Date.now() - new Date(value)) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return minutes + ' min ago';
+  if (minutes < 48 * 60) return Math.floor(minutes / 60) + ' h ago';
+  return Math.floor(minutes / 1440) + ' days ago';
+}
+function timeElement(value) {
+  const time = document.createElement('time');
+  time.dateTime = value;
+  time.title = new Date(value).toISOString();
+  time.textContent = timeAgo(value);
+  return time;
+}
+function linkOrText(text, url) {
+  if (!url) return document.createTextNode(text);
+  const link = document.createElement('a');
+  link.href = url;
+  link.textContent = text;
+  return link;
+}
+function componentRows(items) {
+  return items.map(item => {
+    const row = document.createElement('tr');
+    const cells = ['td', 'td', 'td', 'td'].map(name => document.createElement(name));
+    const several = items.filter(other => other.name === item.name).length > 1;
+    cells[0].textContent = item.label + (several && item.reporter ? ' (' + item.reporter + ')' : '');
+    const state = document.createElement('span');
+    state.className = 'state state-' + item.state;
+    state.textContent = '\u25cf ' + (stateLabels[item.state] || item.state);
+    cells[1].append(state);
+    cells[2].append(linkOrText(item.summary, item.url));
+    if (item.version) {
+      const version = document.createElement('p');
+      version.append('Version in use: ', linkOrText(item.version.slice(0, 12), item.version_url));
+      cells[2].append(version);
+    }
+    if (item.detail) {
+      const detail = document.createElement('p');
+      detail.className = 'muted';
+      detail.textContent = item.detail;
+      cells[2].append(detail);
+    }
+    if (item.checked_at) cells[3].append(timeElement(item.checked_at));
+    if (item.last_online_at && item.state !== 'online') {
+      const last = document.createElement('p');
+      last.className = 'muted';
+      last.append('Last online ', timeElement(item.last_online_at));
+      cells[3].append(last);
+    }
+    row.append(...cells);
+    return row;
+  });
 }
 async function refresh() {
   try {
@@ -195,7 +256,7 @@ async function refresh() {
     authTokenInput.value = '';
     events.replaceChildren();
     queue.replaceChildren();
-    workers.replaceChildren();
+    components.replaceChildren(...componentRows(stats.components || []));
     starts.replaceChildren();
     for (const event of stats.events || []) {
       const item = document.createElement('li');
@@ -214,27 +275,6 @@ async function refresh() {
     addMetric('Succeeded', stats.queue.succeeded);
     addMetric('Failed', stats.queue.failed);
     addMetric('Cancelled', stats.queue.cancelled);
-    for (const worker of stats.workers || []) {
-      const row = document.createElement('tr');
-      let status = worker.status;
-      if (worker.status === 'stopped') {
-        status = 'Stopped';
-      } else if (!worker.reporting) {
-        status = 'Not reporting (last state: ' + worker.status + ')';
-      } else {
-        status = status.charAt(0).toUpperCase() + status.slice(1);
-      }
-      const detail = worker.detail || (worker.reporting ? '' : 'No recent worker heartbeat.');
-      const values = [worker.worker_id, status, detail, new Date(worker.last_seen_at).toISOString()];
-      for (const value of values) {
-        const cell = document.createElement('td');
-        cell.textContent = value;
-        row.append(cell);
-      }
-      workers.append(row);
-    }
-    document.getElementById('no-workers').textContent =
-      workers.childElementCount ? '' : 'No workers have reported in the last 24 hours.';
     for (const bucket of stats.build_starts_by_hour) {
       const row = document.createElement('tr');
       for (const value of [bucket.weekday, String(bucket.hour).padStart(2, '0') + ':00', bucket.count]) {

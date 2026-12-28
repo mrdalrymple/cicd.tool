@@ -11,7 +11,8 @@ import (
 type OperationalRetention struct {
 	// EventsDays keeps control-repo update events.
 	EventsDays int
-	// WorkerDays keeps the health row of a worker that has not checked in.
+	// WorkerDays keeps the health row of a worker that has not checked in,
+	// and of a component that has not been checked.
 	WorkerDays int
 	// QueueDays keeps finished queue jobs and webhook delivery IDs.
 	QueueDays int
@@ -19,7 +20,7 @@ type OperationalRetention struct {
 
 // OperationalPruned counts the rows PruneOperational deleted.
 type OperationalPruned struct {
-	Events, Workers, QueueJobs, Deliveries int
+	Events, Workers, Components, QueueJobs, Deliveries int
 }
 
 // PruneOperational deletes operational rows past their retention as of now.
@@ -34,6 +35,7 @@ func (s *Store) PruneOperational(ctx context.Context, now time.Time, retention O
 	}{
 		{retention.EventsDays, `DELETE FROM events WHERE occurred_at < ?`, &pruned.Events, "control-repo events"},
 		{retention.WorkerDays, `DELETE FROM worker_health WHERE last_seen_at < ?`, &pruned.Workers, "worker health"},
+		{retention.WorkerDays, `DELETE FROM component_health WHERE checked_at < ?`, &pruned.Components, "component health"},
 		{retention.QueueDays, `DELETE FROM build_queue WHERE status IN ('succeeded','failed','cancelled')
 			AND finished_at <> '' AND finished_at < ?`, &pruned.QueueJobs, "finished queue jobs"},
 		{retention.QueueDays, `DELETE FROM webhook_deliveries WHERE received_at < ?`, &pruned.Deliveries, "webhook deliveries"},

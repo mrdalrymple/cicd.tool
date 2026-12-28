@@ -413,8 +413,8 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 	body := response.Body.String()
 	if response.Code != http.StatusOK || !strings.Contains(body, `id="events"`) ||
 		!strings.Contains(body, "Recent events (last 10)") ||
-		!strings.Contains(body, "<h2>Workers</h2>") ||
-		!strings.Contains(body, "stats.workers") ||
+		!strings.Contains(body, "<h2>Components</h2>") ||
+		!strings.Contains(body, "stats.components") ||
 		!strings.Contains(body, "document.createTextNode(event.message)") {
 		t.Fatalf("dashboard does not render recent events above the queue: %d %q", response.Code, body)
 	}

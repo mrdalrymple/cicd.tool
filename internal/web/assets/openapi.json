@@ -23,7 +23,7 @@
     },
     "/api/status": {
       "get": {
-        "tags": ["Status"], "summary": "How the server is doing: queue, workers, control-repo updates, build start patterns", "operationId": "getStatus",
+        "tags": ["Status"], "summary": "How the server is doing: what is online, queue, control-repo updates, build start patterns", "operationId": "getStatus",
         "description": "Served by the status component. A page-only status server (--status-surface page) proxies this from another server's API.",
         "x-used-by-ui": true,
         "responses": {
@@ -338,6 +338,12 @@
       "Status": {"type": "object", "properties": {
         "window_start": {"type": "string", "format": "date-time"}, "queue": {"$ref": "#/components/schemas/QueueStats"},
         "queue_limit": {"type": "integer"},
+        "components": {"type": "array", "description": "What the installation runs on, one entry per component and machine that checks it.", "items": {"type": "object", "properties": {
+          "name": {"type": "string", "enum": ["control_repo", "workers", "agents", "images_linux", "images_windows"]}, "label": {"type": "string"},
+          "state": {"type": "string", "enum": ["online", "offline", "unavailable", "unknown"], "description": "unavailable: this installation does not have it, which is not a fault. unknown: no recent check."},
+          "summary": {"type": "string"}, "detail": {"type": "string", "description": "What is wrong."}, "reporter": {"type": "string", "description": "The machine or container that checked it."},
+          "url": {"type": "string"}, "version": {"type": "string", "description": "The commit in use."}, "version_url": {"type": "string"},
+          "checked_at": {"type": "string", "format": "date-time"}, "last_online_at": {"type": "string", "format": "date-time"}}}},
         "workers": {"type": "array", "items": {"type": "object", "properties": {"worker_id": {"type": "string"}, "status": {"type": "string"}, "detail": {"type": "string"}, "last_seen_at": {"type": "string", "format": "date-time"}, "reporting": {"type": "boolean"}}}},
         "build_starts_by_hour": {"type": "array", "items": {"type": "object", "properties": {"weekday": {"type": "string"}, "hour": {"type": "integer"}, "count": {"type": "integer"}}}},
         "average_queue_time_seconds": {"type": "number"}, "queue_wait_samples": {"type": "integer"},
