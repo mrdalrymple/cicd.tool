@@ -16,6 +16,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 - [Docker contexts](#docker-contexts)
 - [Packages](#packages)
 - [Credentials](#credentials)
+- [Signing](#signing)
 - [Data cleanup](#data-cleanup)
 - [Operational information](#operational-information)
 - [API reference](#api-reference)
@@ -676,6 +677,72 @@ credential_audit:
 ```
 
 Each value is a positive number or `never`; zero or less is an error. Before detailed resolves are removed, they are rolled up into one row per credential per day (count, last consumer, last use), which is what `secret list` uses for "last used".
+
+## Signing
+
+A pipeline signs files with a stage of its own, naming a certificate by an ID:
+
+```yaml
+# Target repo: .cicd/pipeline.yaml
+stages:
+  sign:
+    sign:
+      certificate: release        # an ID; the control repo says what it means
+      from: build                 # the stage whose outputs are signed
+      files: [dist/*.exe]         # which of them; the others are passed on unchanged
+```
+
+The control repo's `repositories.yaml` says how that is done. A signer is a container you define, with whatever your signing tool or service needs:
+
+```yaml
+signing:
+  signers:
+    windows:
+      container: {dockerfile: signers/windows/Dockerfile}   # or image: name@sha256:<digest>
+      platform: windows/amd64
+      directory: C:\files        # where the files are placed; optional
+      command: C:\signer\sign.ps1
+      adds: []                    # file names it may add, such as "*.sig"
+      credentials:
+        preprod: [signing/service-token]    # from a store with use: internal
+  profiles: [preprod]
+  default_profile: preprod        # what every build signs with
+  certificates:                   # shared; a repository lists the ones it uses
+    acme-tools: {signer: windows, profiles: {preprod: {name: Acme Preprod}}}
+repositories:
+  - url: https://github.com/acme/mytool
+    signing:
+      certificates:               # this repository's own
+        release: {signer: windows, profiles: {preprod: {name: MyTool Preprod}}}
+  - url: https://github.com/acme/scripts
+    signing:
+      use: [acme-tools]
+```
+
+**Upgrade the server first.** A server older than this feature rejects the whole `repositories.yaml` when it has a `signing` section, and any pipeline with a `sign` stage.
+
+**The command** runs once per signing stage, in the directory with the files, using `sh` or Windows PowerShell, which the image must have. It signs the files in place and gets:
+
+| Variable | Contents |
+| --- | --- |
+| `SIGN_FILES` | Path of a UTF-8 file listing the files to sign, one per line, relative to the starting directory |
+| `SIGN_CERTIFICATE` | The certificate's `name` |
+| `SIGN_PROFILE` | The profile, such as `preprod` |
+| `SIGN_VERSION` | The build's version; empty without a version file |
+
+Credentials arrive as variables too, named as described under [Credentials](#credentials).
+
+- **It must exit non-zero when signing fails.** The tool does not check signatures. In PowerShell set `$ErrorActionPreference = 'Stop'`, and check `$LASTEXITCODE` after each program: only the last one's is checked for you.
+- **It may change only the listed files** and add only names that `adds` allows. Anything else, such as a log left behind, fails the stage; write temporary files elsewhere.
+- **Keep the signer's Dockerfile in a folder of its own.** All files in it are the build context, and changing one makes a new signer, so builds sign again. Use `eol=lf` in `.gitattributes` for shell scripts, and start them with `sh`, because a Windows checkout has no executable bit.
+- **`directory` hides what the image has there,** so do not install the signer in it.
+- **Read the list as UTF-8.** Windows PowerShell needs `Get-Content $env:SIGN_FILES -Encoding UTF8`.
+
+**When something is missing,** such as an undefined ID, the build is held as blocked with the reason; fix the control repo and retry it. A signer that fails counts as an infrastructure failure, so triggering the commit again tries again.
+
+**Renewals.** Add `public_certificate: certs/preprod.cer` beside a certificate's `name` to make a renewed certificate a new build. Leave it out for a service that issues short-lived certificates.
+
+Signing needs the local Docker backend for now. Builds with a signing stage are held on a server that runs stages in Kubernetes.
 
 ## Data cleanup
 

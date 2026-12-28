@@ -45,9 +45,17 @@ Not built: a configurable starting number for the height, other versioning types
 
 ## Signing profiles on packages
 
-Built (`internal/packagestore`, plus wiring in `internal/build`, `internal/localdata`, `internal/cli` and `internal/web`): every published package records its signing profile, shown by `cicd package list`, in the inbox log, on the build and package pages and in the API; label sets, so that ordinary builds and each promotion profile have their own labels. Nothing signs yet, so every build publishes `none` into the ordinary set, and only the store's tests use another profile or set. Tested with unit tests, and with a workspace written by the previous version on a Linux Docker engine: its packages read as `none` with their labels, a repeat trigger reused its build, and a rebuild consumed its package. The changed pages have not been looked at in a browser.
+Built (`internal/packagestore`, plus wiring in `internal/build`, `internal/localdata`, `internal/cli` and `internal/web`): every published package records its signing profile, shown by `cicd package list`, in the inbox log, on the build and package pages and in the API; label sets, so that ordinary builds and each promotion profile have their own labels. Every build publishes into the ordinary set; only the store's tests use another one. Tested with unit tests, and with a workspace written by the previous version on a Linux Docker engine: its packages read as `none` with their labels, a repeat trigger reused its build, and a rebuild consumed its package. The changed pages have not been looked at in a browser.
 
-Not built: signing stages, the `signing` settings in the control repo, promotion, locked labels, choosing a label set in `cicd package label`, and steps reading a package's profile.
+Not built: promotion, locked labels, choosing a label set in `cicd package label`, and steps reading a package's profile.
+
+## Signing stages
+
+Built for a local Docker engine (`internal/signing`, `internal/build/signing.go`, `internal/controlrepo/signing.go`): the pipeline's `sign` stage; the control repo's `signing` section with signers, profiles and shared certificates, and each registration's own certificates and `use` list; the lookup of certificate IDs before anything runs, which holds the build as blocked when it fails; signer credentials from `internal` stores; the check of what the signer changed; signer images under `<prefix>/signers/<name>`; the certificate and signer in the build identity; and the signing profile on published packages. How to use it is in [operations.md](operations.md#signing).
+
+Tested with fakes, and from a pipeline to a published package on local Docker on a Windows host: a Linux container signing a Windows executable with `osslsigncode`, a Windows container signing it with PowerShell's `Set-AuthenticodeSignature`, a signer pinned by digest, a repeat trigger that reused the signed build, a signer whose program failed, one that left a file behind, and an undefined certificate ID. Not tried: a real signing service, a Linux host, and the changed pages in a browser.
+
+Not built: signing on Kubernetes (such builds are held), promotion and choosing a profile other than the default, control-repo overrides of which files are signed, `file` credentials for signers, and pushing signer images to a registry.
 
 ## Run deduplication
 
