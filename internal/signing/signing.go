@@ -25,6 +25,8 @@ type Settings struct {
 	DefaultProfile string   `yaml:"default_profile,omitempty"`
 	// Certificates are shared: a repository may use the ones it lists.
 	Certificates map[string]Certificate `yaml:"certificates,omitempty"`
+	// Promotions are the ways a finished build can be released, by name.
+	Promotions map[string]Promotion `yaml:"promotions,omitempty"`
 }
 
 // RepositorySettings is the signing section of one repository's registration.
@@ -108,13 +110,16 @@ func (s Settings) Validate(checkCredential func(what string, ref credentials.Ref
 	if s.DefaultProfile != "" && !slices.Contains(s.Profiles, s.DefaultProfile) {
 		return fmt.Errorf("signing.default_profile %q is not listed under signing.profiles", s.DefaultProfile)
 	}
-	if s.DefaultProfile == "" && (len(s.Signers) > 0 || len(s.Profiles) > 0 || len(s.Certificates) > 0) {
+	if s.DefaultProfile == "" && (len(s.Signers) > 0 || len(s.Profiles) > 0 || len(s.Certificates) > 0 || len(s.Promotions) > 0) {
 		return fmt.Errorf("signing.default_profile is required: it is the profile ordinary builds sign with")
 	}
 	for _, name := range sortedKeys(s.Signers) {
 		if err := s.validateSigner("signing.signers."+name, name, s.Signers[name], checkCredential); err != nil {
 			return err
 		}
+	}
+	if err := s.validatePromotions(); err != nil {
+		return err
 	}
 	return s.validateCertificates("signing.certificates", s.Certificates, checkCredential)
 }

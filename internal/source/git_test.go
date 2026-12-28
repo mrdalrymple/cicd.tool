@@ -57,6 +57,15 @@ func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runGit(t, working, "push", "origin", firstCommit+":refs/heads/release/1.0")
+	if _, err := git.Refresh(context.Background(), remote); err != nil {
+		t.Fatal(err)
+	}
+	for commit, want := range map[string]string{firstCommit: "main release/1.0", secondCommit: "main"} {
+		if branches, err := git.BranchesContaining(context.Background(), remote, commit); err != nil || strings.Join(branches, " ") != want {
+			t.Errorf("branches containing %s = %v, %v; want %s", commit, branches, err, want)
+		}
+	}
 	if len(repository.Branches) != 1 || repository.Branches[0].Head != secondCommit {
 		t.Fatalf("refreshed branch = %#v, want head %s", repository.Branches, secondCommit)
 	}

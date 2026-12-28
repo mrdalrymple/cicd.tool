@@ -170,7 +170,12 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		// summary_key is set once a run is in the reliability summary: the
 		// JSON key of its failure's row, or {} when it did not fail.
 		`ALTER TABLE runs ADD COLUMN summary_key TEXT NOT NULL DEFAULT ''`,
+		// The promotion a run carried out, and the build it released.
+		`ALTER TABLE runs ADD COLUMN promotion TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN promoted_run TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE build_queue ADD COLUMN promotion TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE build_queue ADD COLUMN promoted_run TEXT NOT NULL DEFAULT ''`,
 		// An inline job is a build the run command performs itself. It holds the
 		// commit's slot like a worker's job, but no worker may ever take it.
 		`ALTER TABLE build_queue ADD COLUMN inline INTEGER NOT NULL DEFAULT 0`,
@@ -355,16 +360,17 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runs
 		(`+runColumns+`,failure_kind)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
 		finished_at=excluded.finished_at,error=excluded.error,attempts=excluded.attempts,
 		effective_identity=excluded.effective_identity,build_version=excluded.build_version,
 		reused_run=excluded.reused_run,base_identity=excluded.base_identity,
 		rebuild_reason=excluded.rebuild_reason,failure_kind=excluded.failure_kind,
-		failure_json=excluded.failure_json,passed_on_retry=excluded.passed_on_retry`,
+		failure_json=excluded.failure_json,passed_on_retry=excluded.passed_on_retry,
+		promotion=excluded.promotion,promoted_run=excluded.promoted_run`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
 		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
 		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun, run.BaseIdentity, run.RebuildReason,
-		failureJSON, run.PassedOnRetry, failureKind)
+		failureJSON, run.PassedOnRetry, run.Promotion, run.PromotedRun, failureKind)
 	if err != nil {
 		return fmt.Errorf("save run %q: %w", run.ID, err)
 	}
@@ -555,7 +561,7 @@ func (s *Store) MarkPassedOnRetry(ctx context.Context, identity, runID string, c
 }
 
 // runColumns are the columns of a run, in the order scanRuns reads them.
-const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason,failure_json,passed_on_retry`
+const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason,failure_json,passed_on_retry,promotion,promoted_run`
 
 // scanRuns reads and closes rows selected with runColumns.
 func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
@@ -566,7 +572,8 @@ func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
 		var started, finished, failure string
 		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
 			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun,
-			&run.BaseIdentity, &run.RebuildReason, &failure, &run.PassedOnRetry); err != nil {
+			&run.BaseIdentity, &run.RebuildReason, &failure, &run.PassedOnRetry,
+			&run.Promotion, &run.PromotedRun); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		if failure != "" {
@@ -602,7 +609,8 @@ func (s *Store) RunsForCommit(ctx context.Context, repositoryID, commit string) 
 }
 
 // LatestRunStatuses returns the status of the most recently started run of each
-// commit in a repository. Commits without a run are absent.
+// commit in a repository. Commits without a run are absent. Promotions are left
+// out: a release that failed does not make the commit's build a failed one.
 func (s *Store) LatestRunStatuses(ctx context.Context, repositoryID string) (map[string]string, error) {
 	return s.runStatuses(ctx, repositoryID, -1)
 }
@@ -617,7 +625,7 @@ func (s *Store) RecentRunStatuses(ctx context.Context, repositoryID string, limi
 // limit reads them all.
 func (s *Store) runStatuses(ctx context.Context, repositoryID string, limit int) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT commit_sha,status FROM runs
-		WHERE repository_id=? ORDER BY julianday(started_at) DESC LIMIT ?`, repositoryID, limit)
+		WHERE repository_id=? AND promotion='' ORDER BY julianday(started_at) DESC LIMIT ?`, repositoryID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list build statuses for repository %q: %w", repositoryID, err)
 	}

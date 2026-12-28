@@ -41,14 +41,14 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 		retry = 1
 	}
 	result, err := s.db.ExecContext(ctx, `INSERT INTO build_queue
-		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,status,created_at)
-		SELECT ?,?,?,?,?,?,?,?,?,'queued',?
+		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,promotion,promoted_run,status,created_at)
+		SELECT ?,?,?,?,?,?,?,?,?,?,?,'queued',?
 		WHERE (SELECT COUNT(*) FROM build_queue WHERE status IN ('queued','blocked')) < ?
 		AND NOT EXISTS (SELECT 1 FROM build_queue
 			WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked'))
 		ON CONFLICT(event_id) DO NOTHING`,
 		request.EventID, request.RepositoryURL, repositoryKey(request.RepositoryURL), request.Ref, request.Commit, request.EventType,
-		request.Trigger, retry, request.RebuildReason, time.Now().UTC().Format(time.RFC3339Nano), maxQueued,
+		request.Trigger, retry, request.RebuildReason, request.Promotion, request.PromotedRun, time.Now().UTC().Format(time.RFC3339Nano), maxQueued,
 		repositoryKey(request.RepositoryURL), request.Commit)
 	if err != nil {
 		return false, fmt.Errorf("enqueue build: %w", err)
@@ -134,13 +134,14 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 		finished_at='',attempts=attempts+1
 		WHERE id=(SELECT id FROM build_queue WHERE status='queued' ORDER BY id LIMIT 1)
 		AND status='queued'
-		RETURNING id,event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,attempts,rebuild_reason`,
+		RETURNING id,event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,attempts,rebuild_reason,
+			promotion,promoted_run`,
 		workerID, token, leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), nowText)
 	var job BuildJob
 	var retry int
 	err = row.Scan(&job.ID, &job.Request.EventID, &job.Request.RepositoryURL, &job.Request.Ref,
 		&job.Request.Commit, &job.Request.EventType, &job.Request.Trigger, &retry, &job.Attempts,
-		&job.Request.RebuildReason)
+		&job.Request.RebuildReason, &job.Request.Promotion, &job.Request.PromotedRun)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BuildJob{}, false, nil
 	}
@@ -206,14 +207,14 @@ func (s *Store) StartInlineBuild(ctx context.Context, request build.TriggerReque
 	nowText := now.Format(time.RFC3339Nano)
 	leaseUntil := now.Add(lease)
 	row := s.db.QueryRowContext(ctx, `INSERT INTO build_queue
-		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,status,
+		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,promotion,promoted_run,status,
 		 created_at,started_at,attempts,worker_id,lease_token,lease_until,lease_until_ms,inline)
-		SELECT ?,?,?,?,?,?,?,0,?,'running',?,?,1,?,?,?,?,1
+		SELECT ?,?,?,?,?,?,?,0,?,?,?,'running',?,?,1,?,?,?,?,1
 		WHERE NOT EXISTS (SELECT 1 FROM build_queue
 			WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked'))
 		RETURNING id`,
 		eventID, request.RepositoryURL, repositoryKey(request.RepositoryURL), request.Ref, request.Commit,
-		request.EventType, request.Trigger, request.RebuildReason, nowText, nowText, holder, token,
+		request.EventType, request.Trigger, request.RebuildReason, request.Promotion, request.PromotedRun, nowText, nowText, holder, token,
 		leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), repositoryKey(request.RepositoryURL), request.Commit)
 	job := BuildJob{Request: request, Attempts: 1, WorkerID: holder, LeaseToken: token}
 	job.Request.EventID = eventID

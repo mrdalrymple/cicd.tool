@@ -498,6 +498,12 @@ type fakeGit struct {
 	files map[string]string
 	// version is what BuildVersion returns.
 	version version.Build
+	// branches is what BranchesContaining returns.
+	branches []string
+}
+
+func (g *fakeGit) BranchesContaining(context.Context, string, string) ([]string, error) {
+	return g.branches, nil
 }
 
 func (g *fakeGit) BuildVersion(_ context.Context, _, commit string) (version.Build, error) {

@@ -29,8 +29,11 @@ import (
 // Signing resolves certificate IDs; the control repo implements it.
 type Signing interface {
 	// ResolveSigning returns what each ID means for a repository, with the
-	// signers' build contexts copied to workspace.
-	ResolveSigning(ctx context.Context, repositoryURL string, ids []string, workspace string) (map[string]signing.Resolved, error)
+	// signers' build contexts copied to workspace. An empty profile is that of
+	// ordinary builds.
+	ResolveSigning(ctx context.Context, repositoryURL string, ids []string, profile, workspace string) (map[string]signing.Resolved, error)
+	// Promotions returns the promotions that are defined, by name.
+	Promotions() (map[string]signing.Promotion, error)
 	// SignerImageLocation is where the images of signers are named.
 	SignerImageLocation(ctx context.Context) (imagename.Location, error)
 }
@@ -68,7 +71,11 @@ func (s *Service) resolveSigning(ctx context.Context, repo Repository, prepared 
 	if s.Signing == nil {
 		return fmt.Errorf("%w: the pipeline has a signing stage, but no control repo is configured to define its certificate", ErrInfrastructureUnavailable)
 	}
-	resolved, err := s.Signing.ResolveSigning(ctx, repo.URL, ids, filepath.Join(prepared.root, "signers"))
+	profile := ""
+	if prepared.promotion != nil {
+		profile = prepared.promotion.profile
+	}
+	resolved, err := s.Signing.ResolveSigning(ctx, repo.URL, ids, profile, filepath.Join(prepared.root, "signers"))
 	if err != nil {
 		return fmt.Errorf("%w: signing: %w", ErrInfrastructureUnavailable, err)
 	}
@@ -84,6 +91,9 @@ func (s *Service) resolveSigning(ctx context.Context, repo Repository, prepared 
 
 // signingProfile is the profile recorded on what a run publishes.
 func (p preparedRun) signingProfile() string {
+	if p.promotion != nil {
+		return p.promotion.profile // also when nothing was signed
+	}
 	for _, resolved := range p.signing {
 		return resolved.Profile // one run signs with one profile
 	}

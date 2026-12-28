@@ -172,6 +172,10 @@ func (s *Service) pickUp(ctx context.Context, repo Repository, record DetachedSt
 		return Run{}, preparedRun{}, nil, errStageOver
 	}
 	run := runs[0]
+	if run.Promotion != "" {
+		// The stages it finished are kept, and only the others run again.
+		return run, preparedRun{}, nil, gone("a promotion is not continued")
+	}
 	runner, ok := s.continuer(record.Platform)
 	if !ok {
 		return run, preparedRun{}, nil, gone("stages on platform %q now run on a backend that cannot continue them", record.Platform)

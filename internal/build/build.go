@@ -1,6 +1,7 @@
 package build
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -80,6 +81,10 @@ type TriggerRequest struct {
 	// already built, and is recorded on the run. Check it with
 	// CheckRebuildReason first.
 	RebuildReason string
+	// Promotion, when set, promotes PromotedRun, a finished build of the commit,
+	// instead of building. CheckPromotion makes such a request.
+	Promotion   string
+	PromotedRun string
 	// Returns says that the job comes back if this process stops: a worker
 	// claims it again. Only then may a stage be left running for the next
 	// server. Nothing comes back for a build in someone's terminal.
@@ -174,6 +179,10 @@ type Run struct {
 	// RebuildReason says why someone asked for this build although the same
 	// inputs had built; empty for an ordinary build.
 	RebuildReason string
+	// Promotion names the control repo's promotion that this run carried out,
+	// and PromotedRun the build it released. Both are empty for a build.
+	Promotion   string `json:",omitempty"`
+	PromotedRun string `json:",omitempty"`
 	// Failure says why a failed or interrupted run ended; nil otherwise. A run that records
 	// an earlier failure of the same inputs instead of building (ReusedRun set,
 	// status failed) carries that failure.
@@ -195,9 +204,9 @@ type StageRun struct {
 	Phases     []StagePhaseRun
 	// Position is the stage's 1-based place in the run's execution order.
 	Position int
-	// KeptFrom names the run this stage ran in, when this run continued an
-	// interrupted build of the same inputs and kept the stage's outputs
-	// instead of running it again; empty for a stage that ran.
+	// KeptFrom names the run this stage ran in, when this run kept the stage's
+	// outputs instead of running it again: because it continued an interrupted
+	// build of the same inputs, or promotes a build. Empty for a stage that ran.
 	KeptFrom string `json:",omitempty"`
 	// Logs holds collected output by phase name. It is kept out of run
 	// listings and read on demand, one stage at a time.
@@ -299,6 +308,13 @@ type PackageStore interface {
 	// Entry returns one stored entry by name, failing with
 	// packagestore.ErrNotFound when it is no longer there.
 	Entry(ctx context.Context, name, entry string) (packagestore.Entry, error)
+	// Promoted returns the package of a promotion's label set that was promoted
+	// from an entry, failing with packagestore.ErrNotFound when none was.
+	Promoted(ctx context.Context, set, name, entry string) (packagestore.Entry, error)
+	// CheckRelease fails with packagestore.ErrReleased when a version was
+	// released from another commit, and ReleaseLabel releases it.
+	CheckRelease(ctx context.Context, set, name, version, commit string) error
+	ReleaseLabel(ctx context.Context, name, version, entry string) error
 }
 
 type RepositoryGit interface {
@@ -308,6 +324,9 @@ type RepositoryGit interface {
 	// BuildVersion works out the version of a commit that has a version file,
 	// counting the height from the repository's history.
 	BuildVersion(ctx context.Context, repositoryURL, commit string) (version.Build, error)
+	// BranchesContaining returns the branches a commit is on, as of the last
+	// refresh.
+	BranchesContaining(ctx context.Context, repositoryURL, commit string) ([]string, error)
 }
 
 // ImageBuilder makes the images that stages run in (the agent builder).
@@ -523,6 +542,12 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		StartedAt:  started,
 		Attempts:   1,
 	}
+	if request.Promotion != "" {
+		if request.RebuildReason != "" {
+			return Run{}, refusePromotion("a promotion takes no rebuild reason")
+		}
+		run.Promotion, run.PromotedRun = request.Promotion, request.PromotedRun
+	}
 	if request.RebuildReason != "" {
 		if run.RebuildReason, err = CheckRebuildReason(request.RebuildReason); err != nil {
 			return Run{}, err
@@ -541,8 +566,16 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	if err != nil {
 		return Run{}, err
 	}
-	prepared, prepareErr := s.prepare(ctx, repo, run)
-	prepared.eventID, prepared.returns = request.EventID, request.Returns
+	var prepared preparedRun
+	var prepareErr error
+	if run.Promotion != "" {
+		prepared, prepareErr = s.preparePromotion(ctx, repo, &run)
+	} else {
+		prepared, prepareErr = s.prepare(ctx, repo, run)
+	}
+	// A promotion that is interrupted keeps its finished stages and runs the
+	// others again; none of them is left running.
+	prepared.eventID, prepared.returns = request.EventID, request.Returns && run.Promotion == ""
 	if s.Summary != nil && s.Summary.Enabled() {
 		for _, dead := range interrupted {
 			s.summarize(ctx, repo, dead, prepared.spec)
@@ -551,7 +584,13 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	if prepared.version != nil {
 		run.Version = prepared.version.String()
 	}
-	if prepareErr == nil {
+	if run.Promotion != "" {
+		// A promotion that cannot start is not a failed build of the commit.
+		if prepareErr != nil {
+			return Run{}, errors.Join(prepareErr, prepared.remove())
+		}
+		run.BaseIdentity, run.EffectiveIdentity, prepareErr = identities(repo, run, prepared)
+	} else if prepareErr == nil {
 		// Resolve once, so every stage of the run sees the same packages.
 		prepared.dependencies, prepareErr = s.resolveDependencies(ctx, prepared.spec)
 		if errors.Is(prepareErr, ErrDependencyUnavailable) {
@@ -565,7 +604,7 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		}
 	}
 	if prepareErr == nil && run.RebuildReason == "" {
-		outcome, err := s.findOutcome(ctx, run.BaseIdentity, prepared.spec)
+		outcome, err := s.findOutcome(ctx, run, prepared.spec)
 		if err != nil {
 			return Run{}, errors.Join(err, prepared.remove())
 		}
@@ -675,6 +714,10 @@ func (s *Service) repeatFailure(ctx context.Context, prepared preparedRun, run R
 func identities(repo Repository, run Run, prepared preparedRun) (base, effective string, err error) {
 	manifest := NewManifest(repo.ID, run.Commit, run.Version, prepared.dependencies)
 	manifest.Signing = manifestSigning(prepared.signing)
+	if from := prepared.promotion; from != nil {
+		// Builds recorded before identities existed have only their ID.
+		manifest.Promotion = &ManifestPromotion{Build: cmp.Or(from.original.EffectiveIdentity, "run:"+from.original.ID), Profile: from.profile}
+	}
 	if base, err = manifest.Fingerprint(); err != nil || run.RebuildReason == "" {
 		return base, base, err
 	}
@@ -722,11 +765,16 @@ type outcome struct {
 // it or it is marked passed on retry: those inputs passed, so they are not
 // known to fail. Infrastructure and
 // killed failures never count. With neither, the commit is built.
-func (s *Service) findOutcome(ctx context.Context, identity string, spec *pipeline.Pipeline) (outcome, error) {
-	if identity == "" {
+//
+// A promotion never repeats a failure: there is no rebuild reason to get past
+// it, and asking for the release again is reason enough. It reuses only a
+// promotion of the same run, whose packages may differ from those of another
+// build of the same inputs.
+func (s *Service) findOutcome(ctx context.Context, run Run, spec *pipeline.Pipeline) (outcome, error) {
+	if run.BaseIdentity == "" {
 		return outcome{}, nil
 	}
-	candidates, err := s.Store.Outcomes(ctx, identity)
+	candidates, err := s.Store.Outcomes(ctx, run.BaseIdentity)
 	if err != nil {
 		return outcome{}, fmt.Errorf("look for an earlier build of the same inputs: %w", err)
 	}
@@ -734,6 +782,7 @@ func (s *Service) findOutcome(ctx context.Context, identity string, spec *pipeli
 	for index := range candidates {
 		candidate := &candidates[index]
 		switch {
+		case candidate.PromotedRun != run.PromotedRun:
 		case candidate.Status == "succeeded":
 			succeeded = true
 			published, usable, err := s.storedOutputs(ctx, candidate.ID, spec)
@@ -745,7 +794,7 @@ func (s *Service) findOutcome(ctx context.Context, identity string, spec *pipeli
 			}
 		// A failure that passed on retry is known not to come from the inputs,
 		// even if the run that passed has since been deleted.
-		case !succeeded && candidate.Failure != nil && candidate.Failure.Kind == FailureBuild && candidate.PassedOnRetry == "":
+		case !succeeded && run.Promotion == "" && candidate.Failure != nil && candidate.Failure.Kind == FailureBuild && candidate.PassedOnRetry == "":
 			return outcome{failed: candidate}, nil
 		}
 	}
@@ -813,15 +862,15 @@ func (s *Service) reuse(ctx context.Context, repo Repository, prepared preparedR
 // relabel records a reuse's published packages, pointing version labels at the
 // earlier entries when the commit is still the default branch's head.
 func (s *Service) relabel(ctx context.Context, repo Repository, run Run, packages map[string]pipeline.Package, published []RunPackage) error {
-	moveLabels, err := s.stillDefaultBranchHead(ctx, repo, run.Commit, packages)
+	setLabel, err := s.versionLabels(ctx, repo, run, packages)
 	if err != nil {
 		return err
 	}
 	for _, record := range published {
 		label := ""
-		if version := packages[record.Package].Version; version != "" && moveLabels {
+		if version := packages[record.Package].Version; version != "" && setLabel != nil {
 			entry := packagestore.EntryName(record.Commit, record.Digest, record.Profile)
-			if err := s.Packages.SetLabel(ctx, record.Package, version, entry); err != nil {
+			if err := setLabel(ctx, record.Package, version, entry); err != nil {
 				return err
 			}
 			label = version
@@ -858,6 +907,8 @@ type preparedRun struct {
 	version *version.Build
 	// signing holds what each certificate ID the pipeline signs with means.
 	signing map[string]signing.Resolved
+	// promotion is set when the run promotes a build.
+	promotion *promotion
 	// eventID and returns are those of the request: which job this is, and
 	// whether it comes back when this process stops.
 	eventID string
@@ -915,7 +966,11 @@ func (s *Service) dockerForPlatform(platform string) Docker {
 
 func (s *Service) checkStageEngines(ctx context.Context, prepared preparedRun) error {
 	checked := make(map[string]bool)
-	for _, name := range prepared.order {
+	order := prepared.order
+	if prepared.promotion != nil {
+		order = order[len(prepared.promotion.kept):]
+	}
+	for _, name := range order {
 		stage := prepared.spec.Stages[name]
 		platform := stage.Platform
 		if stage.Sign != nil {
@@ -1003,6 +1058,10 @@ func (s *Service) keepStages(ctx context.Context, order []string, run Run) (kept
 		return nil, nil, "", fmt.Errorf("look for an interrupted build of the same inputs: %w", err)
 	}
 	for _, candidate := range earlier {
+		// See findOutcome on why a promotion looks at its own run's only.
+		if candidate.PromotedRun != run.PromotedRun {
+			continue
+		}
 		if candidate.Failure == nil || candidate.Failure.Kind != FailureInterrupted && candidate.Failure.Kind != FailureKilled {
 			continue
 		}
@@ -1056,6 +1115,12 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		kept, keptOutputs, keptNote, err := s.keepStages(ctx, order, *run)
 		if err != nil {
 			return err
+		}
+		if from := prepared.promotion; from != nil && len(kept) < len(from.kept) {
+			if kept, keptOutputs, err = s.takeStages(ctx, from, *run); err != nil {
+				return err
+			}
+			keptNote = ""
 		}
 		for _, stage := range kept {
 			if err := s.Store.SaveStage(record, stage); err != nil {
@@ -1133,7 +1198,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 			return fmt.Errorf("stage %q: %w", name, locateFailure(stageErr, &stageRun))
 		}
 	}
-	if err := s.publishPackages(ctx, root, repo, *run, packageVersions(spec.Packages, run.Version), outputs, prepared.signingProfile()); err != nil {
+	if err := s.publishPackages(ctx, root, repo, *run, packageVersions(spec.Packages, run.Version), outputs, prepared); err != nil {
 		return fmt.Errorf("artifact stashing: %w", err)
 	}
 	return nil
@@ -1156,7 +1221,7 @@ func packageVersions(packages map[string]pipeline.Package, buildVersion string) 
 
 // publishPackages collects every declared package before publishing any, then
 // moves version labels once all of them are stored.
-func (s *Service) publishPackages(ctx context.Context, root string, repo Repository, run Run, packages map[string]pipeline.Package, outputs map[string]string, profile string) error {
+func (s *Service) publishPackages(ctx context.Context, root string, repo Repository, run Run, packages map[string]pipeline.Package, outputs map[string]string, prepared preparedRun) error {
 	names := sortedKeys(packages)
 	sources := make(map[string]string, len(names))
 	for index, name := range names {
@@ -1185,25 +1250,30 @@ func (s *Service) publishPackages(ctx context.Context, root string, repo Reposit
 	}
 	entries := make(map[string]packagestore.Entry, len(names))
 	for _, name := range names {
-		entry, err := s.Packages.Publish(ctx, packagestore.Publication{
+		publication := packagestore.Publication{
 			Package: name, Repository: repo.URL, Commit: run.Commit, RunID: run.ID, Source: sources[name],
 			Storage: policies[name],
-			Profile: profile,
-		})
+			Profile: prepared.signingProfile(),
+		}
+		if from := prepared.promotion; from != nil {
+			origin := from.origins[name]
+			publication.LabelSet, publication.Origin = from.profile, &origin
+		}
+		entry, err := s.Packages.Publish(ctx, publication)
 		if err != nil {
 			return fmt.Errorf("publish package %q: %w", name, err)
 		}
 		entries[name] = entry
 	}
-	moveLabels, err := s.stillDefaultBranchHead(ctx, repo, run.Commit, packages)
+	setLabel, err := s.versionLabels(ctx, repo, run, packages)
 	if err != nil {
 		return err
 	}
 	for _, name := range names {
 		entry := entries[name]
 		label := ""
-		if version := packages[name].Version; version != "" && moveLabels {
-			if err := s.Packages.SetLabel(ctx, name, version, entry.Name); err != nil {
+		if version := packages[name].Version; version != "" && setLabel != nil {
+			if err := setLabel(ctx, name, version, entry.Name); err != nil {
 				return err
 			}
 			label = version
@@ -1224,6 +1294,19 @@ func (s *Service) publishPackages(ctx context.Context, root string, repo Reposit
 		}
 	}
 	return nil
+}
+
+// versionLabels returns how this run sets version labels, or nil when it may
+// not: a promotion releases the version, and a build moves its label while its
+// commit is the default branch's head.
+func (s *Service) versionLabels(ctx context.Context, repo Repository, run Run, packages map[string]pipeline.Package) (func(ctx context.Context, name, version, entry string) error, error) {
+	if run.Promotion != "" {
+		return s.Packages.ReleaseLabel, nil
+	}
+	if move, err := s.stillDefaultBranchHead(ctx, repo, run.Commit, packages); err != nil || !move {
+		return nil, err
+	}
+	return s.Packages.SetLabel, nil
 }
 
 // stillDefaultBranchHead reports whether this build may move version labels.

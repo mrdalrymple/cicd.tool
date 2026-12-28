@@ -36,6 +36,9 @@ type Manifest struct {
 	// Signing is what the signing stages sign with; without any it is left
 	// out, so the fingerprints of other builds are unchanged.
 	Signing []ManifestSigning `json:"signing,omitempty"`
+	// Promotion is set only on a promotion. Packages and Signing are then those
+	// of the release.
+	Promotion *ManifestPromotion `json:"promotion,omitempty"`
 	// Rebuild is set only on a build someone asked for again although the
 	// same inputs had built: it holds that run's own ID, so every rebuild is
 	// a distinct build that deduplication never skips. Without it the field
@@ -51,6 +54,13 @@ type ManifestDependency struct {
 	Alias   string `json:"alias"`
 	Package string `json:"package"`
 	Digest  string `json:"digest"`
+}
+
+// ManifestPromotion says what a promotion releases, and how.
+type ManifestPromotion struct {
+	// Build is the effective identity of the promoted build.
+	Build   string `json:"build"`
+	Profile string `json:"profile"`
 }
 
 // ManifestSigning is what one certificate ID stood for. Where the control repo

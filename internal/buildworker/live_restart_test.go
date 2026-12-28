@@ -64,6 +64,8 @@ func (liveGit) Checkout(_ context.Context, _, _, to string) error {
 	return errors.Join(os.WriteFile(filepath.Join(to, product.PipelineFile), []byte(livePipeline), 0o600),
 		os.WriteFile(filepath.Join(to, "Dockerfile"), []byte("FROM scratch\n"), 0o600))
 }
+func (liveGit) BranchesContaining(context.Context, string, string) ([]string, error) { return nil, nil }
+
 func (liveGit) BuildVersion(context.Context, string, string) (version.Build, error) {
 	return version.Build{}, errors.New("not versioned")
 }

@@ -34,10 +34,11 @@ type Resolved struct {
 	Hash       string
 }
 
-// Resolve looks up a certificate ID for a repository, under the default
-// profile. root is the control repo's checkout; the signer's build context is
-// copied to workspace, so later changes to the checkout do not reach the build.
-func (s Settings) Resolve(repository RepositorySettings, id, root, workspace string) (Resolved, error) {
+// Resolve looks up a certificate ID for a repository, under a profile or,
+// when it is empty, the default one. root is the control repo's checkout; the
+// signer's build context is copied to workspace, so later changes to the
+// checkout do not reach the build.
+func (s Settings) Resolve(repository RepositorySettings, id, profile, root, workspace string) (Resolved, error) {
 	certificate, found := repository.Certificates[id]
 	if !found {
 		shared, exists := s.Certificates[id]
@@ -53,7 +54,9 @@ func (s Settings) Resolve(repository RepositorySettings, id, root, workspace str
 		}
 		certificate = shared
 	}
-	profile := s.DefaultProfile
+	if profile == "" {
+		profile = s.DefaultProfile
+	}
 	real, exists := certificate.Profiles[profile]
 	if !exists {
 		return Resolved{}, fmt.Errorf("the control repo's signing certificate %q has no entry for profile %q, which this build signs with", id, profile)

@@ -151,6 +151,21 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 	return nil
 }
 
+// BranchesContaining returns the branches of the mirror that a commit is on.
+func (g *Git) BranchesContaining(ctx context.Context, repositoryURL, commit string) ([]string, error) {
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return nil, err
+	}
+	unlock := lockMirror(mirror)
+	defer unlock()
+	output, err := g.command(ctx, "--git-dir", mirror, "for-each-ref", "--contains", commit, "--format=%(refname:strip=2)", "refs/heads")
+	if err != nil {
+		return nil, fmt.Errorf("list branches containing %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
+	}
+	return strings.Fields(string(output)), nil
+}
+
 func (g *Git) Commits(ctx context.Context, repositoryURL, branch string) ([]build.Commit, error) {
 	mirror, err := g.mirrorPath(repositoryURL)
 	if err != nil {

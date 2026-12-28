@@ -102,7 +102,7 @@ func TestResolveKeepsRepositoriesApart(t *testing.T) {
 		if err := settings.ValidateRepository(repository, anyCredential); err != nil {
 			t.Fatal(err)
 		}
-		return settings.Resolve(repository, id, root, t.TempDir())
+		return settings.Resolve(repository, id, "", root, t.TempDir())
 	}
 	first, err := resolve(own("Acme One"), "release")
 	if err != nil {

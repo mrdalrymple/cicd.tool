@@ -12,10 +12,16 @@ import (
 // repository's. No build of a repository looks one up or moves it.
 const signerImages = "signers"
 
-// ResolveSigning returns what each certificate ID stands for in ordinary builds
-// of a repository. The signers' build contexts are copied to workspace. It holds
+// Promotions returns the promotions the control repo defines, by name.
+func (r *Repository) Promotions() (map[string]signing.Promotion, error) {
+	registry, _, err := r.cachedRegistry()
+	return registry.Signing.Promotions, err
+}
+
+// ResolveSigning returns what each certificate ID stands for in builds of a
+// repository that sign with a profile; empty is that of ordinary builds. The signers' build contexts are copied to workspace. It holds
 // the checkout's lock, so a sync never changes the files halfway.
-func (r *Repository) ResolveSigning(_ context.Context, repositoryURL string, ids []string, workspace string) (map[string]signing.Resolved, error) {
+func (r *Repository) ResolveSigning(_ context.Context, repositoryURL string, ids []string, profile, workspace string) (map[string]signing.Resolved, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	registry, err := readRegistry(filepath.Join(r.path, RegistryPath))
@@ -32,7 +38,7 @@ func (r *Repository) ResolveSigning(_ context.Context, repositoryURL string, ids
 	}
 	resolved := make(map[string]signing.Resolved, len(ids))
 	for _, id := range ids {
-		if resolved[id], err = registry.Signing.Resolve(own, id, r.path, workspace); err != nil {
+		if resolved[id], err = registry.Signing.Resolve(own, id, profile, r.path, workspace); err != nil {
 			return nil, err
 		}
 	}

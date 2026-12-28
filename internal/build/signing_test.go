@@ -75,11 +75,21 @@ type fakeSigning struct {
 	resolved signing.Resolved
 	err      error
 	ids      []string
+	// promotions are what the control repo defines, and profile the one last
+	// asked for.
+	promotions map[string]signing.Promotion
+	profile    string
 }
 
-func (f *fakeSigning) ResolveSigning(_ context.Context, _ string, ids []string, _ string) (map[string]signing.Resolved, error) {
-	f.ids = ids
-	return map[string]signing.Resolved{"release": f.resolved}, f.err
+func (f *fakeSigning) Promotions() (map[string]signing.Promotion, error) { return f.promotions, nil }
+
+func (f *fakeSigning) ResolveSigning(_ context.Context, _ string, ids []string, profile, _ string) (map[string]signing.Resolved, error) {
+	f.ids, f.profile = ids, profile
+	resolved := f.resolved
+	if profile != "" {
+		resolved.Profile, resolved.Certificate = profile, "Acme "+profile
+	}
+	return map[string]signing.Resolved{"release": resolved}, f.err
 }
 
 func (*fakeSigning) SignerImageLocation(context.Context) (imagename.Location, error) {

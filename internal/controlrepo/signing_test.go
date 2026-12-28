@@ -31,7 +31,9 @@ signing:
       command: sh /signer/sign.sh
       credentials:
         preprod: [signing/token]
-  profiles: [preprod]
+  profiles: [preprod, production]
+  promotions:
+    production: {profile: production, eligible: {reachable_from: [main]}}
   default_profile: preprod
 repositories:
   - url: https://github.com/acme/tool
@@ -60,14 +62,20 @@ func signingRepository(t *testing.T, config string) *Repository {
 
 func TestResolveSigningUsesTheRegistrationOfTheRepository(t *testing.T) {
 	repo := signingRepository(t, signingYAML)
-	resolved, err := repo.ResolveSigning(context.Background(), "https://github.com/Acme/tool.git", []string{"release"}, t.TempDir())
+	resolved, err := repo.ResolveSigning(context.Background(), "https://github.com/Acme/tool.git", []string{"release"}, "", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := resolved["release"]; got.Certificate != "Acme Tool" || got.Hash == "" || got.Credentials[0] != "signing/token" {
 		t.Errorf("resolved = %+v", got)
 	}
-	if _, err := repo.ResolveSigning(context.Background(), "https://github.com/acme/other", []string{"release"}, t.TempDir()); err == nil {
+	if _, err := repo.ResolveSigning(context.Background(), "https://github.com/acme/tool", []string{"release"}, "production", t.TempDir()); err == nil || !strings.Contains(err.Error(), `no entry for profile "production"`) {
+		t.Errorf("a promotion's profile the certificate lacks: %v", err)
+	}
+	if promotions, err := repo.Promotions(); err != nil || promotions["production"].Profile != "production" {
+		t.Errorf("promotions = %+v, %v", promotions, err)
+	}
+	if _, err := repo.ResolveSigning(context.Background(), "https://github.com/acme/other", []string{"release"}, "", t.TempDir()); err == nil {
 		t.Error("a repository could sign with another one's certificate")
 	}
 }
