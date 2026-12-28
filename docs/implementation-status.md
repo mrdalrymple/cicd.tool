@@ -65,7 +65,9 @@ Built (`internal/build/promote.go`, `internal/signing/promotion.go`, `internal/p
 
 Tested with fakes, and on 2026-12-28 with a Linux Docker engine in WSL, on scratch repositories with a stand-in signer: an unsigned library and a signed program packed with it, promoted from the CLI and through the API. The program was refused until its library was promoted, and so was a build on a branch that is not eligible; the compile stage did not run again; the release carried only the production signature; and promoting again ran nothing. The build, commit and version pages were looked at in a browser, but the button was not clicked there.
 
-Not tried: a real signing service, Windows signers, a renewed certificate and an interrupted promotion outside the tests, and promotion on Kubernetes.
+Not tried: a real signing service, Windows signers and promotion on Kubernetes; and, outside the tests, a renewed certificate, an interrupted promotion, and a dependency whose released contents differ (the library above was unsigned).
+
+The list of blocked builds does not say that a held job is a promotion.
 
 Not built: `who` (rejected, because there are no user identities), promoting dependencies in the same action, and keeping promotable builds from cleanup.
 

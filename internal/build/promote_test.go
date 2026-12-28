@@ -475,3 +475,22 @@ func TestCrashedPromotionStartsANewRun(t *testing.T) {
 		t.Errorf("ran %v, want %v", f.docker.runs, want)
 	}
 }
+
+// A build that pinned a released library already has what a release takes.
+func TestPromotionKeepsAReleasedDependency(t *testing.T) {
+	library := func(f *promoteFixture) packagestore.Entry {
+		ordinary := f.publishLib(t, "lib", nil)
+		return f.publishLib(t, "lib[production]", &ordinary)
+	}
+	// The digest covers only the contents, so another store gives the same one.
+	digest := library(newPromoteFixture(t, packPipeline)).Digest
+	f := newPromoteFixture(t, strings.Replace(packPipeline, `"1.0"`, `"`+digest+`"`, 1))
+	library(f)
+	f.mustPromote(t, f.trigger(t).ID)
+	if want := []string{"sign"}; !slices.Equal(f.docker.runs, want) {
+		t.Errorf("ran %v, want %v", f.docker.runs, want)
+	}
+	if got, want := f.released(t, "packed.bin"), "pack(compile+lib[production])[Acme production]"; got != want {
+		t.Errorf("released %q, want %q", got, want)
+	}
+}
