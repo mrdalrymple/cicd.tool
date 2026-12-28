@@ -372,7 +372,7 @@ How soon depends on how the server stopped:
 Once its steps have started, a stage in a Linux pod needs no server. The worker that claims the job again (at once after a clean stop, after the two-minute lease following a crash) finds the pod, reads all of its output, waits for the steps, collects the outbox and runs the remaining stages.
 
 - **It is the same build.** The run keeps its ID and shows as running throughout. The stage's log says that it was picked up. Packages are the ones the build started with, even if a label has moved. Credentials for stages that start later are resolved then.
-- **When the stage runs again after all:** its pod was deleted or evicted, its container ended, its steps had not started, an incompatible version of the server started it, or `execution_backend`, the context or the namespace has changed. The old run then shows as `interrupted`, a new run keeps the finished stages, and the stage's log gives the reason.
+- **When the stage runs again after all:** it is a signing stage, what the build signs with was changed meanwhile, its pod was deleted or evicted, its container ended, its steps had not started, an incompatible version of the server started it, or `execution_backend`, the context or the namespace has changed. The old run then shows as `interrupted`, a new run keeps the finished stages, and the stage's log gives the reason.
 - **A cluster that is out of reach** is retried for 10 minutes, during a build as well as after a restart, and then fails the build as an infrastructure failure. The stage is not started a second time, because its steps may still be running.
 - **Steps can overlap in three cases,** because the server cannot reach the old pod to remove it: `execution_backend` was changed away from `kubernetes`, the settings name another cluster while the old one is out of reach, or an older version of the server that does not know about continued stages was started. The stage then runs again while the old pod may still be working. Before such a change, wait for running builds or delete the stage pods.
 - **Upgrading to the first version with this feature** still runs the current stage again, because the version being replaced removes its pod.
@@ -742,7 +742,13 @@ Credentials arrive as variables too, named as described under [Credentials](#cre
 
 **Renewals.** Add `public_certificate: certs/preprod.cer` beside a certificate's `name` to make a renewed certificate a new build. Leave it out for a service that issues short-lived certificates.
 
-Signing needs the local Docker backend for now. Builds with a signing stage are held on a server that runs stages in Kubernetes.
+**On Kubernetes** a signer runs in a pod of its own, with these differences:
+
+- **Linux signers only.** A build that needs a Windows signer is held with that reason. A Linux signer can sign Windows executables if its tool can.
+- **The image needs the same tools as a stage image:** `sh`, `tar`, `find`, `cat`, `head`, `mv`, `sleep` and `tail`.
+- **`images.push` sends signer images to the registry too,** under `<prefix>/signers/<name>`, because the cluster has to pull them. Anyone who can read the registry can read them, so never put a secret in a signer's folder. A signer image pinned by digest is not pushed.
+- **`directory` may not contain or be inside `/run/stage-control` or `/run/stage-credentials`,** which the pod uses itself.
+- **A server that stops while files are being signed** removes the signer's pod, and the files are signed again when the build resumes. After a crash the pod is removed once the job is claimed again. The stages before it are kept.
 
 ## Data cleanup
 

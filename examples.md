@@ -91,7 +91,7 @@ The image-builder backend and image cache policy, execution backend (including K
 
 ## Signing, promotion and storage policies
 
-Signing stages are built for a local Docker engine. Promotion and storage policies are designed but not built, so leave `promotions` and `storage_policies` out of a real control repo for now: it rejects keys it does not know.
+Signing stages are built. Promotion and storage policies are designed but not built, so leave `promotions` and `storage_policies` out of a real control repo for now: it rejects keys it does not know.
 
 Signing is a stage of its own. It names a certificate ID that the control repo defines, but no signer, real certificate or profile. The unsigned files stay available as the `from` stage's outputs, so the same pipeline can publish both:
 
