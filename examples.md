@@ -91,7 +91,7 @@ The image-builder backend and image cache policy, execution backend (including K
 
 ## Signing, promotion and storage policies
 
-Signing stages are built. Promotion and storage policies are designed but not built, so leave `promotions` and `storage_policies` out of a real control repo for now: it rejects keys it does not know.
+Signing stages and promotion are built. Storage policies are designed but not built, so leave `storage_policies` and a repository's `storage` out of a real control repo for now: it rejects keys it does not know.
 
 Signing is a stage of its own. It names a certificate ID that the control repo defines, but no signer, real certificate or profile. The unsigned files stay available as the `from` stage's outputs, so the same pipeline can publish both:
 
@@ -162,7 +162,7 @@ signing:
     production:
       profile: production
       eligible: { reachable_from: [main, "release/*"] }
-      who: [release-managers]
+      # who: [release-managers]          # not built; rejected until the tool knows its users
 
 storage_policies:
   scratch: { store: artifactory-dev, retention: 14d }
@@ -189,7 +189,7 @@ repositories:
 
 - A signing stage passes on everything it receives from `from` and signs the files matching `files`. The tool runs the container of the certificate's signer, not a build step, so the signing credentials never reach repository code. The control repo may override the patterns.
 - Every ordinary build signs with the default profile. The signer image digest, the real certificate's name and, when the control repo has the public certificate, its fingerprint are part of the build identity.
-- Promoting a build (for example `promote <run> production`, command provisional) reuses `build`'s stored outputs without compiling, signs them with the production profile, runs `installer` again on the production-signed executable, and signs the installer. It publishes `acme/mytool` with the same version under the production profile and locks that version's label. Dependencies are swapped for their production packages; if one was never promoted, the promotion stops and names it.
+- Promoting a build (`cicd promote <run-id> production`, or the button on its page) reuses `build`'s stored outputs without compiling, signs them with the production profile, runs `installer` again on the production-signed executable, and signs the installer. It publishes `acme/mytool` with the same version under the production profile and locks that version's label. Dependencies are swapped for their production packages; if one was never promoted, the promotion stops and names it.
 - Each published version records its profile, or `none` when its pipeline has no signing stage. A consumer's `version: "1.4.12.7"` or `commit:` selector resolves among the packages of builds of its own kind, so ordinary builds get preprod or unsigned packages and promotions get production ones; `sha256:` is exact.
 - Builds of feature branches are stored under `scratch`. When a commit reaches `main` or a release branch, its packages move to `durable` without a rebuild, or are built again if `scratch` has already removed them.
 - Whether the control repo may define further job types like `sign`, which a target pipeline would use the same way, is open (requirements question 20). A pipeline using a type its control repo does not define would fail validation with a hint that the control repo must define it.
@@ -267,6 +267,6 @@ A stage that lists a credential from a store its repository does not name (or an
 
 This is not a finalized pipeline contract. Steps may use `${{ inbox.<alias> }}`, `${{ build.version }}` and `${{ build.version_full }}`; package labels containing expressions are rejected. Stages run in the local Docker engine by default, or in a Kubernetes cluster; the format is the same for both.
 
-Remote package stores and publisher authorization remain open; promotion and storage policies are designed but not built. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
+Remote package stores and publisher authorization remain open; storage policies are designed but not built. Cross-repository dependencies retain producer provenance as required by [requirements.md](requirements.md).
 
 The CLI validator checks stage inbox references, dependency ordering, and the `packages` and `dependencies` blocks. The parser's acceptance of this example is not confirmation of the provisional YAML syntax as a permanent interface.
