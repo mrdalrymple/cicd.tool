@@ -118,6 +118,10 @@ func (s *Service) continueRun(ctx context.Context, repo Repository, request Trig
 	}
 	run, prepared, taken, err := s.pickUp(ctx, repo, record)
 	if errors.Is(err, ErrStageGone) {
+		// The run ends here, not when the next one starts, which may fail first.
+		if closeErr := s.closeAbandoned(ctx, AbandonedStage{DetachedStage: record}); closeErr != nil {
+			return Run{}, false, "", errors.Join(closeErr, prepared.remove())
+		}
 		// Whatever is left has to be gone before its steps may run again.
 		if cleanup := errors.Join(prepared.remove(), s.discardDetached(ctx, record)); cleanup != nil {
 			return Run{}, false, "", fmt.Errorf("%w: remove the stage left running by run %s: %w", ErrInfrastructureUnavailable, record.RunID, cleanup)
@@ -132,6 +136,15 @@ func (s *Service) continueRun(ctx context.Context, repo Repository, request Trig
 		return run, true, "", errors.Join(fmt.Errorf("%w: %w", ErrLeftRunning, err), prepared.remove())
 	}
 	if err == nil {
+		// The remote says which branch is the default, which decides what the
+		// remaining stages' images are tagged. The build does without it.
+		refreshContext, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if refreshed, refreshErr := s.RefreshRepository(refreshContext, repo.URL); refreshErr == nil {
+			repo = refreshed
+		} else {
+			repo.headsUnknown = true
+		}
+		cancel()
 		err = s.execute(ctx, repo, prepared, &run, "", taken)
 	} else {
 		err = s.failPickUp(ctx, record, err)
@@ -210,7 +223,9 @@ func (s *Service) pickUp(ctx context.Context, repo Repository, record DetachedSt
 // CleanUpDetached has removed the container.
 func (s *Service) failPickUp(ctx context.Context, record DetachedStage, cause error) error {
 	cause = fmt.Errorf("pick up the stage left running: %w", cause)
-	stages, err := s.Store.Stages(ctx, record.RunID)
+	// The end is recorded even when a cancellation is the cause.
+	saving := context.WithoutCancel(ctx)
+	stages, err := s.Store.Stages(saving, record.RunID)
 	if err != nil {
 		return errors.Join(cause, err)
 	}
@@ -218,7 +233,7 @@ func (s *Service) failPickUp(ctx context.Context, record DetachedStage, cause er
 		if stage.Name != record.Stage {
 			continue
 		}
-		if stage.Logs, _, err = s.Store.StageLogs(ctx, record.RunID, stage.Name); err != nil {
+		if stage.Logs, _, err = s.Store.StageLogs(saving, record.RunID, stage.Name); err != nil {
 			return errors.Join(cause, err)
 		}
 		stage.Status, stage.Error = unsuccessful(ctx, cause)
@@ -228,7 +243,7 @@ func (s *Service) failPickUp(ctx context.Context, record DetachedStage, cause er
 				phase.Status, phase.Error, phase.FinishedAt = stage.Status, stage.Error, stage.FinishedAt
 			}
 		}
-		if err := s.Store.SaveStage(context.WithoutCancel(ctx), stage); err != nil {
+		if err := s.Store.SaveStage(saving, stage); err != nil {
 			return errors.Join(cause, err)
 		}
 		return fmt.Errorf("stage %q: %w", stage.Name, locateFailure(cause, &stage))

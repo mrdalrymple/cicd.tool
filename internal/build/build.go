@@ -58,6 +58,9 @@ type Repository struct {
 	// DefaultBranch is the remote's HEAD branch as of the last refresh, or ""
 	// when it has none. It is not cached in the store.
 	DefaultBranch string
+	// headsUnknown says that this came from the store because the remote could
+	// not be asked, so DefaultBranch is missing rather than empty.
+	headsUnknown bool
 }
 
 type Branch struct {
@@ -1216,7 +1219,8 @@ func (s *Service) stillDefaultBranchHead(ctx context.Context, repo Repository, c
 	for _, declared := range packages {
 		versioned = versioned || declared.Version != ""
 	}
-	if !versioned || !isDefaultBranchHead(repo, commit) {
+	// When the heads are unknown, the refresh below decides alone.
+	if !versioned || !repo.headsUnknown && !isDefaultBranchHead(repo, commit) {
 		return false, nil
 	}
 	current, err := s.RefreshRepository(ctx, repo.URL)

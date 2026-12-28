@@ -27,8 +27,11 @@ type fakeCluster struct {
 	// output is awaited.
 	running  string
 	onFollow func()
-	onRemove func()
-	extra    string
+	// onCollect and onPickUp run instead of those calls, which then fail.
+	onCollect func()
+	onPickUp  func()
+	onRemove  func()
+	extra     string
 }
 
 type fakePod struct {
@@ -71,6 +74,10 @@ func (c *fakeCluster) Follow(ctx context.Context, id string) (string, error) {
 }
 
 func (c *fakeCluster) PickUp(_ context.Context, handle, source string) (string, map[string]string, error) {
+	if c.onPickUp != nil {
+		c.onPickUp()
+		return "", nil, context.Canceled
+	}
 	if c.pickUpErr != nil {
 		return "", nil, c.pickUpErr
 	}
@@ -85,6 +92,14 @@ func (c *fakeCluster) PickUp(_ context.Context, handle, source string) (string, 
 	}
 	c.containers[id].source = source
 	return id, pod.env, nil
+}
+
+func (c *fakeCluster) CollectOutbox(ctx context.Context, id string, patterns []string) (string, error) {
+	if c.onCollect != nil {
+		c.onCollect()
+		return "", context.Canceled
+	}
+	return c.fakeDocker.CollectOutbox(ctx, id, patterns)
 }
 
 // kept is where a pod's files are kept while no service runs, because the
@@ -135,7 +150,15 @@ func (f *continueFixture) stopDuring(t *testing.T, command string, request Trigg
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	f.cluster.running = command
-	f.cluster.onFollow = func() {
+	f.cluster.onFollow = f.stopping(t, command, cancel, cause)
+	run, err := f.service.TriggerRequest(ctx, request)
+	f.cluster.running, f.cluster.onFollow = "", nil
+	return run, err
+}
+
+// stopping keeps the files of the command's pod and then cancels the build.
+func (f *continueFixture) stopping(t *testing.T, command string, cancel context.CancelCauseFunc, cause error) func() {
+	return func() {
 		for id := range f.containersRunning(command) {
 			kept := filepath.Join(f.pods, id)
 			if err := errors.Join(os.RemoveAll(kept+".kept"), os.MkdirAll(kept+".kept", 0o700)); err != nil {
@@ -150,9 +173,6 @@ func (f *continueFixture) stopDuring(t *testing.T, command string, request Trigg
 		}
 		cancel(cause)
 	}
-	run, err := f.service.TriggerRequest(ctx, request)
-	f.cluster.running, f.cluster.onFollow = "", nil
-	return run, err
 }
 
 func (f *continueFixture) containersRunning(command string) map[string]bool {
@@ -202,6 +222,10 @@ func TestAStoppedServerLeavesTheStageAndTheNextOneContinuesTheRun(t *testing.T) 
 				stage.Logs["container_setup"] == "" || !strings.Contains(stage.Phases[2].Detail, "picked it up") {
 				t.Fatalf("stage = %+v logs = %q, want the complete output once and the earlier logs kept", stage, stage.Logs)
 			}
+			// The label has to move although the database forgets the default branch.
+			if _, err := f.packages.Resolve(context.Background(), "acme/tool", "1.4.12.7"); err != nil {
+				t.Fatalf("the version label of a continued build: %v", err)
+			}
 			if len(f.store.detached) != 0 || len(f.published(first.ID)) != 1 || len(f.docker.containers) != 0 {
 				t.Fatalf("records %v, published %v, containers %v", f.store.detached, f.published(first.ID), f.docker.containers)
 			}
@@ -236,6 +260,92 @@ func TestAStopBeforeTheStageIsReachedAgainLeavesIt(t *testing.T) {
 	if f.store.runs[first.ID].Status != "running" || len(f.store.detached) != 1 {
 		t.Fatalf("run %+v records %v, want it still left running", f.store.runs[first.ID], f.store.detached)
 	}
+}
+
+func TestAStopWhileTheOutboxIsCollectedLeavesTheStage(t *testing.T) {
+	f := newContinueFixture(t)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	f.cluster.onCollect = f.stopping(t, "build", cancel, nil)
+	first, err := f.service.TriggerRequest(ctx, f.request())
+	f.cluster.onCollect = nil
+	if !errors.Is(err, ErrLeftRunning) || f.store.runs[first.ID].Status != "running" || len(f.store.detached) != 1 || len(f.cluster.removed) != 0 {
+		t.Fatalf("%v; run %+v records %v removed %v", err, f.store.runs[first.ID], f.store.detached, f.cluster.removed)
+	}
+	second, err := f.service.TriggerRequest(context.Background(), f.request())
+	if err != nil || second.ID != first.ID {
+		t.Fatalf("second = %+v, %v", second, err)
+	}
+	f.wantRan(t, "build", "installer")
+	if log := f.store.history[first.ID]["build"].Logs["stage_run"]; strings.Count(log, "output of build") != 1 {
+		t.Fatalf("log = %q, want the output once", log)
+	}
+}
+
+func TestACancellationDuringPickUpEndsTheStage(t *testing.T) {
+	f := newContinueFixture(t)
+	first := f.leave(t, "build")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	f.cluster.onPickUp = func() { cancel(ErrCancelled) }
+	run, err := f.service.TriggerRequest(ctx, f.request())
+	stage := f.store.history[first.ID]["build"]
+	if err == nil || run.ID != first.ID || run.Status != "failed" || run.Failure.Kind != FailureKilled || stage.Status != "failed" || stage.FinishedAt.IsZero() {
+		t.Fatalf("run = %+v stage = %+v, %v; want both ended", run, stage, err)
+	}
+}
+
+func TestTheOldRunEndsEvenWhenTheNewOneCannotStart(t *testing.T) {
+	f := newContinueFixture(t)
+	first := f.leave(t, "build")
+	f.cluster.pickUpErr = fmt.Errorf("%w: no pod", ErrStageGone)
+	f.service.Git = unreachableGit{f.git}
+	if _, err := f.service.TriggerRequest(context.Background(), f.request()); err == nil {
+		t.Fatal("want the unreachable remote reported")
+	}
+	if run := f.store.runs[first.ID]; run.Status != StatusInterrupted || len(f.summary.runs) != 1 {
+		t.Fatalf("run = %+v summaries %d, want it closed and counted once", run, len(f.summary.runs))
+	}
+}
+
+func TestAContinuedStageDoesNotNeedTheRemote(t *testing.T) {
+	f := newContinueFixture(t)
+	f.git.spec = strings.Split(twoStages, "packages:")[0]
+	first := f.leave(t, "build")
+	f.service.Git = unreachableGit{f.git}
+	if run, err := f.service.TriggerRequest(context.Background(), f.request()); err != nil || run.ID != first.ID {
+		t.Fatalf("run = %+v, %v", run, err)
+	}
+}
+
+func TestTheLabelMovesWhenTheRemoteWasUnreachableOnlyAtPickUp(t *testing.T) {
+	f := newContinueFixture(t)
+	f.leave(t, "installer")
+	f.service.Git = &flakyGit{fakeGit: f.git, failures: 1}
+	if _, err := f.service.TriggerRequest(context.Background(), f.request()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.packages.Resolve(context.Background(), "acme/tool", "1.4.12.7"); err != nil {
+		t.Fatalf("version label: %v", err)
+	}
+}
+
+type flakyGit struct {
+	*fakeGit
+	failures int
+}
+
+func (g *flakyGit) Refresh(ctx context.Context, url string) (Repository, error) {
+	if g.failures > 0 {
+		g.failures--
+		return Repository{}, errors.New("could not resolve host")
+	}
+	return g.fakeGit.Refresh(ctx, url)
+}
+
+type unreachableGit struct{ *fakeGit }
+
+func (unreachableGit) Refresh(context.Context, string) (Repository, error) {
+	return Repository{}, errors.New("could not resolve host")
 }
 
 func TestAStepThatFailedWhileTheServerWasDownFailsTheRun(t *testing.T) {

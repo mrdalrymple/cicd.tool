@@ -56,13 +56,19 @@ const (
 
 // supervisorScript is the main process of a stage pod. The steps run in a shell
 // of their own, so nothing they do to it (exit, traps) ends this one. It has no
-// clock to rely on in every image, so it counts its own one-second pauses.
+// clock to rely on in every image, so it counts its own one-second pauses. A
+// step may kill its whole process group (trap 'kill 0' EXIT), and with it the
+// shell that would write the status; the supervisor then writes it as killed.
 func supervisorScript(abandoned time.Duration) string {
-	return fmt.Sprintf(`started= last= idle=0
+	return fmt.Sprintf(`steps= last= idle=0
 while [ "$idle" -lt %d ]; do
-  if [ -z "$started" ] && [ -e %[2]s ]; then
-    started=1
-    ( sh -e %[2]s </dev/null >%[3]s 2>&1; echo "$?" >%[4]s.tmp; mv %[4]s.tmp %[4]s ) &
+  if [ -z "$steps" ]; then
+    if [ -e %[2]s ]; then
+      ( sh -e %[2]s </dev/null >%[3]s 2>&1; echo "$?" >%[4]s.tmp; mv %[4]s.tmp %[4]s ) &
+      steps=$!
+    fi
+  elif [ ! -e %[4]s ] && ! kill -0 "$steps" 2>/dev/null && [ ! -e %[4]s ]; then
+    echo 143 >%[4]s.tmp; mv %[4]s.tmp %[4]s
   fi
   sleep 1
   idle=$((idle+1))
@@ -117,15 +123,21 @@ func (p kubernetesPlatform) podShell(ctx context.Context, pod, script string, in
 	if err == nil {
 		return stdout.Bytes(), nil
 	}
-	err = withStderr(err, stderr.String())
+	return stdout.Bytes(), execError(ctx, err, stderr.String())
+}
+
+// execError adds what kubectl said to the error of an exec call, and marks it
+// with errRemote when it is the command's own.
+func execError(ctx context.Context, err error, stderr string) error {
+	err = withStderr(err, stderr)
 	// kubectl says this when the command's own exit status came back. Above 128
 	// the command was killed, which is what happens when the pod is ending.
-	if match := remoteExit.FindStringSubmatch(stderr.String()); match != nil && ctx.Err() == nil {
+	if match := remoteExit.FindStringSubmatch(stderr); match != nil && ctx.Err() == nil {
 		if code, convErr := strconv.Atoi(match[1]); convErr == nil && code <= 128 {
 			err = fmt.Errorf("%w: %w", errRemote, err)
 		}
 	}
-	return stdout.Bytes(), err
+	return err
 }
 
 // podEnded says why a pod can no longer run anything, or "" while it can.
@@ -298,16 +310,22 @@ func (p kubernetesPlatform) Follow(ctx context.Context, pod string) (string, err
 	}
 }
 
+// newMark makes a text that ends one answer, to show that it is complete.
+func newMark() (string, error) {
+	random := make([]byte, 8)
+	_, err := rand.Read(random)
+	return hex.EncodeToString(random), err
+}
+
 // readLog returns the next part of the log, and the exit status once the steps
 // have ended. The status is read before the log, so with a status the log is
 // complete. The answer ends with a line made for this call: kubectl can report
 // success for output that was cut short.
 func (p kubernetesPlatform) readLog(ctx context.Context, pod string, offset int) ([]byte, string, error) {
-	random := make([]byte, 8)
-	if _, err := rand.Read(random); err != nil {
+	mark, err := newMark()
+	if err != nil {
 		return nil, "", err
 	}
-	mark := hex.EncodeToString(random)
 	answer, err := p.podShell(ctx, pod, fmt.Sprintf(
 		`echo %[1]s >%[2]s; status=; if [ -e %[3]s ]; then read -r status <%[3]s; fi; `+
 			`if [ -e %[4]s ]; then tail -c +%[5]d %[4]s | head -c %[6]d; fi; printf '\n%[1]s %%s.' "$status"`,

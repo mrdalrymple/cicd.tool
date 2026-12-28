@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"app/internal/build"
 	"app/internal/product"
 )
 
@@ -108,6 +109,32 @@ func liveStageRoundTrip(t *testing.T, image string) {
 	if output, err := k.capture(ctx, nil, "get", "pod", pod, "--ignore-not-found", "--output", "name"); err != nil || (strings.TrimSpace(string(output)) != "" && !strings.Contains(string(output), "Terminating")) {
 		// A pod being deleted may still be listed for a moment; it must be going away.
 		t.Logf("pod after Remove: %q, %v", output, err)
+	}
+}
+
+// A script that kills its whole process group takes the shell that would record
+// its exit status with it. The stage must still end.
+func TestLiveKubernetesStepThatKillsItsProcessGroupEnds(t *testing.T) {
+	k := liveKubernetes(t)
+	for _, image := range []string{"alpine:3.19", "debian:12-slim"} {
+		t.Run(image, func(t *testing.T) {
+			t.Parallel()
+			runner := k.ForPlatform("linux/amd64")
+			pod, err := runner.Start(context.Background(), image, hostDirectory(t, nil), hostDirectory(t, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer runner.Remove(context.Background(), pod)
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			defer cancel()
+			stage := runner.(build.StageContinuer)
+			if err := stage.Launch(ctx, pod, "trap 'kill 0' EXIT\necho hi", nil); err != nil {
+				t.Fatal(err)
+			}
+			if output, err := stage.Follow(ctx, pod); err == nil || !strings.Contains(err.Error(), "exit status 143") || output != "hi\n" {
+				t.Fatalf("Follow = %q, %v; want it ended as killed", output, err)
+			}
+		})
 	}
 }
 

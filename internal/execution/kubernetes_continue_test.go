@@ -31,6 +31,8 @@ type shellPod struct {
 	// lost is how many uploads arrive empty although kubectl reports success.
 	lost  int
 	state string
+	// outbox may answer a call that lists or copies the workspace.
+	outbox func(in io.Reader, stdout, stderr io.Writer, list bool) (handled bool, err error)
 }
 
 func newShellPod(t *testing.T) *shellPod {
@@ -62,6 +64,11 @@ func (p *shellPod) local(text string) string {
 func (p *shellPod) run(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error {
 	rest := args[4:]
 	command := rest[len(rest)-1]
+	if p.outbox != nil && rest[0] == "exec" && (strings.Contains(command, "find . -mindepth 1") || strings.HasSuffix(strings.Join(rest, " "), "-T -")) {
+		if handled, err := p.outbox(in, stdout, stderr, strings.Contains(command, "find")); handled {
+			return err
+		}
+	}
 	if rest[0] != "exec" || strings.Contains(command, "find . -mindepth 1") || strings.Contains(strings.Join(rest, " "), "-- tar") {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -259,6 +266,86 @@ func TestAnUploadThatArrivesEmptyIsSentAgain(t *testing.T) {
 	}
 	if _, env, err := p.server().PickUp(context.Background(), handle, t.TempDir()); err != nil || env["TOKEN"] != "value" {
 		t.Fatalf("PickUp = %v, %v", env, err)
+	}
+}
+
+func TestTheOutboxIsCompleteOrAnError(t *testing.T) {
+	t.Parallel()
+	emptyArchive := func(stdout io.Writer) { stdout.Write(make([]byte, 10240)) } // GNU tar, status 0
+	refused := errors.New("error dialing backend: connection refused")
+	for name, test := range map[string]struct {
+		// answer handles the nth list or copy call, counted from 1.
+		answer func(n int, list bool, stdout, stderr io.Writer) (bool, error)
+		fails  string
+	}{
+		"file list lost once": {answer: func(n int, list bool, stdout, _ io.Writer) (bool, error) {
+			if !list && n == 1 {
+				emptyArchive(stdout)
+				return true, nil
+			}
+			return false, nil
+		}},
+		"listing cut short once": {answer: func(n int, list bool, stdout, _ io.Writer) (bool, error) {
+			if list && n == 1 {
+				io.WriteString(stdout, "./other.txt\x00")
+				return true, nil
+			}
+			return false, nil
+		}},
+		"connection lost five times": {answer: func(n int, _ bool, _, _ io.Writer) (bool, error) { return n <= 5, refused }},
+		"file list always lost": {fails: "incomplete", answer: func(_ int, list bool, stdout, _ io.Writer) (bool, error) {
+			if !list {
+				emptyArchive(stdout)
+			}
+			return !list, nil
+		}},
+		"tar always fails": {fails: "disk error", answer: func(_ int, list bool, _, stderr io.Writer) (bool, error) {
+			if !list {
+				io.WriteString(stderr, "tar: disk error\ncommand terminated with exit code 2")
+			}
+			return !list, errors.New("exit status 2")
+		}},
+		"an archive that cannot be extracted": {fails: "read archive", answer: func(_ int, list bool, stdout, _ io.Writer) (bool, error) {
+			if list {
+				return false, nil
+			}
+			for {
+				if _, err := io.WriteString(stdout, strings.Repeat("junk", 256)); err != nil {
+					return true, errors.New("exit status 1") // kubectl, on the closed pipe
+				}
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newShellPod(t)
+			server := p.server().(build.StageRunner)
+			source := hostDirectory(t, map[string]string{"dist/a.txt": "a", "dist/sub/b.txt": "b", "other.txt": "o"})
+			pod, err := server.Start(context.Background(), "image", source, hostDirectory(t, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			counts := map[bool]int{}
+			p.outbox = func(_ io.Reader, stdout, stderr io.Writer, list bool) (bool, error) {
+				counts[list]++
+				return test.answer(counts[list], list, stdout, stderr)
+			}
+			started := time.Now()
+			root, err := server.CollectOutbox(context.Background(), pod, []string{"dist"})
+			if test.fails != "" {
+				if err == nil || !strings.Contains(err.Error(), test.fails) || time.Since(started) > 4*time.Second {
+					t.Fatalf("err = %v after %s, want %q without waiting for the time limit", err, time.Since(started), test.fails)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for file, want := range map[string]string{"dist/a.txt": "a", "dist/sub/b.txt": "b"} {
+				if got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file))); err != nil || string(got) != want {
+					t.Errorf("%s = %q, %v", file, got, err)
+				}
+			}
+		})
 	}
 }
 

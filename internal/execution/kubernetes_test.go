@@ -141,6 +141,9 @@ func (f *fakeCluster) exec(in io.Reader, stdout, stderr io.Writer, rest []string
 		script := command[len(command)-1]
 		if strings.Contains(script, "find . -mindepth 1 -print0") {
 			root := f.podPath("/workspace")
+			if _, mark, ok := strings.Cut(script, "&& printf "); ok {
+				defer io.WriteString(stdout, mark)
+			}
 			return filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
 				if err != nil || path == root {
 					return err

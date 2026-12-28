@@ -6,10 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -487,28 +490,62 @@ func (p kubernetesPlatform) ReleaseWorkspace(context.Context, string) error {
 // copied, and the host source is left as it was. The pod's file names are
 // listed and matched here with the same rules as the host (path.Match), so a
 // pattern means the same thing whichever backend runs the stage.
+//
+// From a Linux pod it is repeated when the connection fails, and a few times
+// when what arrived is not complete: kubectl can report success although the
+// list of files it was given, or part of an answer, was lost, and that must not
+// look like a stage that made no outputs.
 func (p kubernetesPlatform) CollectOutbox(ctx context.Context, pod string, patterns []string) (string, error) {
 	files, ok := p.k.filesOf(pod)
 	if !ok {
 		return "", fmt.Errorf("stage pod %s has no recorded host workspace to collect into", pod)
 	}
 	root := files.source + ".outbox"
-	if err := os.RemoveAll(root); err != nil {
+	if !p.Continues() {
+		_, err := p.collect(ctx, pod, root, patterns)
+		if err != nil {
+			return "", err
+		}
+		return root, nil
+	}
+	var failed error
+	incomplete := 0
+	if err := p.reach(ctx, pod, func() error {
+		answered, err := p.collect(ctx, pod, root, patterns)
+		if failed = err; err == nil || !answered {
+			return err
+		}
+		if incomplete++; incomplete == collectAttempts {
+			return errRemote // give up; failed says why
+		}
+		return err
+	}); err != nil {
+		if errors.Is(err, errRemote) {
+			err = failed
+		}
 		return "", err
+	}
+	return root, nil
+}
+
+const collectAttempts = 3
+
+// collect copies the outbox once. answered is false when the pod could not be
+// reached, as opposed to an answer that was wrong or incomplete.
+func (p kubernetesPlatform) collect(ctx context.Context, pod, root string, patterns []string) (answered bool, err error) {
+	if err := os.RemoveAll(root); err != nil {
+		return true, err
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
-		return "", err
+		return true, err
 	}
-	names, err := p.listWorkspace(ctx, pod)
+	names, answered, err := p.listWorkspace(ctx, pod)
 	if err != nil {
-		return "", err
+		return answered, err
 	}
 	matched, err := matchOutbox(names, patterns)
-	if err != nil {
-		return "", err
-	}
-	if len(matched) == 0 {
-		return root, nil
+	if err != nil || len(matched) == 0 {
+		return true, err
 	}
 	reader, writer := io.Pipe()
 	var stderr bytes.Buffer
@@ -526,21 +563,47 @@ func (p kubernetesPlatform) CollectOutbox(ctx context.Context, pod string, patte
 		_, _ = io.Copy(io.Discard, reader)
 	}
 	reader.CloseWithError(io.ErrClosedPipe)
-	if runErr := <-done; runErr != nil && extractErr == nil {
-		return "", fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, withStderr(runErr, stderr.String()))
+	runErr := <-done
+	// An extraction that fails by itself also makes kubectl fail, on the closed
+	// pipe. Only an extraction error that carries kubectl's is kubectl's fault.
+	if extractErr != nil && (runErr == nil || !errors.Is(extractErr, runErr)) {
+		return true, fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, extractErr)
 	}
-	if extractErr != nil {
-		return "", fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, extractErr)
+	if runErr != nil {
+		runErr = execError(ctx, runErr, stderr.String())
+		return errors.Is(runErr, errRemote), fmt.Errorf("copy the outbox out of stage pod %s: %w", pod, runErr)
 	}
-	return root, nil
+	wanted := make(map[string]bool, len(matched))
+	for _, name := range matched {
+		wanted[name] = true
+	}
+	for _, name := range names {
+		// A file is part of the outbox when it or a directory above it matched.
+		top := name
+		for !wanted[top] && top != "." {
+			top = path.Dir(top)
+		}
+		if top == "." {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name))); err != nil {
+			return true, fmt.Errorf("the outbox copied out of stage pod %s is incomplete: %w", pod, err)
+		}
+	}
+	return true, nil
 }
 
 // listWorkspace returns every path under the pod's workspace, relative to it
 // and slash separated. Directories are included so a pattern may name one.
-func (p kubernetesPlatform) listWorkspace(ctx context.Context, pod string) ([]string, error) {
+// answered is as in collect.
+func (p kubernetesPlatform) listWorkspace(ctx context.Context, pod string) (names []string, answered bool, err error) {
 	targetOS, err := p.targetOS()
 	if err != nil {
-		return nil, err
+		return nil, true, err
+	}
+	mark, err := newMark()
+	if err != nil {
+		return nil, true, err
 	}
 	args := []string{"exec", pod, "-c", stageContainer, "--"}
 	if targetOS == "windows" {
@@ -548,14 +611,21 @@ func (p kubernetesPlatform) listWorkspace(ctx context.Context, pod string) ([]st
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
 			"Set-Location '"+dockerWorkspacePath(p.platform)+"'; Get-ChildItem -Recurse -Force -Name | ForEach-Object { $_ + [char]0 }")
 	} else {
-		args = append(args, "sh", "-ec", "cd "+dockerWorkspacePath(p.platform)+" && find . -mindepth 1 -print0")
+		args = append(args, "sh", "-ec", "cd "+dockerWorkspacePath(p.platform)+" && find . -mindepth 1 -print0 && printf "+mark)
 	}
 	var output, stderr bytes.Buffer
 	if err := p.k.run(ctx, nil, &output, &stderr, args...); err != nil {
-		return nil, fmt.Errorf("list the workspace of stage pod %s (the stage image needs `find`): %w", pod, withStderr(err, stderr.String()))
+		err = execError(ctx, err, stderr.String())
+		return nil, errors.Is(err, errRemote), fmt.Errorf("list the workspace of stage pod %s (the stage image needs `find`): %w", pod, err)
 	}
-	var names []string
-	for name := range strings.SplitSeq(output.String(), "\x00") {
+	listing := output.String()
+	if targetOS != "windows" {
+		var complete bool
+		if listing, complete = strings.CutSuffix(listing, mark); !complete {
+			return nil, true, fmt.Errorf("the list of files from stage pod %s was cut short", pod)
+		}
+	}
+	for name := range strings.SplitSeq(listing, "\x00") {
 		if targetOS == "windows" {
 			name = strings.ReplaceAll(strings.TrimSpace(name), `\`, "/")
 		} else {
@@ -566,11 +636,11 @@ func (p kubernetesPlatform) listWorkspace(ctx context.Context, pod string) ([]st
 			continue
 		}
 		if strings.Contains(name, "\n") {
-			return nil, fmt.Errorf("stage pod %s has a file name with a line break (%q), which the outbox copy cannot carry", pod, name)
+			return nil, true, fmt.Errorf("stage pod %s has a file name with a line break (%q), which the outbox copy cannot carry", pod, name)
 		}
 		names = append(names, name)
 	}
-	return names, nil
+	return names, true, nil
 }
 
 func (p kubernetesPlatform) Remove(ctx context.Context, pod string) error {

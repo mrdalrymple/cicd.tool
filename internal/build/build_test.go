@@ -863,7 +863,10 @@ func (s *memoryStore) RepositoryByURL(_ context.Context, url string) (Repository
 	if url != s.repo.URL {
 		return Repository{}, os.ErrNotExist
 	}
-	return s.repo, nil
+	// Like the database, which does not keep the default branch.
+	repo := s.repo
+	repo.DefaultBranch = ""
+	return repo, nil
 }
 func (s *memoryStore) SaveRun(_ context.Context, run Run) error {
 	if s.runs == nil {
@@ -917,7 +920,10 @@ func (s *memoryStore) Runs(_ context.Context, id string) ([]Run, error) {
 	}
 	return nil, nil
 }
-func (s *memoryStore) Stages(_ context.Context, runID string) ([]StageRun, error) {
+func (s *memoryStore) Stages(ctx context.Context, runID string) ([]StageRun, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var stages []StageRun
 	for _, stage := range s.history[runID] {
 		// Like the database, listings leave the logs out.
