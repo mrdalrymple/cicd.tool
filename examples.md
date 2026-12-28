@@ -91,7 +91,7 @@ The image-builder backend and image cache policy, execution backend (including K
 
 ## Signing, promotion and storage policies (designed, not built)
 
-Signing is a stage of its own. It names a signer that the control repo defines, but no certificate or profile. The unsigned files stay available as the `from` stage's outputs, so the same pipeline can publish both:
+Signing is a stage of its own. It names a certificate ID that the control repo defines, but no signer, real certificate or profile. The unsigned files stay available as the `from` stage's outputs, so the same pipeline can publish both:
 
 ```yaml
 stages:
@@ -103,7 +103,7 @@ stages:
 
   sign-binaries:
     sign:
-      signer: windows         # defined in the control repo
+      certificate: release    # an ID; the control repo says what it means
       from: build
       files: ["*.exe"]        # passes on mytool.pdb unchanged
 
@@ -117,7 +117,7 @@ stages:
 
   sign-installer:
     sign:
-      signer: windows
+      certificate: release
       from: installer
       files: ["*.msi"]
 
@@ -129,7 +129,7 @@ packages:
         to: symbols/
 ```
 
-The control repo defines the signers, the signing profiles, which promotions exist, and the storage policies:
+The control repo defines the signers, the certificates (shared, or for one repository), which promotions exist, and the storage policies:
 
 ```yaml
 # Control repo (sketch; every key provisional)
@@ -140,23 +140,22 @@ signing:
       platform: windows/amd64
       directory: C:\files                # where the files go; optional
       command: C:\signer\sign.ps1        # reads SIGN_FILES, SIGN_CERTIFICATE, ...
+      credentials:                       # for each profile, unless a certificate names its own
+        preprod: [signing/preprod-token]
+        production: [signing/production-token]
     linux:
       container: { image: registry.example.com/signers/gpg:3 }
       platform: linux/amd64
       command: /signer/sign.sh
       adds: ["*.asc"]                    # files it may add; none by default
+  profiles: [preprod, production]        # any other name below is an error
   default_profile: preprod
-  profiles:                              # with what, for each signer
-    preprod:
-      windows:
-        certificate: Acme Preprod
-        public_certificate: certs/preprod.cer
-        credentials: [signing/preprod-cert]
-    production:
-      windows:
-        certificate: Acme Production
-        public_certificate: certs/production.cer
-        credentials: [signing/hsm-token]
+  certificates:                          # shared; a repository must list the ones it uses
+    acme-tools:
+      signer: windows
+      profiles:                          # the real certificate for each profile
+        preprod: { name: Acme Preprod }
+        production: { name: Acme Tools }
   promotions:
     production:
       profile: production
@@ -169,15 +168,25 @@ storage_policies:
 
 repositories:
   - url: https://github.com/acme/mytool
+    signing:
+      certificates:                      # this repository's own
+        release:
+          signer: windows
+          profiles:
+            preprod: { name: Acme Preprod }
+            production: { name: Acme MyTool }
     storage:
       default: scratch
       branches:
         main: durable
         "release/*": durable
+  - url: https://github.com/acme/scripts
+    signing:
+      use: [acme-tools]                  # shared; its pipeline says certificate: acme-tools
 ```
 
-- A signing stage passes on everything it receives from `from` and signs the files matching `files`. The tool runs the named signer's container, not a build step, so the signing credentials never reach repository code. The control repo may override the patterns.
-- Every ordinary build signs with the default profile. The certificate fingerprint and signer image digest are part of the build identity, so a renewed certificate makes a new build.
+- A signing stage passes on everything it receives from `from` and signs the files matching `files`. The tool runs the container of the certificate's signer, not a build step, so the signing credentials never reach repository code. The control repo may override the patterns.
+- Every ordinary build signs with the default profile. The signer image digest, the real certificate's name and, when the control repo has the public certificate, its fingerprint are part of the build identity.
 - Promoting a build (for example `promote <run> production`, command provisional) reuses `build`'s stored outputs without compiling, signs them with the production profile, runs `installer` again on the production-signed executable, and signs the installer. It publishes `acme/mytool` with the same version under the production profile and locks that version's label. Dependencies are swapped for their production packages; if one was never promoted, the promotion stops and names it.
 - Each published version records its profile (built; always `none` until signing is). A consumer's `version: "1.4.12.7"` or `commit:` selector resolves among the packages of builds of its own kind, so ordinary builds get preprod or unsigned packages and promotions get production ones; `sha256:` is exact.
 - Builds of feature branches are stored under `scratch`. When a commit reaches `main` or a release branch, its packages move to `durable` without a rebuild, or are built again if `scratch` has already removed them.
