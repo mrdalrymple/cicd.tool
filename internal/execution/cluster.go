@@ -39,6 +39,23 @@ func (c *Cluster) ForPlatform(platform string) build.Docker {
 	return clusterPlatform{ImageBuilder: docker, StageRunner: c.Pods.ForPlatform(platform), docker: docker}
 }
 
+var _ build.WorkspacePlacer = clusterPlatform{}
+
+// WithWorkspace returns this platform with stages' files at another directory of
+// their pod. Images are still built as before.
+func (p clusterPlatform) WithWorkspace(directory string) (build.Docker, error) {
+	pods, ok := p.StageRunner.(kubernetesPlatform)
+	if !ok {
+		return nil, errors.New("this execution backend cannot place a signer's files")
+	}
+	placed, err := pods.withWorkspace(directory)
+	if err != nil {
+		return nil, err
+	}
+	p.StageRunner = placed
+	return p, nil
+}
+
 // CheckBuildReadiness checks the Docker engine that builds the images before the
 // cluster. The build service calls it before looking for an image, and for Docker
 // it is what starts a stopped engine and keeps a WSL distro running, so skipping

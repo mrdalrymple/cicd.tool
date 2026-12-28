@@ -81,10 +81,45 @@ const (
 type kubernetesPlatform struct {
 	k        *Kubernetes
 	platform string
+	// workspace is where the stage's files are; empty means the usual place.
+	workspace string
 }
 
 func (k *Kubernetes) ForPlatform(platform string) build.StageRunner {
 	return kubernetesPlatform{k: k, platform: platform}
+}
+
+func (p kubernetesPlatform) workspacePath() string {
+	if p.workspace != "" {
+		return p.workspace
+	}
+	return dockerWorkspacePath(p.platform)
+}
+
+// withWorkspace returns this runner with stages' files at another directory. It
+// refuses what a pod cannot do, so that a build is held before anything runs.
+func (p kubernetesPlatform) withWorkspace(directory string) (kubernetesPlatform, error) {
+	targetOS, err := p.targetOS()
+	if err != nil {
+		return p, err
+	}
+	if targetOS == "windows" {
+		return p, fmt.Errorf("a signer for %s cannot run in Kubernetes yet, because a Windows pod cannot be given its settings; use a Linux signer, or a server that runs stages with Docker", p.platform)
+	}
+	// The files directory is copied out of the pod whole, so what the runner
+	// keeps in the pod, credentials included, must never be in it.
+	for _, reserved := range []string{controlDir, credentialsDir} {
+		if directory != "" && pathsOverlap(path.Clean(directory), reserved) {
+			return p, fmt.Errorf("the signer's directory %q cannot be used in Kubernetes, where %s has a use of its own; choose another", directory, reserved)
+		}
+	}
+	p.workspace = directory
+	return p, nil
+}
+
+func pathsOverlap(a, b string) bool {
+	a, b = strings.TrimSuffix(a, "/")+"/", strings.TrimSuffix(b, "/")+"/"
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
 
 func (k *Kubernetes) executable() string {
@@ -192,7 +227,7 @@ func (p kubernetesPlatform) Start(ctx context.Context, image, source, inbox stri
 	// The inbox is deliberately not copied yet: the build service creates it empty
 	// before Start and fills it afterwards (a bind mount shows later writes, a
 	// copy does not), so it goes in with the first Exec.
-	if err := p.copyIn(ctx, name, source, dockerWorkspacePath(p.platform)); err != nil {
+	if err := p.copyIn(ctx, name, source, p.workspacePath()); err != nil {
 		return fail(err)
 	}
 	return name, nil
@@ -251,7 +286,7 @@ func (k *Kubernetes) filesOf(pod string) (*podFiles, bool) {
 // container. The pod is not privileged and has no service
 // account token, and it is scheduled onto a node of the stage's platform.
 func (p kubernetesPlatform) podManifest(name, image, targetOS string) map[string]any {
-	workspace, inbox := dockerWorkspacePath(p.platform), build.InboxRoot(p.platform)
+	workspace, inbox := p.workspacePath(), build.InboxRoot(p.platform)
 	command := []string{"sh", "-c", "while :; do sleep 3600; done"}
 	if p.Continues() {
 		command = []string{"sh", "-c", supervisorScript(abandonedAfter)}
@@ -452,9 +487,9 @@ func (p kubernetesPlatform) ExecEnv(ctx context.Context, pod, command string, en
 	args := []string{"exec", pod, "-c", stageContainer, "--"}
 	if targetOS == "windows" {
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-			"Set-Location '"+dockerWorkspacePath(p.platform)+"'\n"+command)
+			"Set-Location '"+p.workspacePath()+"'\n"+command)
 	} else {
-		script := "cd " + dockerWorkspacePath(p.platform) + "\n" + command
+		script := "cd " + p.workspacePath() + "\n" + command
 		if len(env) > 0 {
 			file := credentialsDir + "/env"
 			exports, err := credentialScript(env)
@@ -552,7 +587,7 @@ func (p kubernetesPlatform) collect(ctx context.Context, pod, root string, patte
 	done := make(chan error, 1)
 	go func() {
 		err := p.k.run(ctx, strings.NewReader("./"+strings.Join(matched, "\n./")+"\n"), writer, &stderr,
-			"exec", "-i", pod, "-c", stageContainer, "--", "tar", "-cf", "-", "-C", dockerWorkspacePath(p.platform), "-T", "-")
+			"exec", "-i", pod, "-c", stageContainer, "--", "tar", "-cf", "-", "-C", p.workspacePath(), "-T", "-")
 		writer.CloseWithError(err)
 		done <- err
 	}()
@@ -609,9 +644,9 @@ func (p kubernetesPlatform) listWorkspace(ctx context.Context, pod string) (name
 	if targetOS == "windows" {
 		// Unverified against a real Windows node.
 		args = append(args, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-			"Set-Location '"+dockerWorkspacePath(p.platform)+"'; Get-ChildItem -Recurse -Force -Name | ForEach-Object { $_ + [char]0 }")
+			"Set-Location '"+p.workspacePath()+"'; Get-ChildItem -Recurse -Force -Name | ForEach-Object { $_ + [char]0 }")
 	} else {
-		args = append(args, "sh", "-ec", "cd "+dockerWorkspacePath(p.platform)+" && find . -mindepth 1 -print0 && printf "+mark)
+		args = append(args, "sh", "-ec", "cd "+p.workspacePath()+" && find . -mindepth 1 -print0 && printf "+mark)
 	}
 	var output, stderr bytes.Buffer
 	if err := p.k.run(ctx, nil, &output, &stderr, args...); err != nil {

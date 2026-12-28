@@ -45,8 +45,8 @@ type SignerCredentials interface {
 // stages need it; a runner without it cannot run them.
 type WorkspacePlacer interface {
 	// WithWorkspace returns the same runner with the workspace at directory;
-	// empty means the usual one.
-	WithWorkspace(directory string) Docker
+	// empty means the usual one. An error says why signers cannot run there.
+	WithWorkspace(directory string) (Docker, error)
 }
 
 // signingFilesName is the list of files to sign, in the read-only inbox.
@@ -94,25 +94,25 @@ func (p preparedRun) signingProfile() string {
 func (s *Service) signerRunner(platform, directory string) (Docker, error) {
 	placer, ok := s.dockerForPlatform(platform).(WorkspacePlacer)
 	if !ok {
-		return nil, fmt.Errorf("signing stages run only on a local Docker engine so far, not on this server's execution backend")
+		return nil, fmt.Errorf("this server's execution backend cannot run signing stages")
 	}
-	return placer.WithWorkspace(directory), nil
+	return placer.WithWorkspace(directory)
 }
 
 // executeSignStage signs the outputs of another stage and stores the result as
-// this stage's outputs.
-func (s *Service) executeSignStage(ctx context.Context, root string, repo Repository, run Run, name string, stage pipeline.Stage, prepared preparedRun, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
+// this stage's outputs. As with executeStage, the container of a detached stage
+// is still there when it returns, and the caller removes it.
+func (s *Service) executeSignStage(ctx context.Context, root string, repo Repository, run Run, name string, stage pipeline.Stage, prepared preparedRun, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath, containerID string, returnErr error) {
 	resolved := prepared.signing[stage.Sign.Certificate]
 	directory := filepath.Dir(stageSource(root, name))
 	files, inbox := filepath.Join(directory, "files"), filepath.Join(directory, "inbox")
 	upstream := outputs[stage.Sign.From]
 	docker, err := s.signerRunner(stage.Platform, resolved.Signer.Directory)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	containerID := ""
 	remove := func() error {
-		if containerID == "" {
+		if containerID == "" || stageRun.detached {
 			return nil
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -168,7 +168,7 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 		}
 		return about, nil
 	}); err != nil {
-		return "", "", err
+		return "", "", containerID, err
 	}
 
 	if err := s.runStagePhase(ctx, stageRun, "inbox_transfer", func() (string, error) {
@@ -185,7 +185,7 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 		stageRun.appendLog("inbox_transfer", "To sign, from stage "+stage.Sign.From+":\n"+list.String())
 		return fmt.Sprintf("Files to sign: %d of %d.", len(selected), len(before)), nil
 	}); err != nil {
-		return "", "", err
+		return "", "", containerID, err
 	}
 
 	if err := s.runStagePhase(ctx, stageRun, "stage_run", func() (string, error) {
@@ -201,16 +201,16 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 		env[signing.EnvCertificate] = resolved.Certificate
 		env[signing.EnvProfile] = resolved.Profile
 		env[signing.EnvVersion] = run.Version
-		runner, ok := docker.(EnvExecer)
-		if !ok {
-			return "", fmt.Errorf("this execution backend cannot give a signer its settings")
-		}
 		command := resolved.Signer.Command
 		if strings.HasPrefix(stage.Platform, "windows/") {
 			// PowerShell itself exits 0 when the last program it ran failed.
 			command += "\nif ($LASTEXITCODE) { exit $LASTEXITCODE }"
 		}
-		output, err := runner.ExecEnv(ctx, containerID, command, env)
+		// A signing stage that is interrupted runs again, so a server that stops
+		// does not leave it running. It is still recorded where its container
+		// would outlive a crash, because that container holds credentials.
+		prepared.returns = false
+		output, err := s.runSteps(ctx, docker, prepared, stageRun, stage.Platform, containerID, command, env)
 		stageRun.appendLog("stage_run", maskValues(output, secrets))
 		if err != nil {
 			// Not marked as a build failure: a signing service that is down says
@@ -219,15 +219,24 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 		}
 		return "The signer finished.", nil
 	}); err != nil {
-		return "", "", err
+		return "", "", containerID, err
 	}
 
 	err = s.runStagePhase(ctx, stageRun, "output_stashing", func() (string, error) {
+		// A signer in a pod changed the pod's copy of the files, which has to be
+		// fetched, all of it: what it was not allowed to do is checked below.
+		result, err := docker.CollectOutbox(ctx, containerID, []string{"*"})
+		if err != nil {
+			return "", fmt.Errorf("collect the signer's files: %w", err)
+		}
+		if result == "" {
+			result = files // changed in place
+		}
 		if err := remove(); err != nil {
 			return "", err
 		}
 		signed := filepath.Join(directory, "outbox")
-		added, unchanged, err := collectSigned(upstream, files, signed, before, selected, resolved.Signer.Adds)
+		added, unchanged, err := collectSigned(upstream, result, signed, before, selected, resolved.Signer.Adds)
 		if err != nil {
 			return "", fmt.Errorf("signer %s: %w", resolved.SignerName, err)
 		}
@@ -245,7 +254,7 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 		}
 		return detail, nil
 	})
-	return outputHash, outputPath, err
+	return outputHash, outputPath, containerID, err
 }
 
 // signerEnv resolves the signer's credentials.
@@ -271,7 +280,8 @@ func (s *Service) signerEnv(repo Repository, run Run, stage string, resolved sig
 }
 
 // ensureSignerImage returns the image to run: a pinned one, which the engine
-// pulls when it starts, or one built from the control repo if it is not there.
+// pulls when it starts, or one built from the control repo if it is not there,
+// and pushed if images are.
 func (s *Service) ensureSignerImage(ctx context.Context, docker ImageBuilder, resolved signing.Resolved, stageRun *StageRun) (image, detail string, err error) {
 	if resolved.Image != "" {
 		return resolved.Image, " Image " + resolved.Image + ".", nil
@@ -290,8 +300,10 @@ func (s *Service) ensureSignerImage(ctx context.Context, docker ImageBuilder, re
 	if err != nil {
 		return "", "", fmt.Errorf("check for existing signer image: %w", err)
 	}
+	detail = " Image already exists; reusing " + image + "."
 	if exists {
-		return image, " Image already exists; reusing " + image + ".", nil
+		pushed, err := s.pushImages(ctx, docker, []string{image}, stageRun)
+		return image, detail + pushed, err
 	}
 	output, err := docker.Build(ctx, resolved.Context, resolved.Dockerfile, image, map[string]string{
 		ImageHashLabel:       resolved.Hash,
@@ -301,7 +313,8 @@ func (s *Service) ensureSignerImage(ctx context.Context, docker ImageBuilder, re
 	if err != nil {
 		return "", " Image not found; building " + image + ".", fmt.Errorf("build signer image: %w", err)
 	}
-	return image, " Image not found; built " + image + ".", nil
+	pushed, err := s.pushImages(ctx, docker, []string{image}, stageRun)
+	return image, " Image not found; built " + image + "." + pushed, err
 }
 
 // selectFiles returns the files that match the patterns, sorted. Every pattern

@@ -689,7 +689,10 @@ func TestWithWorkspacePlacesTheFilesAndPullsPinnedImagesFirst(t *testing.T) {
 		return nil, nil
 	}}
 	image := "example.com/signer@sha256:" + strings.Repeat("a", 64)
-	engine := dockerPlatform{cli: cli, platform: "linux/amd64"}.WithWorkspace("/files")
+	engine, err := dockerPlatform{cli: cli, platform: "linux/amd64"}.WithWorkspace("/files")
+	if err != nil {
+		t.Fatal(err)
+	}
 	id, err := engine.Start(context.Background(), image, t.TempDir(), t.TempDir())
 	if err != nil || id != "id" {
 		t.Fatalf("container = %q, %v", id, err)

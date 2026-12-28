@@ -42,7 +42,7 @@ func newShellPod(t *testing.T) *shellPod {
 		t.Skip("no sh on this machine")
 	}
 	p := &shellPod{fakeCluster: newFakeCluster(t), sh: sh, state: runningPod}
-	for _, dir := range []string{controlDir, credentialsDir, "/workspace", "/inbox"} {
+	for _, dir := range []string{controlDir, credentialsDir, "/workspace", "/inbox", "/signing"} {
 		if err := os.MkdirAll(p.podPath(dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ func (p *shellPod) server() build.StageContinuer {
 
 func (p *shellPod) local(text string) string {
 	root := filepath.ToSlash(p.podRoot)
-	return strings.NewReplacer("/run/stage-", root+"/run/stage-", "/workspace", root+"/workspace").Replace(text)
+	return strings.NewReplacer("/run/stage-", root+"/run/stage-", "/workspace", root+"/workspace", "/signing", root+"/signing").Replace(text)
 }
 
 func (p *shellPod) run(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error {
@@ -450,6 +450,58 @@ func TestAMissingToolIsNamed(t *testing.T) {
 	}
 	if err := server.Launch(context.Background(), pod, "true", nil); err == nil || !strings.Contains(err.Error(), "needs no-such-tool") {
 		t.Fatalf("err = %v, want the missing tool named", err)
+	}
+}
+
+// A signer's files are at the directory its definition names, in the pod that
+// runs it, for its command, and when they are fetched.
+func TestAPodHasASignersFilesAtItsDirectory(t *testing.T) {
+	p := newShellPod(t)
+	k := &Kubernetes{Context: "test-cluster", Namespace: "builds", PollEvery: 20 * time.Millisecond, runKubectl: p.run}
+	cluster := &Cluster{Images: noImages{}, Pods: k}
+	placed, err := cluster.ForPlatform("linux/amd64").(build.WorkspacePlacer).WithWorkspace("/signing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := placed.(build.StageContinuer)
+	pod, _, _ := p.start(t, stage, time.Minute)
+	container := p.manifests[0]["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	if mount := container["volumeMounts"].([]any)[0].(map[string]any)["mountPath"]; mount != "/signing" || container["workingDir"] != "/signing" {
+		t.Errorf("mounted at %v, starting in %v", mount, container["workingDir"])
+	}
+	if err := stage.Launch(context.Background(), pod, `printf ' signed by %s' "$SIGN_CERTIFICATE" >> input.txt; mkdir sub; echo new > sub/.hidden`,
+		map[string]string{"SIGN_CERTIFICATE": "Acme"}); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := stage.Follow(context.Background(), pod); err != nil {
+		t.Fatalf("%s: %v", output, err)
+	}
+	root, err := placed.CollectOutbox(context.Background(), pod, []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "input.txt")); err != nil || string(got) != "input signed by Acme" {
+		t.Errorf("input.txt = %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "sub", ".hidden")); err != nil {
+		t.Errorf("every file has to come back, to be checked: %v", err)
+	}
+}
+
+func TestSignersThatCannotRunInAPodAreRefused(t *testing.T) {
+	cluster := &Cluster{Images: noImages{}, Pods: newFakeCluster(t).kubernetes()}
+	for _, test := range []struct{ platform, directory, want string }{
+		{"windows/amd64", "", "Windows pod"},
+		{"linux/amd64", "/run", "use of its own"},
+		{"linux/amd64", credentialsDir + "/x", "use of its own"},
+		{"linux/amd64", "/run/stage-control/", "use of its own"},
+		{"linux/amd64", "/run/files", ""},
+		{"linux/amd64", "", ""},
+	} {
+		_, err := cluster.ForPlatform(test.platform).(build.WorkspacePlacer).WithWorkspace(test.directory)
+		if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s at %q: %v, want %q", test.platform, test.directory, err, test.want)
+		}
 	}
 }
 

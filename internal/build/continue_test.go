@@ -110,7 +110,9 @@ func (c *fakeCluster) Discard(_ context.Context, handle string) error {
 	if c.discardErr != nil {
 		return c.discardErr
 	}
-	c.discarded = append(c.discarded, strings.TrimPrefix(handle, "handle of "))
+	id := strings.TrimPrefix(handle, "handle of ")
+	c.discarded = append(c.discarded, id)
+	delete(c.containers, id)
 	return nil
 }
 

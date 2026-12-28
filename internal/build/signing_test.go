@@ -41,9 +41,9 @@ type signDocker struct {
 	extra func(directory string)
 }
 
-func (d *signDocker) WithWorkspace(directory string) Docker {
+func (d *signDocker) WithWorkspace(directory string) (Docker, error) {
 	d.directory = directory
-	return signerContainer{d}
+	return signerContainer{d}, nil
 }
 
 type signerContainer struct{ *signDocker }
@@ -182,9 +182,9 @@ func TestUnresolvedSigningHoldsTheBuild(t *testing.T) {
 		t.Errorf("runs = %v, engine events = %v; nothing may start", store.runs, docker.events)
 	}
 	config.err = nil
-	// An engine that cannot place files, like a cluster.
+	// A backend that cannot place files.
 	service.Docker = docker.fakeDocker
-	if _, err := signRun(service, "a"); !errors.Is(err, ErrInfrastructureUnavailable) || !strings.Contains(err.Error(), "only on a local Docker engine") {
+	if _, err := signRun(service, "a"); !errors.Is(err, ErrInfrastructureUnavailable) || !strings.Contains(err.Error(), "cannot run signing stages") {
 		t.Fatalf("error on another backend = %v", err)
 	}
 	if len(docker.runs) != 0 {

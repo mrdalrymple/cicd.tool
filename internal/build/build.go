@@ -919,7 +919,7 @@ func (s *Service) checkStageEngines(ctx context.Context, prepared preparedRun) e
 		stage := prepared.spec.Stages[name]
 		platform := stage.Platform
 		if stage.Sign != nil {
-			if _, err := s.signerRunner(platform, ""); err != nil {
+			if _, err := s.signerRunner(platform, prepared.signing[stage.Sign.Certificate].Signer.Directory); err != nil {
 				return fmt.Errorf("%w: stage %q: %w", ErrInfrastructureUnavailable, name, err)
 			}
 		}
@@ -1095,7 +1095,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		var outputHash, stagePath, containerID string
 		var stageErr error
 		if stage.Sign != nil {
-			outputHash, stagePath, stageErr = s.executeSignStage(ctx, root, repo, *run, name, stage, prepared, outputs, &stageRun)
+			outputHash, stagePath, containerID, stageErr = s.executeSignStage(ctx, root, repo, *run, name, stage, prepared, outputs, &stageRun)
 		} else {
 			outputHash, stagePath, containerID, stageErr = s.executeStage(ctx, root, checkout, repo, *run, name, stage, prepared, outputs, &stageRun, from)
 		}
@@ -1457,7 +1457,7 @@ func (s *Service) runStageSteps(ctx context.Context, containerID string, stage p
 		if taken != nil {
 			output, err = s.followTaken(ctx, stage.Platform, containerID)
 		} else {
-			output, err = s.runSteps(ctx, prepared, stageRun, stage.Platform, containerID, stageScript(stage.Platform, commands), stageEnv)
+			output, err = s.runSteps(ctx, s.dockerForPlatform(stage.Platform), prepared, stageRun, stage.Platform, containerID, stageScript(stage.Platform, commands), stageEnv)
 		}
 		// Best effort: hide the injected values wherever the step output or an
 		// error could carry them. Transformed values are not caught.

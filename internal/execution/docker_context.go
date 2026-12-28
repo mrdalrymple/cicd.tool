@@ -58,9 +58,9 @@ var (
 )
 
 // WithWorkspace returns this engine with stages' files at another directory.
-func (d dockerPlatform) WithWorkspace(directory string) build.Docker {
+func (d dockerPlatform) WithWorkspace(directory string) (build.Docker, error) {
 	d.workspace = directory
-	return d
+	return d, nil
 }
 
 func (d dockerPlatform) workspacePath() string {

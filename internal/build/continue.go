@@ -86,7 +86,11 @@ const CancelledMessage = "the build was cancelled while the server was not runni
 var errStageOver = fmt.Errorf("%w: it had already finished", ErrStageGone)
 
 func (s *Service) continuer(platform string) (StageContinuer, bool) {
-	runner, ok := s.dockerForPlatform(platform).(StageContinuer)
+	return continuerOf(s.dockerForPlatform(platform))
+}
+
+func continuerOf(docker Docker) (StageContinuer, bool) {
+	runner, ok := docker.(StageContinuer)
 	return runner, ok && runner.Continues()
 }
 
@@ -195,15 +199,31 @@ func (s *Service) pickUp(ctx context.Context, repo Repository, record DetachedSt
 	if err != nil {
 		return run, prepared, nil, err
 	}
-	for name, stage := range prepared.spec.Stages {
-		// No backend that continues stages signs, so this run should not exist.
-		if stage.Sign != nil {
-			return run, prepared, nil, gone("its pipeline has the signing stage %s, and such a build is not continued", name)
-		}
+	if prepared.spec.Stages[record.Stage].Sign != nil {
+		// Signing is short, and the stages before it are kept, so it is simply
+		// done again.
+		return run, prepared, nil, gone("a signing stage is not continued")
 	}
 	prepared.eventID, prepared.returns = record.EventID, true
 	if prepared.dependencies, err = s.recordedDependencies(ctx, run.ID); err != nil {
 		return run, prepared, nil, err
+	}
+	// Unlike packages, a certificate is looked up again: the run may only go on
+	// if it still means what the run's identity says it signs with.
+	if err := s.resolveSigning(ctx, repo, &prepared); err != nil {
+		if ctx.Err() != nil {
+			return run, prepared, nil, err
+		}
+		return run, prepared, nil, gone("its signing stages can no longer be prepared: %v", err)
+	}
+	if len(prepared.signing) > 0 {
+		identity, _, err := identities(repo, run, prepared)
+		if err != nil {
+			return run, prepared, nil, err
+		}
+		if identity != run.BaseIdentity {
+			return run, prepared, nil, gone("what its signing stages sign with has changed since it started")
+		}
 	}
 	for _, name := range prepared.order {
 		if name == record.Stage {
@@ -337,9 +357,8 @@ func (s *Service) closeAbandoned(ctx context.Context, stage AbandonedStage) erro
 
 // runSteps runs a stage's script and returns its output, and the environment
 // whose values must be hidden in it.
-func (s *Service) runSteps(ctx context.Context, prepared preparedRun, stageRun *StageRun, platform, containerID, script string, env map[string]string) (string, error) {
-	docker := s.dockerForPlatform(platform)
-	if runner, ok := s.continuer(platform); ok {
+func (s *Service) runSteps(ctx context.Context, docker Docker, prepared preparedRun, stageRun *StageRun, platform, containerID, script string, env map[string]string) (string, error) {
+	if runner, ok := continuerOf(docker); ok {
 		handle, err := runner.Handle(containerID)
 		if err != nil {
 			return "", err
