@@ -5,6 +5,7 @@ import (
 	"app/internal/pipeline"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -760,6 +761,57 @@ type memoryStore struct {
 	// history keeps the stages of every run; stages has the latest by name.
 	history map[string]map[string]StageRun
 	used    []RunPackage
+	// detached holds the recorded stages, and ended the jobs that are over:
+	// true for a cancelled one.
+	detached []DetachedStage
+	ended    map[string]bool
+}
+
+func (s *memoryStore) SaveDetachedStage(_ context.Context, stage DetachedStage) error {
+	s.detached = append(s.detached, stage)
+	return nil
+}
+
+func (s *memoryStore) DetachedStage(_ context.Context, eventID string) (DetachedStage, bool, error) {
+	for _, stage := range slices.Backward(s.detached) {
+		if stage.EventID == eventID {
+			return stage, true, nil
+		}
+	}
+	return DetachedStage{}, false, nil
+}
+
+func (s *memoryStore) DeleteDetachedStage(_ context.Context, runID, stage string) error {
+	s.detached = slices.DeleteFunc(s.detached, func(d DetachedStage) bool { return d.RunID == runID && d.Stage == stage })
+	return nil
+}
+
+func (s *memoryStore) AbandonedStages(context.Context) ([]AbandonedStage, error) {
+	var abandoned []AbandonedStage
+	for _, stage := range s.detached {
+		if cancelled, ended := s.ended[stage.EventID]; ended {
+			abandoned = append(abandoned, AbandonedStage{DetachedStage: stage, Cancelled: cancelled})
+		}
+	}
+	return abandoned, nil
+}
+
+func (s *memoryStore) CloseRun(_ context.Context, runID string, cancelled bool, at time.Time) (Run, bool, error) {
+	run, found := s.runs[runID]
+	if !found || run.Status != "running" {
+		return Run{}, false, nil
+	}
+	run.Status, run.FinishedAt, run.Error, run.Failure = StatusInterrupted, at, InterruptedMessage, &Failure{Kind: FailureInterrupted}
+	if cancelled {
+		run.Status, run.Error, run.Failure = "failed", CancelledMessage, &Failure{Kind: FailureKilled}
+	}
+	s.runs[runID] = run
+	return run, true, nil
+}
+
+func (s *memoryStore) StageLogs(_ context.Context, runID, stage string) (map[string]string, bool, error) {
+	recorded, found := s.history[runID][stage]
+	return maps.Clone(recorded.Logs), found, nil
 }
 
 func (s *memoryStore) SaveRunPackage(_ context.Context, record RunPackage) error {
@@ -833,7 +885,7 @@ func (s *memoryStore) SaveStage(ctx context.Context, stage StageRun) error {
 		s.history[stage.RunID] = make(map[string]StageRun)
 	}
 	// The caller goes on changing its phases.
-	stage.Phases = slices.Clone(stage.Phases)
+	stage.Phases, stage.Logs = slices.Clone(stage.Phases), maps.Clone(stage.Logs)
 	s.stages[stage.Name] = stage
 	s.history[stage.RunID][stage.Name] = stage
 	return nil
@@ -859,10 +911,17 @@ func (s *memoryStore) CloseInterrupted(_ context.Context, repositoryID, commit s
 	}
 	return closed, nil
 }
-func (*memoryStore) Runs(context.Context, string) ([]Run, error) { return nil, nil }
+func (s *memoryStore) Runs(_ context.Context, id string) ([]Run, error) {
+	if run, found := s.runs[id]; found {
+		return []Run{run}, nil
+	}
+	return nil, nil
+}
 func (s *memoryStore) Stages(_ context.Context, runID string) ([]StageRun, error) {
 	var stages []StageRun
 	for _, stage := range s.history[runID] {
+		// Like the database, listings leave the logs out.
+		stage.Logs = nil
 		stages = append(stages, stage)
 	}
 	slices.SortFunc(stages, func(a, b StageRun) int { return a.Position - b.Position })

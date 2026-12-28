@@ -754,6 +754,11 @@ func runWorkerService(
 	}
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		cleanUpDetachedStages(ctx, service, detachedCleanupInterval, out)
+	}()
 	for index := 0; index < concurrency; index++ {
 		workers.Add(1)
 		go func(index int) {
@@ -810,6 +815,36 @@ func runWorkerService(
 	workers.Wait()
 	fmt.Fprintln(out, "[worker] Build worker stopped.")
 	return ctx.Err()
+}
+
+// detachedCleanupInterval is how often a server looks for stages that were left
+// running for a job that has ended. It is one database read when there are none.
+const detachedCleanupInterval = 30 * time.Second
+
+// cleanUpDetachedStages regularly ends stages that nothing will come back for.
+// A problem that stays the same, such as a cluster out of reach, is logged once.
+func cleanUpDetachedStages(ctx context.Context, service interface{ CleanUpDetached(context.Context) error }, every time.Duration, out io.Writer) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	logged := ""
+	for {
+		problem := ""
+		if err := service.CleanUpDetached(ctx); err != nil {
+			problem = err.Error()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if problem != "" && problem != logged {
+			fmt.Fprintf(out, "[worker] Cleaning up after stopped builds failed and will be tried again: %s\n", problem)
+		}
+		logged = problem
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 type workerHealthReporter struct {

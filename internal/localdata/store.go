@@ -113,6 +113,13 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			last_consumer TEXT NOT NULL, last_used_at TEXT NOT NULL,
 			PRIMARY KEY (day, credential)
 		)`,
+		// Stages whose steps run on without the server, so that the next one can
+		// pick them up. The handle is the stage runner's own description.
+		`CREATE TABLE IF NOT EXISTS detached_stages (
+			run_id TEXT NOT NULL, stage TEXT NOT NULL, event_id TEXT NOT NULL, platform TEXT NOT NULL,
+			handle TEXT NOT NULL, started_at TEXT NOT NULL,
+			PRIMARY KEY (run_id, stage)
+		)`,
 		// The stage images builds have used, so cleanup can tell which are not
 		// used any more.
 		`CREATE TABLE IF NOT EXISTS stage_images (
@@ -408,19 +415,37 @@ func (s *Store) CloseInterrupted(ctx context.Context, repositoryID, commit strin
 	}
 	for index := range runs {
 		run := &runs[index]
-		if err := s.closeInterruptedRun(ctx, run, at); err != nil {
+		if err := s.closeRun(ctx, run, false, at); err != nil {
 			return nil, fmt.Errorf("close interrupted run %q: %w", run.ID, err)
 		}
 	}
 	return runs, nil
 }
 
-func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time.Time) error {
+// CloseRun ends one run that is still marked as running; see build.Store.
+func (s *Store) CloseRun(ctx context.Context, runID string, cancelled bool, at time.Time) (build.Run, bool, error) {
+	runs, err := s.Runs(ctx, runID)
+	if err != nil || len(runs) != 1 || runs[0].Status != "running" {
+		return build.Run{}, false, err
+	}
+	if err := s.closeRun(ctx, &runs[0], cancelled, at); err != nil {
+		return build.Run{}, false, fmt.Errorf("close run %q: %w", runID, err)
+	}
+	return runs[0], true, nil
+}
+
+// closeRun ends a running run and the stage it was in: as failed when someone
+// cancelled it, otherwise as interrupted.
+func (s *Store) closeRun(ctx context.Context, run *build.Run, cancelled bool, at time.Time) error {
+	status, message, kind := build.StatusInterrupted, build.InterruptedMessage, build.FailureInterrupted
+	if cancelled {
+		status, message, kind = "failed", build.CancelledMessage, build.FailureKilled
+	}
 	stages, err := s.Stages(ctx, run.ID)
 	if err != nil {
 		return err
 	}
-	failure := build.Failure{Kind: build.FailureInterrupted}
+	failure := build.Failure{Kind: kind}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -433,7 +458,7 @@ func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time
 		failure.Stage = stage.Name
 		for index := range stage.Phases {
 			if phase := &stage.Phases[index]; phase.Status == "running" {
-				phase.Status, phase.FinishedAt, phase.Error = build.StatusInterrupted, at, build.InterruptedMessage
+				phase.Status, phase.FinishedAt, phase.Error = status, at, message
 				failure.Phase = phase.Name
 			}
 		}
@@ -442,7 +467,7 @@ func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE stage_runs SET status=?,finished_at=?,error=?,phases_json=?
-			WHERE run_id=? AND name=?`, build.StatusInterrupted, timeText(at), build.InterruptedMessage, string(phases), run.ID, stage.Name); err != nil {
+			WHERE run_id=? AND name=?`, status, timeText(at), message, string(phases), run.ID, stage.Name); err != nil {
 			return err
 		}
 	}
@@ -453,13 +478,13 @@ func (s *Store) closeInterruptedRun(ctx context.Context, run *build.Run, at time
 	// A run interrupted while taking over an earlier run's outputs did not
 	// reuse them after all.
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,finished_at=?,error=?,failure_kind=?,failure_json=?,reused_run=''
-		WHERE id=? AND status='running'`, build.StatusInterrupted, timeText(at), build.InterruptedMessage, failure.Kind, string(encoded), run.ID); err != nil {
+		WHERE id=? AND status='running'`, status, timeText(at), message, failure.Kind, string(encoded), run.ID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	run.Status, run.FinishedAt, run.Error, run.Failure, run.ReusedRun = build.StatusInterrupted, at, build.InterruptedMessage, &failure, ""
+	run.Status, run.FinishedAt, run.Error, run.Failure, run.ReusedRun = status, at, message, &failure, ""
 	return nil
 }
 

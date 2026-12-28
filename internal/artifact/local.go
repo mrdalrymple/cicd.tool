@@ -36,11 +36,10 @@ func (l Local) Store(ctx context.Context, key, source string) (string, string, e
 	return digest, destination, nil
 }
 
-// CopyStored copies what is stored under one key to another, if its content
-// still has the given digest, and returns the new location. It reports false,
-// and writes nothing, when the stored content is missing or has changed.
-func (l Local) CopyStored(ctx context.Context, from, to, digest string) (string, bool, error) {
-	source, err := l.path(from)
+// Stored returns where a key's content is, if it still has the given digest. It
+// reports false when the content is missing or has changed.
+func (l Local) Stored(_ context.Context, key, digest string) (string, bool, error) {
+	source, err := l.path(key)
 	if err != nil {
 		return "", false, err
 	}
@@ -49,10 +48,19 @@ func (l Local) CopyStored(ctx context.Context, from, to, digest string) (string,
 	} else if err != nil {
 		return "", false, fmt.Errorf("read stored artifacts: %w", err)
 	}
-	if found, err := digestDirectory(source); err != nil {
+	if found, err := digestDirectory(source); err != nil || found != digest {
 		return "", false, err
-	} else if found != digest {
-		return "", false, nil
+	}
+	return source, true, nil
+}
+
+// CopyStored copies what is stored under one key to another, if its content
+// still has the given digest, and returns the new location. It reports false,
+// and writes nothing, when the stored content is missing or has changed.
+func (l Local) CopyStored(ctx context.Context, from, to, digest string) (string, bool, error) {
+	source, intact, err := l.Stored(ctx, from, digest)
+	if err != nil || !intact {
+		return "", false, err
 	}
 	copied, destination, err := l.Store(ctx, to, source)
 	if err != nil {

@@ -118,8 +118,11 @@ func (w Worker) waitForReadiness(ctx context.Context, interval time.Duration, st
 
 func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDuration time.Duration) error {
 	var buildErr error
+	request := job.Request
+	// A stopped worker gives the job back, so a stage may go on without it.
+	request.Returns = true
 	heartbeatErr := Hold(ctx, w.Queue, job, leaseDuration, func(buildContext context.Context) {
-		_, buildErr = w.Executor.TriggerRequest(buildContext, job.Request)
+		_, buildErr = w.Executor.TriggerRequest(buildContext, request)
 	})
 	if heartbeatErr != nil {
 		if errors.Is(heartbeatErr, ErrLeaseLost) {

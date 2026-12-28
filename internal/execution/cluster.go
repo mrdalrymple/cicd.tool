@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"app/internal/build"
@@ -73,6 +74,64 @@ func (p clusterPlatform) ExecEnv(ctx context.Context, pod, command string, env m
 		return "", fmt.Errorf("this execution backend cannot give a stage its credentials yet")
 	}
 	return runner.ExecEnv(ctx, pod, command, env)
+}
+
+// The build.StageContinuer methods pass on to the pod runner. They are written
+// out because embedding build.StageRunner does not carry them over.
+var _ build.StageContinuer = clusterPlatform{}
+
+var errNotContinued = errors.New("this execution backend cannot continue stages")
+
+func (p clusterPlatform) continuer() (build.StageContinuer, error) {
+	if runner, ok := p.StageRunner.(build.StageContinuer); ok {
+		return runner, nil
+	}
+	return nil, errNotContinued
+}
+
+func (p clusterPlatform) Continues() bool {
+	runner, err := p.continuer()
+	return err == nil && runner.Continues()
+}
+
+func (p clusterPlatform) Handle(pod string) (string, error) {
+	runner, err := p.continuer()
+	if err != nil {
+		return "", err
+	}
+	return runner.Handle(pod)
+}
+
+func (p clusterPlatform) Launch(ctx context.Context, pod, script string, env map[string]string) error {
+	runner, err := p.continuer()
+	if err != nil {
+		return err
+	}
+	return runner.Launch(ctx, pod, script, env)
+}
+
+func (p clusterPlatform) Follow(ctx context.Context, pod string) (string, error) {
+	runner, err := p.continuer()
+	if err != nil {
+		return "", err
+	}
+	return runner.Follow(ctx, pod)
+}
+
+func (p clusterPlatform) PickUp(ctx context.Context, handle, source string) (string, map[string]string, error) {
+	runner, err := p.continuer()
+	if err != nil {
+		return "", nil, err
+	}
+	return runner.PickUp(ctx, handle, source)
+}
+
+func (p clusterPlatform) Discard(ctx context.Context, handle string) error {
+	runner, err := p.continuer()
+	if err != nil {
+		return err
+	}
+	return runner.Discard(ctx, handle)
 }
 
 func (c *Cluster) ExecEnv(ctx context.Context, pod, command string, env map[string]string) (string, error) {

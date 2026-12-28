@@ -408,6 +408,9 @@ func runInline(ctx context.Context, service *build.Service, queue inlineQueue, r
 	if err != nil {
 		return build.Run{}, err
 	}
+	// The job's ID lets the server clean up if this command is killed. Nothing
+	// comes back for the build, so request.Returns stays false.
+	request.EventID = job.Request.EventID
 	var run build.Run
 	var buildErr error
 	holdErr := buildworker.Hold(ctx, queue, job, buildworker.DefaultLeaseDuration, func(buildContext context.Context) {

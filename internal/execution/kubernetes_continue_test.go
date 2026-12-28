@@ -1,0 +1,383 @@
+package execution
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"app/internal/build"
+)
+
+// shellPod is a pod whose main process and exec calls are real local shells, so
+// that the scripts themselves are tested. The pod's paths are moved into the
+// fake cluster's directory. Any number of servers can talk to it.
+type shellPod struct {
+	*fakeCluster
+	sh string
+	mu sync.Mutex
+	// fail may break an exec: before it runs, or, with after set, after it ran.
+	fail func(script string) (after bool, err error)
+	// cut shortens an answer that kubectl then reports as a success.
+	cut func(script string, answer []byte) []byte
+	// lost is how many uploads arrive empty although kubectl reports success.
+	lost  int
+	state string
+}
+
+func newShellPod(t *testing.T) *shellPod {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh on this machine")
+	}
+	p := &shellPod{fakeCluster: newFakeCluster(t), sh: sh, state: runningPod}
+	for _, dir := range []string{controlDir, credentialsDir, "/workspace", "/inbox"} {
+		if err := os.MkdirAll(p.podPath(dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return p
+}
+
+// server is a new program instance, which knows nothing of the pods of others.
+func (p *shellPod) server() build.StageContinuer {
+	k := &Kubernetes{Context: "test-cluster", Namespace: "builds", PollEvery: 20 * time.Millisecond, LostAfter: 5 * time.Second, runKubectl: p.run}
+	return k.ForPlatform("linux/amd64").(build.StageContinuer)
+}
+
+func (p *shellPod) local(text string) string {
+	root := filepath.ToSlash(p.podRoot)
+	return strings.NewReplacer("/run/stage-", root+"/run/stage-", "/workspace", root+"/workspace").Replace(text)
+}
+
+func (p *shellPod) run(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error {
+	rest := args[4:]
+	command := rest[len(rest)-1]
+	if rest[0] != "exec" || strings.Contains(command, "find . -mindepth 1") || strings.Contains(strings.Join(rest, " "), "-- tar") {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if rest[0] == "get" {
+			_, err := io.WriteString(stdout, p.state)
+			return err
+		}
+		return p.fakeCluster.run(ctx, in, stdout, stderr, args...)
+	}
+	p.mu.Lock()
+	p.calls = append(p.calls, args)
+	fail, cut := p.fail, p.cut
+	p.mu.Unlock()
+	var after bool
+	var broken error
+	if fail != nil {
+		after, broken = fail(command)
+	}
+	if broken != nil && !after {
+		return broken
+	}
+	shell := exec.CommandContext(ctx, p.sh, "-c", p.local(command))
+	if in != nil {
+		text, err := io.ReadAll(in)
+		if err != nil {
+			return err
+		}
+		p.mu.Lock()
+		if p.lost > 0 {
+			p.lost--
+			text = nil
+		}
+		p.mu.Unlock()
+		shell.Stdin = strings.NewReader(p.local(string(text)))
+	}
+	var answer bytes.Buffer
+	shell.Stdout, shell.Stderr = &answer, stderr
+	err := shell.Run()
+	if broken != nil {
+		return broken
+	}
+	if cut != nil {
+		answer = *bytes.NewBuffer(cut(command, answer.Bytes()))
+	}
+	stdout.Write(answer.Bytes())
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		fmt.Fprintf(stderr, "command terminated with exit code %d", exit.ExitCode())
+	}
+	return err
+}
+
+// start creates the pod and runs its main process.
+func (p *shellPod) start(t *testing.T, server build.StageContinuer, abandoned time.Duration) (pod, handle string, ended chan error) {
+	t.Helper()
+	pod, err := server.(build.StageRunner).Start(context.Background(), "image", hostDirectory(t, map[string]string{"input.txt": "input"}), hostDirectory(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handle, err = server.Handle(pod); err != nil {
+		t.Fatal(err)
+	}
+	supervisor := exec.Command(p.sh, "-c", p.local(supervisorScript(abandoned)))
+	if err := supervisor.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended = make(chan error, 1)
+	done := make(chan struct{})
+	go func() { ended <- supervisor.Wait(); close(done) }()
+	t.Cleanup(func() { _ = supervisor.Process.Kill(); <-done })
+	return pod, handle, ended
+}
+
+func TestAPodKeepsRunningItsStepsWithoutAServer(t *testing.T) {
+	t.Parallel()
+	p := newShellPod(t)
+	first := p.server()
+	pod, handle, _ := p.start(t, first, time.Hour)
+	const secret = "it's\na $ecret"
+	steps := `echo one >>/workspace/ran
+echo "first $TOKEN"
+i=0; while [ ! -e /workspace/go ]; do sleep 0.1; i=$((i+1)); [ $i -lt 300 ] || exit 9; done
+echo two >>/workspace/ran
+echo second >&2
+echo built >/workspace/out.txt`
+	if err := first.Launch(context.Background(), pod, steps, map[string]string{"TOKEN": secret}); err != nil {
+		t.Fatal(err)
+	}
+	// The first server stops while the steps wait.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := first.Follow(ctx, pod); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Follow = %v, want it stopped", err)
+	}
+	if err := os.WriteFile(p.podPath("/workspace/go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	second := p.server()
+	source := filepath.Join(t.TempDir(), "source")
+	taken, env, err := second.PickUp(context.Background(), handle, source)
+	if err != nil || taken != pod || env["TOKEN"] != secret {
+		t.Fatalf("PickUp = %q, %q, %v", taken, env, err)
+	}
+	output, err := second.Follow(context.Background(), pod)
+	if err != nil || output != "first "+secret+"\nsecond\n" {
+		t.Fatalf("output = %q, %v; want all of it, in order", output, err)
+	}
+	if ran, err := os.ReadFile(p.podPath("/workspace/ran")); err != nil || string(ran) != "one\ntwo\n" {
+		t.Fatalf("ran = %q, %v; want each step once", ran, err)
+	}
+	root, err := second.(build.StageRunner).CollectOutbox(context.Background(), pod, []string{"out.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "out.txt")); err != nil || string(got) != "built\n" {
+		t.Fatalf("out.txt = %q, %v", got, err)
+	}
+	for _, call := range p.calls {
+		if strings.Contains(strings.Join(call, " "), "ecret") {
+			t.Errorf("a kubectl command line contains the value: %v", call)
+		}
+	}
+	if fmt.Sprint(p.manifests) == "" || strings.Contains(fmt.Sprint(p.manifests)+handle, "ecret") {
+		t.Error("the pod manifest or the record contains the value")
+	}
+}
+
+func TestFollowReturnsTheExitStatusAndTheOutputOfAFailingStep(t *testing.T) {
+	t.Parallel()
+	p := newShellPod(t)
+	server := p.server()
+	pod, _, _ := p.start(t, server, time.Hour)
+	if err := server.Launch(context.Background(), pod, "trap 'echo marker' EXIT\necho before\nexit 3\necho after", nil); err != nil {
+		t.Fatal(err)
+	}
+	output, err := server.Follow(context.Background(), pod)
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") || output != "before\nmarker\n" {
+		t.Fatalf("Follow = %q, %v", output, err)
+	}
+}
+
+func TestABrokenConnectionNeitherFailsNorRepeatsTheSteps(t *testing.T) {
+	t.Parallel()
+	p := newShellPod(t)
+	server := p.server()
+	pod, _, _ := p.start(t, server, time.Hour)
+	seen := map[string]int{}
+	var mu sync.Mutex
+	// Every call fails the first time, half of them after the command had run.
+	p.fail = func(script string) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		kind := script[:min(len(script), 6)]
+		if strings.Contains(script, "tail -c") {
+			kind = "follow"
+		}
+		seen[kind]++
+		if seen[kind]%2 == 1 && seen[kind] < 6 {
+			return len(seen)%2 == 0, errors.New("error dialing backend: connection refused")
+		}
+		return false, nil
+	}
+	p.cut = func(script string, answer []byte) []byte {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(script, "tail -c") && seen["follow"] == 2 {
+			return answer[:len(answer)/2]
+		}
+		return answer
+	}
+	if err := server.Launch(context.Background(), pod, "echo ran >>/workspace/ran\necho one\nsleep 1\necho two", nil); err != nil {
+		t.Fatal(err)
+	}
+	output, err := server.Follow(context.Background(), pod)
+	if err != nil || output != "one\ntwo\n" {
+		t.Fatalf("Follow = %q, %v", output, err)
+	}
+	if ran, _ := os.ReadFile(p.podPath("/workspace/ran")); string(ran) != "ran\n" {
+		t.Fatalf("ran = %q, want the steps to run once", ran)
+	}
+}
+
+func TestAnUploadThatArrivesEmptyIsSentAgain(t *testing.T) {
+	t.Parallel()
+	p := newShellPod(t)
+	server := p.server()
+	pod, handle, _ := p.start(t, server, time.Hour)
+	p.lost = 3
+	if err := server.Launch(context.Background(), pod, `echo "got $TOKEN" | tr a-z A-Z`, map[string]string{"TOKEN": "value"}); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := server.Follow(context.Background(), pod); err != nil || output != "GOT VALUE\n" {
+		t.Fatalf("Follow = %q, %v; want the steps to have had their credentials", output, err)
+	}
+	if _, env, err := p.server().PickUp(context.Background(), handle, t.TempDir()); err != nil || env["TOKEN"] != "value" {
+		t.Fatalf("PickUp = %v, %v", env, err)
+	}
+}
+
+func TestAPodThatEndsWhileFollowedFailsTheStage(t *testing.T) {
+	t.Parallel()
+	p := newShellPod(t)
+	server := p.server()
+	pod, _, _ := p.start(t, server, time.Hour)
+	p.fail = func(string) (bool, error) { return false, errors.New("container not found") }
+	p.state = `{"status":{"phase":"Failed","containerStatuses":[{"state":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}}`
+	if _, err := server.Follow(context.Background(), pod); err == nil || !strings.Contains(err.Error(), "OOMKilled") {
+		t.Fatalf("err = %v, want the reason", err)
+	}
+}
+
+func TestAClusterOutOfReachIsNotAStageThatIsGone(t *testing.T) {
+	t.Parallel()
+	k := &Kubernetes{Context: "test-cluster", Namespace: "builds", PollEvery: time.Millisecond, LostAfter: 30 * time.Millisecond,
+		runKubectl: func(context.Context, io.Reader, io.Writer, io.Writer, ...string) error {
+			return errors.New("connection refused")
+		}}
+	server := k.ForPlatform("linux/amd64").(build.StageContinuer)
+	handle, err := server.Handle("pod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := server.PickUp(context.Background(), handle, t.TempDir()); err == nil || errors.Is(err, build.ErrStageGone) {
+		t.Fatalf("PickUp = %v; the steps may still be running, so they must not run again", err)
+	}
+	if err := server.Discard(context.Background(), handle); err == nil || errors.Is(err, build.ErrStageGone) {
+		t.Fatalf("Discard = %v, want it tried again", err)
+	}
+}
+
+func TestAPodThatCannotBePickedUpIsGone(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		state, handle string
+		launch        bool
+	}{
+		"deleted":              {state: ""},
+		"being deleted":        {state: `{"metadata":{"deletionTimestamp":"2026-12-27T00:00:00Z"},"status":{"phase":"Running"}}`},
+		"ended":                {state: `{"status":{"phase":"Failed"}}`},
+		"steps not started":    {state: runningPod},
+		"incompatible version": {state: runningPod, handle: fmt.Sprintf(`{"format":%d,"context":"test-cluster","namespace":"builds","pod":"p"}`, podFormat+1)},
+		"another cluster":      {state: runningPod, handle: fmt.Sprintf(`{"format":%d,"context":"other","namespace":"builds","pod":"p"}`, podFormat)},
+		"unreadable record":    {state: runningPod, handle: "nonsense"},
+		"unreadable secrets":   {state: runningPod, launch: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newShellPod(t)
+			p.state = test.state
+			server := p.server()
+			if test.handle == "" {
+				test.handle, _ = server.Handle("p")
+			}
+			if test.launch {
+				for file, content := range map[string]string{scriptFile: "x", credentialsFile: "damaged\n"} {
+					if err := os.WriteFile(p.podPath(file), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if _, _, err := server.PickUp(context.Background(), test.handle, t.TempDir()); !errors.Is(err, build.ErrStageGone) {
+				t.Fatalf("PickUp = %v, want ErrStageGone", err)
+			}
+		})
+	}
+}
+
+func TestAPodEndsItselfOnlyWhenNoServerAsks(t *testing.T) {
+	t.Parallel()
+	p := newShellPod(t)
+	server := p.server()
+	pod, _, ended := p.start(t, server, 3*time.Second)
+	if err := server.Launch(context.Background(), pod, "sleep 6; echo done", nil); err != nil {
+		t.Fatal(err)
+	}
+	// The steps take twice the limit, which only counts time without contact.
+	if output, err := server.Follow(context.Background(), pod); err != nil || output != "done\n" {
+		t.Fatalf("Follow = %q, %v; the limit must not end a build that is followed", output, err)
+	}
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Fatal("the pod ended with status 0, want a failure")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the pod is still waiting although nobody asks for it")
+	}
+}
+
+func TestAMissingToolIsNamed(t *testing.T) {
+	t.Parallel()
+	p := newShellPod(t)
+	server := p.server()
+	pod, _, _ := p.start(t, server, time.Hour)
+	run := p.run
+	server.(kubernetesPlatform).k.runKubectl = func(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error {
+		args[len(args)-1] = strings.Replace(args[len(args)-1], "for tool in cat", "for tool in no-such-tool cat", 1)
+		return run(ctx, in, stdout, stderr, args...)
+	}
+	if err := server.Launch(context.Background(), pod, "true", nil); err == nil || !strings.Contains(err.Error(), "needs no-such-tool") {
+		t.Fatalf("err = %v, want the missing tool named", err)
+	}
+}
+
+func TestOnlyLinuxPodsAreContinued(t *testing.T) {
+	k := newFakeCluster(t).kubernetes()
+	for platform, want := range map[string]bool{"": true, "linux/amd64": true, "windows/amd64": false} {
+		if got := (&Cluster{Images: noImages{}, Pods: k}).ForPlatform(platform).(build.StageContinuer).Continues(); got != want {
+			t.Errorf("Continues(%q) = %v, want %v", platform, got, want)
+		}
+	}
+	if _, ok := any(DockerCLI{}).(build.StageContinuer); ok {
+		t.Error("Docker stages must stay as they are")
+	}
+}
+
+type noImages struct{}
+
+func (noImages) ForPlatform(string) build.Docker { return nil }

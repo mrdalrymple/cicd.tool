@@ -39,6 +39,9 @@ type Kubernetes struct {
 	// time to pull its image. Zero means five minutes.
 	ReadyTimeout time.Duration
 	PollEvery    time.Duration
+	// LostAfter bounds how long the cluster may be out of reach while a stage
+	// runs. Zero means ten minutes.
+	LostAfter time.Duration
 
 	// runKubectl is a seam for tests. The default runs Executable.
 	runKubectl func(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error
@@ -67,8 +70,8 @@ const (
 	podComponentLabel = "app.kubernetes.io/component"
 	podComponentStage = "stage"
 	stageContainer    = "stage"
-	// credentialsDir is a memory-backed volume in a Linux stage pod. A stage's
-	// credentials are written there for the length of one command.
+	// credentialsDir is a memory-backed volume in a Linux stage pod, for the
+	// stage's credentials.
 	credentialsDir = "/run/stage-credentials"
 )
 
@@ -240,12 +243,16 @@ func (k *Kubernetes) filesOf(pod string) (*podFiles, bool) {
 	return files, ok
 }
 
-// podManifest describes a pod that idles until Exec gives it work, like the
-// Docker backend's container. The pod is not privileged and has no service
+// podManifest describes a pod that waits for work: for the script Launch gives
+// it, or, where stages are not continued, for Exec, like the Docker backend's
+// container. The pod is not privileged and has no service
 // account token, and it is scheduled onto a node of the stage's platform.
 func (p kubernetesPlatform) podManifest(name, image, targetOS string) map[string]any {
 	workspace, inbox := dockerWorkspacePath(p.platform), build.InboxRoot(p.platform)
 	command := []string{"sh", "-c", "while :; do sleep 3600; done"}
+	if p.Continues() {
+		command = []string{"sh", "-c", supervisorScript(abandonedAfter)}
+	}
 	if targetOS == "windows" {
 		command = []string{"cmd.exe", "/S", "/C", "ping -t 127.0.0.1 >NUL"}
 	}
@@ -260,6 +267,10 @@ func (p kubernetesPlatform) podManifest(name, image, targetOS string) map[string
 	volumes := []map[string]any{
 		{"name": "workspace", "emptyDir": map[string]any{}},
 		{"name": "inbox", "emptyDir": map[string]any{}},
+	}
+	if p.Continues() {
+		mounts = append(mounts, map[string]string{"name": "control", "mountPath": controlDir})
+		volumes = append(volumes, map[string]any{"name": "control", "emptyDir": map[string]any{}})
 	}
 	if targetOS != "windows" {
 		mounts = append(mounts, map[string]string{"name": "credentials", "mountPath": credentialsDir})
@@ -289,8 +300,12 @@ func (p kubernetesPlatform) podManifest(name, image, targetOS string) map[string
 }
 
 type podStatus struct {
+	Metadata struct {
+		DeletionTimestamp string `json:"deletionTimestamp"`
+	} `json:"metadata"`
 	Status struct {
 		Phase      string `json:"phase"`
+		Reason     string `json:"reason"`
 		Conditions []struct {
 			Type, Status, Reason, Message string
 		} `json:"conditions"`
@@ -302,7 +317,8 @@ type podStatus struct {
 					Message string `json:"message"`
 				} `json:"waiting"`
 				Terminated struct {
-					Reason string `json:"reason"`
+					Reason   string `json:"reason"`
+					ExitCode int    `json:"exitCode"`
 				} `json:"terminated"`
 			} `json:"state"`
 		} `json:"containerStatuses"`

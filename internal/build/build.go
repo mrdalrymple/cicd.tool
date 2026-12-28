@@ -84,6 +84,10 @@ type TriggerRequest struct {
 	// already built, and is recorded on the run. Check it with
 	// CheckRebuildReason first.
 	RebuildReason string
+	// Returns says that the job comes back if this process stops: a worker
+	// claims it again. Only then may a stage be left running for the next
+	// server. Nothing comes back for a build in someone's terminal.
+	Returns bool
 }
 
 // maxRebuildReason bounds a rebuild reason, which is shown on build pages.
@@ -201,6 +205,9 @@ type StageRun struct {
 	// Logs holds collected output by phase name. It is kept out of run
 	// listings and read on demand, one stage at a time.
 	Logs map[string]string `json:"-"`
+	// detached says that a DetachedStage records this stage's container, and
+	// leavable that the stage may go on when this process stops.
+	detached, leavable bool
 }
 
 // Roles a package plays in a run.
@@ -258,6 +265,18 @@ type Store interface {
 	// those runs. Only the holder of the commit's build slot may call it,
 	// before recording its own run: any other running run is then dead.
 	CloseInterrupted(ctx context.Context, repositoryID, commit string, at time.Time) ([]Run, error)
+	// StageLogs returns a stage's output by phase, which Stages leaves out.
+	StageLogs(ctx context.Context, runID, stage string) (map[string]string, bool, error)
+	SaveDetachedStage(context.Context, DetachedStage) error
+	// DetachedStage returns the newest stage recorded for a queue job.
+	DetachedStage(ctx context.Context, eventID string) (DetachedStage, bool, error)
+	DeleteDetachedStage(ctx context.Context, runID, stage string) error
+	// AbandonedStages returns the recorded stages whose job has ended.
+	AbandonedStages(context.Context) ([]AbandonedStage, error)
+	// CloseRun ends a run that is still marked as running, and the stage it was
+	// in: as failed when it was cancelled, otherwise as interrupted. It returns
+	// false when the run was not running.
+	CloseRun(ctx context.Context, runID string, cancelled bool, at time.Time) (Run, bool, error)
 	SaveRunPackage(context.Context, RunPackage) error
 	IndexPackage(context.Context, packagestore.Package) error
 	// Outcomes returns the finished runs with a base identity that built (or
@@ -398,6 +417,9 @@ type ArtifactStore interface {
 	// CopyStored copies what one key holds to another if it still has the
 	// given digest, and returns where it is; false when it is missing or changed.
 	CopyStored(ctx context.Context, from, to, digest string) (string, bool, error)
+	// Stored returns where a key's content is if it still has the given
+	// digest; false when it is missing or changed.
+	Stored(ctx context.Context, key, digest string) (string, bool, error)
 }
 
 type Service struct {
@@ -468,6 +490,14 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	if !validCommit(request.Commit) {
 		return Run{}, fmt.Errorf("commit must be a full 40- or 64-character hexadecimal SHA")
 	}
+	var note string
+	if request.Returns && request.EventID != "" {
+		run, continued, why, err := s.continueRun(ctx, repo, request)
+		if err != nil || continued {
+			return run, err
+		}
+		note = why
+	}
 	repo, err = s.RefreshRepository(ctx, repo.URL)
 	if err != nil {
 		return Run{}, err
@@ -512,6 +542,7 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		return Run{}, err
 	}
 	prepared, prepareErr := s.prepare(ctx, repo, run)
+	prepared.eventID, prepared.returns = request.EventID, request.Returns
 	if s.Summary != nil && s.Summary.Enabled() {
 		for _, dead := range interrupted {
 			s.summarize(ctx, repo, dead, prepared.spec)
@@ -557,9 +588,18 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		err = s.recordDependencies(ctx, run.ID, prepared)
 	}
 	if err == nil {
-		err = s.execute(ctx, repo, prepared, &run)
+		err = s.execute(ctx, repo, prepared, &run, note, nil)
 	}
+	return s.finish(ctx, repo, prepared, run, err)
+}
+
+// finish records how a run ended. A run whose stage was left running has not
+// ended, and nothing is recorded: another process may already be continuing it.
+func (s *Service) finish(ctx context.Context, repo Repository, prepared preparedRun, run Run, err error) (Run, error) {
 	err = errors.Join(err, prepared.remove())
+	if errors.Is(err, ErrLeftRunning) {
+		return run, err
+	}
 	run.FinishedAt = s.now()
 	if err != nil {
 		run.Status, run.Error = unsuccessful(ctx, err)
@@ -812,6 +852,10 @@ type preparedRun struct {
 	dependencies map[string]packagestore.Entry
 	// version is the build's version, or nil when the commit has no version file.
 	version *version.Build
+	// eventID and returns are those of the request: which job this is, and
+	// whether it comes back when this process stops.
+	eventID string
+	returns bool
 }
 
 func (p preparedRun) remove() error {
@@ -985,38 +1029,61 @@ func (s *Service) keepStages(ctx context.Context, order []string, run Run) (kept
 	return kept, outputs, note, nil
 }
 
-func (s *Service) execute(ctx context.Context, repo Repository, prepared preparedRun, run *Run) error {
+// execute runs a run's stages and publishes its packages. taken is a stage left
+// running that this run continues with, or nil; note says why a stage that was
+// left running has to run again.
+func (s *Service) execute(ctx context.Context, repo Repository, prepared preparedRun, run *Run, note string, taken *pickedUp) error {
 	root, checkout, spec, order := prepared.root, prepared.checkout, prepared.spec, prepared.order
 	// How a stage ended is recorded even when the build was cancelled.
 	record := context.WithoutCancel(ctx)
-	kept, outputs, note, err := s.keepStages(ctx, order, *run)
-	if err != nil {
-		return err
-	}
-	for _, stage := range kept {
-		if err := s.Store.SaveStage(record, stage); err != nil {
-			return fmt.Errorf("record kept stage %q: %w", stage.Name, err)
+	var outputs map[string]string
+	first := 0
+	if taken != nil {
+		first, outputs = taken.earlier, taken.outputs
+	} else {
+		kept, keptOutputs, keptNote, err := s.keepStages(ctx, order, *run)
+		if err != nil {
+			return err
 		}
+		for _, stage := range kept {
+			if err := s.Store.SaveStage(record, stage); err != nil {
+				return fmt.Errorf("record kept stage %q: %w", stage.Name, err)
+			}
+		}
+		first, outputs, note = len(kept), keptOutputs, joinNotes(note, keptNote)
 	}
 	for position, name := range order {
-		if err := ctx.Err(); err != nil {
+		continued := taken != nil && position == first
+		// A stage taken over goes on whatever happens to this process, so
+		// stopping before reaching it must not end the run.
+		if err := ctx.Err(); err != nil && (taken == nil || position > first) {
 			return fmt.Errorf("stopped before stage %q: %w", name, err)
 		}
-		if position < len(kept) {
+		if position < first {
 			continue
 		}
 		stage := spec.Stages[name]
-		stageRun := StageRun{
-			RunID: run.ID, Name: name, Status: "running", StartedAt: s.now(),
-			Phases: newStagePhases("pending"), Position: position + 1,
+		var stageRun StageRun
+		var from *pickedUp
+		if continued {
+			from, stageRun = taken, taken.stage
+			stageRun.detached, stageRun.leavable = true, true
+		} else {
+			stageRun = StageRun{
+				RunID: run.ID, Name: name, Status: "running", StartedAt: s.now(),
+				Phases: newStagePhases("pending"), Position: position + 1,
+			}
+			if position == first && note != "" {
+				stageRun.appendLog("container_setup", note+"\n")
+			}
+			if err := s.Store.SaveStage(ctx, stageRun); err != nil {
+				return fmt.Errorf("record stage %q start: %w", name, err)
+			}
 		}
-		if position == len(kept) && note != "" {
-			stageRun.appendLog("container_setup", note+"\n")
+		outputHash, stagePath, containerID, stageErr := s.executeStage(ctx, root, checkout, repo, *run, name, stage, prepared, outputs, &stageRun, from)
+		if stageErr != nil && stageRun.left(ctx) {
+			return fmt.Errorf("stage %q: %w", name, ErrLeftRunning)
 		}
-		if err := s.Store.SaveStage(ctx, stageRun); err != nil {
-			return fmt.Errorf("record stage %q start: %w", name, err)
-		}
-		outputHash, stagePath, stageErr := s.executeStage(ctx, root, checkout, repo, *run, name, stage, prepared, outputs, &stageRun)
 		stageRun.FinishedAt = s.now()
 		if stageErr != nil {
 			stageRun.Status, stageRun.Error = unsuccessful(ctx, stageErr)
@@ -1028,6 +1095,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		if err := s.Store.SaveStage(record, stageRun); err != nil {
 			return fmt.Errorf("record stage %q result: %w", name, err)
 		}
+		s.releaseDetached(&stageRun, stage.Platform, containerID)
 		if stageErr != nil {
 			for offset, skippedName := range order[position+1:] {
 				skipped := StageRun{
@@ -1202,13 +1270,19 @@ func collectPackage(packageRoot, name string, declared pipeline.Package, outputs
 	return nil
 }
 
-func (s *Service) executeStage(ctx context.Context, root, checkout string, repo Repository, run Run, name string, stage pipeline.Stage, prepared preparedRun, outputs map[string]string, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
-	runID := run.ID
-	stageRoot := filepath.Join(root, "stage-"+safeName(name))
-	var source, inbox, image, containerID string
+// stageSource is where a stage's own copy of the source is on this host.
+func stageSource(root, stage string) string {
+	return filepath.Join(root, "stage-"+safeName(stage), "source")
+}
+
+// executeStage runs a stage, or the rest of one that was taken over. The
+// container of a detached stage is still there when it returns; the caller
+// removes it once the stage's result is recorded.
+func (s *Service) executeStage(ctx context.Context, root, checkout string, repo Repository, run Run, name string, stage pipeline.Stage, prepared preparedRun, outputs map[string]string, stageRun *StageRun, taken *pickedUp) (outputHash, outputPath, containerID string, returnErr error) {
 	stageDocker := s.dockerForPlatform(stage.Platform)
+	source := stageSource(root, name)
 	defer func() {
-		if containerID == "" {
+		if containerID == "" || stageRun.detached {
 			return
 		}
 		cleanupContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1222,6 +1296,34 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		}
 	}()
 	var stageEnv map[string]string
+	if taken != nil {
+		containerID, stageEnv = taken.containerID, taken.env
+	} else {
+		var err error
+		if containerID, stageEnv, err = s.setUpStage(ctx, root, checkout, repo, run, name, stage, prepared, outputs, stageRun); err != nil {
+			return "", "", containerID, err
+		}
+	}
+	if err := s.runStageSteps(ctx, containerID, stage, stageEnv, prepared, stageRun, taken); err != nil {
+		return "", "", containerID, err
+	}
+	outputHash, outputPath, err := s.stashOutputs(ctx, stageDocker, containerID, source, run.ID, name, stage, stageRun)
+	if err != nil {
+		return "", "", containerID, err
+	}
+	if !stageRun.detached {
+		containerID = ""
+	}
+	return outputHash, outputPath, containerID, nil
+}
+
+// setUpStage starts a stage's container and fills its inbox. The container ID is
+// set whenever there is a container to remove, also when it fails.
+func (s *Service) setUpStage(ctx context.Context, root, checkout string, repo Repository, run Run, name string, stage pipeline.Stage, prepared preparedRun, outputs map[string]string, stageRun *StageRun) (containerID string, stageEnv map[string]string, returnErr error) {
+	stageDocker := s.dockerForPlatform(stage.Platform)
+	source := stageSource(root, name)
+	inbox := filepath.Join(filepath.Dir(source), "inbox")
+	var image string
 	if err := s.runStagePhase(ctx, stageRun, "container_setup", func() (string, error) {
 		// Credentials are resolved before anything else so a stage that cannot
 		// get one fails before an image is built or a container started.
@@ -1230,11 +1332,9 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 			return "", credentialErr
 		}
 		stageEnv = resolved
-		source = filepath.Join(stageRoot, "source")
 		if err := copySourceTree(checkout, source); err != nil {
 			return "", fmt.Errorf("prepare isolated source: %w", err)
 		}
-		inbox = filepath.Join(stageRoot, "inbox")
 		if err := os.MkdirAll(inbox, 0o700); err != nil {
 			return "", fmt.Errorf("prepare stage inbox: %w", err)
 		}
@@ -1273,7 +1373,7 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		}
 		return detail, nil
 	}); err != nil {
-		return "", "", err
+		return containerID, nil, err
 	}
 	if err := s.runStagePhase(ctx, stageRun, "inbox_transfer", func() (string, error) {
 		if len(stage.Inbox) == 0 {
@@ -1310,9 +1410,14 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 		}
 		return "Placed declared inbox artifacts in the read-only inbox.", nil
 	}); err != nil {
-		return "", "", err
+		return containerID, nil, err
 	}
-	if err := s.runStagePhase(ctx, stageRun, "stage_run", func() (string, error) {
+	return containerID, stageEnv, nil
+}
+
+// runStageSteps runs a stage's steps, or follows those of a stage taken over.
+func (s *Service) runStageSteps(ctx context.Context, containerID string, stage pipeline.Stage, stageEnv map[string]string, prepared preparedRun, stageRun *StageRun, taken *pickedUp) error {
+	return s.runStagePhase(ctx, stageRun, "stage_run", func() (string, error) {
 		commands := make([]string, len(stage.Steps))
 		for i, command := range stage.Steps {
 			commands[i] = command
@@ -1324,20 +1429,17 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 				commands[i] = strings.ReplaceAll(commands[i], "${{ build.version_full }}", prepared.version.Full())
 			}
 		}
+		// The output of a stage taken over is read again from its start.
+		delete(stageRun.Logs, "stage_run")
 		for _, command := range commands {
 			stageRun.appendLog("stage_run", "$ "+command)
 		}
-		script := stageScript(stage.Platform, commands)
 		var output string
 		var err error
-		if len(stageEnv) > 0 {
-			runner, ok := stageDocker.(EnvExecer)
-			if !ok {
-				return "", fmt.Errorf("this execution backend cannot give a stage its credentials yet")
-			}
-			output, err = runner.ExecEnv(ctx, containerID, script, stageEnv)
+		if taken != nil {
+			output, err = s.followTaken(ctx, stage.Platform, containerID)
 		} else {
-			output, err = stageDocker.Exec(ctx, containerID, script)
+			output, err = s.runSteps(ctx, prepared, stageRun, stage.Platform, containerID, stageScript(stage.Platform, commands), stageEnv)
 		}
 		// Best effort: hide the injected values wherever the step output or an
 		// error could carry them. Transformed values are not caught.
@@ -1352,15 +1454,22 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 			}
 			return "", masked
 		}
+		if taken != nil {
+			return "Executed configured build steps. The server restarted while the stage ran, and picked it up again.", nil
+		}
 		return "Executed configured build steps.", nil
-	}); err != nil {
-		return "", "", err
-	}
-	if err := s.runStagePhase(ctx, stageRun, "output_stashing", func() (string, error) {
+	})
+}
+
+// stashOutputs collects and stores a stage's declared outputs, and removes its
+// container unless the stage is detached.
+func (s *Service) stashOutputs(ctx context.Context, stageDocker Docker, containerID, source, runID, name string, stage pipeline.Stage, stageRun *StageRun) (outputHash, outputPath string, returnErr error) {
+	err := s.runStagePhase(ctx, stageRun, "output_stashing", func() (string, error) {
+		delete(stageRun.Logs, "output_stashing")
 		if err := stageDocker.ReleaseWorkspace(ctx, containerID); err != nil {
 			return "", fmt.Errorf("release stage workspace: %w", err)
 		}
-		outputRoot := filepath.Join(stageRoot, "outbox")
+		outputRoot := filepath.Join(filepath.Dir(source), "outbox")
 		if err := os.MkdirAll(outputRoot, 0o700); err != nil {
 			return "", err
 		}
@@ -1406,15 +1515,14 @@ func (s *Service) executeStage(ctx context.Context, root, checkout string, repo 
 			return "", fmt.Errorf("list stage outputs: %w", err)
 		}
 		stageRun.appendLog("output_stashing", listing)
-		if err := stageDocker.Remove(ctx, containerID); err != nil {
-			return "", fmt.Errorf("remove stage container: %w", err)
+		if !stageRun.detached {
+			if err := stageDocker.Remove(ctx, containerID); err != nil {
+				return "", fmt.Errorf("remove stage container: %w", err)
+			}
 		}
-		containerID = ""
 		return "Stored declared stage outputs.", nil
-	}); err != nil {
-		return "", "", err
-	}
-	return outputHash, outputPath, nil
+	})
+	return outputHash, outputPath, err
 }
 
 // transferPackage copies a resolved dependency into the inbox and checks that
@@ -1503,12 +1611,20 @@ func (s *Service) runStagePhase(ctx context.Context, stage *StageRun, name strin
 	if phase == nil {
 		return fmt.Errorf("stage phase %q is not configured", name)
 	}
+	if stage.left(ctx) {
+		return ErrLeftRunning
+	}
 	phase.Status = "running"
-	phase.StartedAt = s.now()
+	if phase.StartedAt.IsZero() { // set already in a stage taken over
+		phase.StartedAt = s.now()
+	}
 	if err := s.Store.SaveStage(ctx, *stage); err != nil {
 		return fmt.Errorf("record %s phase start: %w", name, err)
 	}
 	detail, phaseErr := execute()
+	if stage.left(ctx) {
+		return ErrLeftRunning
+	}
 	phase.Detail = detail
 	phase.FinishedAt = s.now()
 	if phaseErr != nil {
