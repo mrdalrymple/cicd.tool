@@ -740,13 +740,14 @@ For local development, `.\clean.ps1` clears the dev workspace (`.dev\workspace`)
 
 The Status tab (`serve status`, at `/status`) gives an out-of-the-box view of the running server:
 
+- the control repository in use, at the top, with links to it and to the commit in use,
 - which components are online,
 - queue state, queue wait time, and build start patterns,
 - the ten most recent control-repo update events.
 
 | Component | Online means | Checked |
 | --- | --- | --- |
-| Control repository | The last sync worked. Shows the commit in use, with links to it and to the repository. | At startup, on every poll and on a webhook for it |
+| Control repository | The last sync worked. Shown in its own section above the component table. | At startup, on every poll and on a webhook for it |
 | Build workers | At least one worker is ready to take builds | Every 15 seconds |
 | Build agents (Kubernetes) | The cluster answers and the server may create, get, delete and exec into pods in the builds namespace. It does not check that a node exists for a platform. | Every minute |
 | Image builder, Linux and Windows (Kubernetes), or Build agents, Linux and Windows (Docker) | The Docker engine for that container OS answers | Every minute |

@@ -135,7 +135,10 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 #error{color:#a00}
 #components td{vertical-align:top;overflow-wrap:anywhere}
 #components p{margin:.25rem 0 0}
-#components .muted{color:#555;font-size:.85rem;white-space:pre-wrap}
+#control-repo{border:1px solid #ddd;border-radius:6px;padding:1rem 1.25rem;overflow-wrap:anywhere}
+#control-repo h2{margin-top:0}#control-repo p{margin:.4rem 0 0}
+#control-repo .repository{font-size:1.25rem;font-weight:600}
+#components .muted,#control-repo .muted{color:#555;font-size:.85rem;white-space:pre-wrap}
 .state{white-space:nowrap;font-weight:600;color:#57606a}
 .state-online{color:#1a7f37}
 .state-offline{color:#a00}
@@ -153,6 +156,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 <input id="auth-token" type="password" autocomplete="off">
 <button type="submit">Authenticate</button>
 </form>
+<section id="control-repo"><h2>Control repository</h2><div id="control-repo-details"></div></section>
 <section><h2>Components</h2>
 <table id="components"><thead><tr><th>Component</th><th>Status</th><th>Details</th><th>Last checked</th></tr></thead>
 <tbody id="component-rows"></tbody></table></section>
@@ -165,10 +169,12 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 <p id="queue-time"></p></section>
 <script>
 const statusPath = %q;
+const controlRepoName = %q;
 const error = document.getElementById('error');
 const events = document.getElementById('events');
 const queue = document.getElementById('queue');
 const components = document.getElementById('component-rows');
+const controlRepo = document.getElementById('control-repo-details');
 const starts = document.getElementById('starts');
 const authForm = document.getElementById('auth-form');
 const authTokenInput = document.getElementById('auth-token');
@@ -207,22 +213,45 @@ function linkOrText(text, url) {
   link.textContent = text;
   return link;
 }
+function stateElement(item) {
+  const state = document.createElement('span');
+  state.className = 'state state-' + item.state;
+  state.textContent = '\u25cf ' + (stateLabels[item.state] || item.state);
+  return state;
+}
+function paragraph(className, ...content) {
+  const element = document.createElement('p');
+  element.className = className;
+  element.append(...content);
+  return element;
+}
+function controlRepoDetails(item) {
+  if (!item) return [paragraph('muted', 'No information about the control repository.')];
+  const details = [];
+  if (item.summary) details.push(paragraph('repository', linkOrText(item.summary, item.url)));
+  if (item.version) {
+    const commit = document.createElement('code');
+    commit.title = item.version;
+    commit.append(linkOrText(item.version.slice(0, 12), item.version_url));
+    details.push(paragraph('', 'Commit in use: ', commit));
+  }
+  const state = paragraph('', stateElement(item));
+  if (item.checked_at) state.append(' \u00b7 last checked ', timeElement(item.checked_at));
+  if (item.last_online_at && item.state !== 'online') {
+    state.append(' \u00b7 last online ', timeElement(item.last_online_at));
+  }
+  details.push(state);
+  if (item.detail) details.push(paragraph('muted', item.detail));
+  return details;
+}
 function componentRows(items) {
   return items.map(item => {
     const row = document.createElement('tr');
     const cells = ['td', 'td', 'td', 'td'].map(name => document.createElement(name));
     const several = items.filter(other => other.name === item.name).length > 1;
     cells[0].textContent = item.label + (several && item.reporter ? ' (' + item.reporter + ')' : '');
-    const state = document.createElement('span');
-    state.className = 'state state-' + item.state;
-    state.textContent = '\u25cf ' + (stateLabels[item.state] || item.state);
-    cells[1].append(state);
+    cells[1].append(stateElement(item));
     cells[2].append(linkOrText(item.summary, item.url));
-    if (item.version) {
-      const version = document.createElement('p');
-      version.append('Version in use: ', linkOrText(item.version.slice(0, 12), item.version_url));
-      cells[2].append(version);
-    }
     if (item.detail) {
       const detail = document.createElement('p');
       detail.className = 'muted';
@@ -256,7 +285,9 @@ async function refresh() {
     authTokenInput.value = '';
     events.replaceChildren();
     queue.replaceChildren();
-    components.replaceChildren(...componentRows(stats.components || []));
+    const items = stats.components || [];
+    controlRepo.replaceChildren(...controlRepoDetails(items.find(item => item.name === controlRepoName)));
+    components.replaceChildren(...componentRows(items.filter(item => item.name !== controlRepoName)));
     starts.replaceChildren();
     for (const event of stats.events || []) {
       const item = document.createElement('li');
@@ -296,5 +327,5 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 30000);
-</script></main></body></html>`, tabs.basePath+StatusAPIPath)
+</script></main></body></html>`, tabs.basePath+StatusAPIPath, build.ComponentControlRepo)
 }
