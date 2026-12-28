@@ -105,12 +105,12 @@ func (s *Service) preparePromotion(ctx context.Context, repo Repository, run *Ru
 	if original.Repository != repo.ID || original.Commit != run.Commit {
 		return preparedRun{}, refusePromotion("run %s built another commit", original.ID)
 	}
+	if err := s.Git.EnsureCommit(ctx, repo.URL, run.Commit); err != nil {
+		return preparedRun{}, fmt.Errorf("ensure the promoted commit is available: %w", err)
+	}
 	policy, err := s.promotionPolicy(ctx, repo, *run)
 	if err != nil {
 		return preparedRun{}, err
-	}
-	if err := s.Git.EnsureCommit(ctx, repo.URL, run.Commit); err != nil {
-		return preparedRun{}, fmt.Errorf("ensure the promoted commit is available: %w", err)
 	}
 	prepared, err := s.prepare(ctx, repo, *run)
 	if err != nil {

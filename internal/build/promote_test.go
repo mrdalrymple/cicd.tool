@@ -443,3 +443,35 @@ func TestStagesThatRunAgain(t *testing.T) {
 		}
 	}
 }
+
+// A server that crashes leaves a promotion's stage recorded. The job comes back
+// to a new run that keeps the finished stages, and never picks the stage up.
+func TestCrashedPromotionStartsANewRun(t *testing.T) {
+	f := newPromoteFixture(t, releasePipeline)
+	built := f.trigger(t)
+	f.docker.fail = "pack"
+	first, err := f.promote(context.Background(), built.ID)
+	if err == nil {
+		t.Fatal("the promotion succeeded")
+	}
+	first.Status, first.Failure = "running", nil
+	f.store.runs[first.ID] = first
+	stage := f.store.history[first.ID]["installer"]
+	stage.Status = "running"
+	f.store.history[first.ID]["installer"] = stage
+	f.store.detached = []DetachedStage{{RunID: first.ID, Stage: "installer", EventID: job, Handle: "handle"}}
+
+	f.docker.fail, f.docker.runs = "", nil
+	second, err := f.service.TriggerRequest(context.Background(), TriggerRequest{
+		RepositoryURL: f.repo.URL, Commit: f.commit, Promotion: "release", PromotedRun: built.ID, EventID: job, Returns: true,
+	})
+	if err != nil || second.ID == first.ID {
+		t.Fatalf("second run = %+v, %v", second, err)
+	}
+	if got := f.store.runs[first.ID].Status; got != StatusInterrupted || len(f.store.detached) != 0 {
+		t.Errorf("the crashed run is %s with records %v", got, f.store.detached)
+	}
+	if want := []string{"pack", "sign"}; !slices.Equal(f.docker.runs, want) {
+		t.Errorf("ran %v, want %v", f.docker.runs, want)
+	}
+}
