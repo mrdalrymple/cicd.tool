@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -34,58 +35,177 @@ var mirrorLocks sync.Map
 
 var _ build.RepositoryGit = (*Git)(nil)
 
+// How long a check of a repository may take. A repository that hangs must not
+// hold up the checks of the others for ever.
+const (
+	listTimeout  = time.Minute
+	fetchTimeout = 10 * time.Minute
+	cloneTimeout = time.Hour
+)
+
+// Refresh fetches a repository and reads its branches and default branch.
 func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Repository, error) {
 	mirror, err := g.mirrorPath(repositoryURL)
 	if err != nil {
 		return build.Repository{}, err
 	}
-
 	unlock := lockMirror(mirror)
 	defer unlock()
-
-	if err := os.MkdirAll(g.Root, 0o700); err != nil {
-		return build.Repository{}, fmt.Errorf("create Git cache directory: %w", err)
+	if exists, err := mirrorExists(mirror); err != nil {
+		return build.Repository{}, err
+	} else if !exists {
+		err = g.cloneMirror(ctx, mirror, repositoryURL)
+		if err != nil {
+			return build.Repository{}, err
+		}
+	} else if err := g.fetchMirror(ctx, mirror, repositoryURL); err != nil {
+		return build.Repository{}, err
 	}
-	if _, err := os.Stat(mirror); os.IsNotExist(err) {
-		if output, cloneErr := g.remote(ctx, repositoryURL, "clone", "--mirror", "--quiet", repositoryURL, mirror); cloneErr != nil {
-			return build.Repository{}, fmt.Errorf("clone repository: %w: %s", cloneErr, strings.TrimSpace(string(output)))
-		}
-	} else if err != nil {
-		return build.Repository{}, fmt.Errorf("inspect Git mirror: %w", err)
-	} else {
-		remote, remoteErr := g.command(ctx, "--git-dir", mirror, "remote", "get-url", "origin")
-		if remoteErr != nil {
-			return build.Repository{}, fmt.Errorf("inspect Git mirror origin: %w: %s", remoteErr, strings.TrimSpace(string(remote)))
-		}
-		if strings.TrimSpace(string(remote)) != strings.TrimSpace(repositoryURL) {
-			return build.Repository{}, fmt.Errorf("Git mirror origin does not match repository URL")
-		}
-		if output, fetchErr := g.remote(ctx, repositoryURL, "--git-dir", mirror, "fetch", "--prune", "origin"); fetchErr != nil {
-			return build.Repository{}, fmt.Errorf("fetch repository refs: %w: %s", fetchErr, strings.TrimSpace(string(output)))
-		}
-	}
-
-	refs, err := g.command(ctx, "--git-dir", mirror, "for-each-ref",
-		"--format=%(refname:strip=2)%00%(objectname)", "refs/heads")
+	repository, err := g.readMirror(ctx, mirror, repositoryURL)
 	if err != nil {
-		return build.Repository{}, fmt.Errorf("inspect repository branches: %w: %s", err, strings.TrimSpace(string(refs)))
+		return build.Repository{}, err
 	}
 	// The mirror's own HEAD is fixed at clone time, so ask the remote.
 	head, err := g.remote(ctx, repositoryURL, "--git-dir", mirror, "ls-remote", "--symref", "origin", "HEAD")
 	if err != nil {
 		return build.Repository{}, fmt.Errorf("inspect repository default branch: %w: %s", err, strings.TrimSpace(string(head)))
 	}
-	repositoryID, fullName, err := repositoryIdentity(repositoryURL)
+	repository.DefaultBranch = symrefBranch(string(head))
+	return repository, nil
+}
+
+// Update is the cheap form of Refresh, for checking many repositories. It lists
+// the remote's branches and tags in one request, and fetches only when they
+// differ from the local copy. It does not ask for the default branch.
+func (g *Git) Update(ctx context.Context, repositoryURL string) (build.Repository, error) {
+	mirror, err := g.mirrorPath(repositoryURL)
 	if err != nil {
 		return build.Repository{}, err
 	}
-	repository := build.Repository{
-		DefaultBranch: symrefBranch(string(head)),
-		ID:            repositoryID,
-		URL:           strings.TrimSpace(repositoryURL),
-		FullName:      fullName,
-		UpdatedAt:     time.Now().UTC(),
+	exists, err := mirrorExists(mirror)
+	if err != nil {
+		return build.Repository{}, err
 	}
+	var remote map[string]string
+	if exists {
+		// Without the lock, so that a slow host does not hold up the pages.
+		listing, cancel := context.WithTimeout(ctx, listTimeout)
+		output, err := g.remote(listing, repositoryURL, "ls-remote", "--heads", "--tags", "--refs", "--", repositoryURL)
+		cancel()
+		if err != nil {
+			return build.Repository{}, fmt.Errorf("list repository refs: %w: %s", err, strings.TrimSpace(string(output)))
+		}
+		remote = parseRefs(string(output))
+	}
+	unlock := lockMirror(mirror)
+	defer unlock()
+	if !exists {
+		if exists, err = mirrorExists(mirror); err != nil {
+			return build.Repository{}, err
+		}
+	}
+	if !exists {
+		cloning, cancel := context.WithTimeout(ctx, cloneTimeout)
+		defer cancel()
+		if err := g.cloneMirror(cloning, mirror, repositoryURL); err != nil {
+			return build.Repository{}, err
+		}
+		return g.readMirror(ctx, mirror, repositoryURL)
+	}
+	output, err := g.command(ctx, "--git-dir", mirror, "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads", "refs/tags")
+	if err != nil {
+		return build.Repository{}, fmt.Errorf("list local refs: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if !maps.Equal(remote, parseRefs(string(output))) {
+		fetching, cancel := context.WithTimeout(ctx, fetchTimeout)
+		defer cancel()
+		if err := g.fetchMirror(fetching, mirror, repositoryURL); err != nil {
+			return build.Repository{}, err
+		}
+	}
+	return g.readMirror(ctx, mirror, repositoryURL)
+}
+
+// parseRefs reads "<object><tab><ref>" lines. Git may print warnings between
+// them, which are skipped.
+func parseRefs(output string) map[string]string {
+	refs := map[string]string{}
+	for _, line := range strings.Split(output, "\n") {
+		object, ref, found := strings.Cut(strings.TrimRight(line, "\r"), "\t")
+		if found && strings.HasPrefix(ref, "refs/") {
+			refs[ref] = object
+		}
+	}
+	return refs
+}
+
+func mirrorExists(mirror string) (bool, error) {
+	_, err := os.Stat(mirror)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect Git mirror: %w", err)
+	}
+	return true, nil
+}
+
+// cloneMirror clones next to the mirror's place and then moves the clone there,
+// so that one cut short, for example by stopping the server, is not taken for a
+// mirror.
+func (g *Git) cloneMirror(ctx context.Context, mirror, repositoryURL string) (returnErr error) {
+	if err := os.MkdirAll(g.Root, 0o700); err != nil {
+		return fmt.Errorf("create Git cache directory: %w", err)
+	}
+	partial, err := os.MkdirTemp(g.Root, "cloning-")
+	if err != nil {
+		return fmt.Errorf("create Git clone directory: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(partial); err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("remove Git clone directory: %w", err))
+		}
+	}()
+	clone := filepath.Join(partial, "mirror")
+	if output, err := g.remote(ctx, repositoryURL, "clone", "--mirror", "--quiet", repositoryURL, clone); err != nil {
+		return fmt.Errorf("clone repository: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if err := os.Rename(clone, mirror); err != nil {
+		// Another process may have cloned it meanwhile.
+		if exists, statErr := mirrorExists(mirror); statErr == nil && exists {
+			return nil
+		}
+		return fmt.Errorf("put Git mirror in place: %w", err)
+	}
+	return nil
+}
+
+func (g *Git) fetchMirror(ctx context.Context, mirror, repositoryURL string) error {
+	remote, err := g.command(ctx, "--git-dir", mirror, "remote", "get-url", "origin")
+	if err != nil {
+		return fmt.Errorf("inspect Git mirror origin: %w: %s", err, strings.TrimSpace(string(remote)))
+	}
+	if strings.TrimSpace(string(remote)) != strings.TrimSpace(repositoryURL) {
+		return fmt.Errorf("Git mirror origin does not match repository URL")
+	}
+	if output, err := g.remote(ctx, repositoryURL, "--git-dir", mirror, "fetch", "--prune", "origin"); err != nil {
+		return fmt.Errorf("fetch repository refs: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+// readMirror returns a repository with the branches of its mirror.
+func (g *Git) readMirror(ctx context.Context, mirror, repositoryURL string) (build.Repository, error) {
+	refs, err := g.command(ctx, "--git-dir", mirror, "for-each-ref",
+		"--format=%(refname:strip=2)%00%(objectname)", "refs/heads")
+	if err != nil {
+		return build.Repository{}, fmt.Errorf("inspect repository branches: %w: %s", err, strings.TrimSpace(string(refs)))
+	}
+	repository, err := Describe(repositoryURL)
+	if err != nil {
+		return build.Repository{}, err
+	}
+	repository.UpdatedAt = time.Now().UTC()
 	for _, line := range strings.Split(strings.TrimSpace(string(refs)), "\n") {
 		if line == "" {
 			continue
@@ -97,6 +217,12 @@ func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Reposito
 		repository.Branches = append(repository.Branches, build.Branch{Name: name, Head: head})
 	}
 	return repository, nil
+}
+
+// Describe returns what a repository's URL alone says about it.
+func Describe(repositoryURL string) (build.Repository, error) {
+	id, fullName, err := repositoryIdentity(repositoryURL)
+	return build.Repository{ID: id, URL: strings.TrimSpace(repositoryURL), FullName: fullName}, err
 }
 
 // ResolveRef refreshes the repository mirror and resolves a branch, tag, HEAD,
@@ -372,7 +498,13 @@ func (g *Git) run(ctx context.Context, env []string, args ...string) ([]byte, er
 	if env != nil {
 		command.Env = env
 	}
-	return command.CombinedOutput()
+	// Helpers that Git started may outlive it and keep the output open.
+	command.WaitDelay = 5 * time.Second
+	output, err := command.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+		err = nil // Git itself succeeded
+	}
+	return output, err
 }
 
 // remote runs a Git command that talks to the repository's remote, giving it

@@ -249,3 +249,58 @@ func TestResolveRefAcceptsBranchTagHeadAndAbbreviatedSHA(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateFetchesOnlyWhatChanged(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	remote, working := filepath.Join(root, "remote.git"), filepath.Join(root, "working")
+	runGit(t, root, "init", "--bare", "--quiet", "-b", "main", remote)
+	runGit(t, root, "clone", "--quiet", remote, working)
+	runGit(t, working, "config", "user.name", "Test")
+	runGit(t, working, "config", "user.email", "test@example.com")
+	push := func(refs ...string) {
+		t.Helper()
+		runGit(t, working, "commit", "--allow-empty", "--quiet", "-m", "change")
+		runGit(t, working, append([]string{"push", "--quiet", "origin"}, refs...)...)
+	}
+	push("HEAD:refs/heads/main")
+	git := &Git{Root: filepath.Join(root, "mirrors")}
+	mirror, err := git.mirrorPath(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// FETCH_HEAD tells whether Git fetched.
+	update := func(wantFetch bool, wantBranches int) {
+		t.Helper()
+		if err := os.RemoveAll(filepath.Join(mirror, "FETCH_HEAD")); err != nil {
+			t.Fatal(err)
+		}
+		repository, err := git.Update(ctx, remote)
+		if err != nil || len(repository.Branches) != wantBranches || repository.ID == "" {
+			t.Fatalf("repository = %+v, %v; want %d branches", repository, err, wantBranches)
+		}
+		if _, err := os.Stat(filepath.Join(mirror, "FETCH_HEAD")); (err == nil) != wantFetch {
+			t.Errorf("fetched = %v, want %v", err == nil, wantFetch)
+		}
+	}
+	update(false, 1) // cloned
+	update(false, 1)
+	push("HEAD:refs/heads/main", "HEAD:refs/heads/side")
+	update(true, 2)
+	update(false, 2)
+	runGit(t, working, "tag", "-a", "v1", "-m", "note")
+	runGit(t, working, "push", "--quiet", "origin", "v1")
+	update(true, 2)
+	update(false, 2) // an annotated tag is not a difference every time
+	runGit(t, working, "push", "--quiet", "origin", ":side", ":v1")
+	update(true, 1)
+	update(false, 1)
+
+	// A clone that failed leaves nothing that looks like a repository.
+	if _, err := git.Update(ctx, filepath.Join(root, "missing.git")); err == nil {
+		t.Error("a missing repository was cloned")
+	}
+	if entries, err := os.ReadDir(git.Root); err != nil || len(entries) != 1 {
+		t.Errorf("mirrors = %v, %v; want one", entries, err)
+	}
+}
