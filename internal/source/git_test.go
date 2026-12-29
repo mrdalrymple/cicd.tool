@@ -304,3 +304,15 @@ func TestUpdateFetchesOnlyWhatChanged(t *testing.T) {
 		t.Errorf("mirrors = %v, %v; want one", entries, err)
 	}
 }
+
+func TestEnsureCommitClonesWhatNothingFetchedYet(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote")
+	runGit(t, root, "init", "--quiet", "-b", "main", remote)
+	runGit(t, remote, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "--quiet", "-m", "one")
+	commit := strings.TrimSpace(runGit(t, remote, "rev-parse", "HEAD"))
+	git := &Git{Root: filepath.Join(root, "mirrors")}
+	if err := git.EnsureCommit(context.Background(), remote, commit); err != nil {
+		t.Fatal(err)
+	}
+}

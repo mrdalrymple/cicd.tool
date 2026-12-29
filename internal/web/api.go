@@ -431,6 +431,8 @@ func (h Handler) enqueue(writer http.ResponseWriter, request *http.Request, trig
 		status := http.StatusInternalServerError
 		if errors.Is(err, build.ErrQueueFull) {
 			status = http.StatusServiceUnavailable
+		} else if errors.Is(err, build.ErrNotRegistered) {
+			status = http.StatusUnprocessableEntity
 		} else {
 			var validationErr *build.PipelineValidationError
 			if errors.As(err, &validationErr) {

@@ -100,3 +100,24 @@ func (s *Store) PushQueued(ctx context.Context, repositoryURL, ref, commit strin
 	}
 	return queued, nil
 }
+
+// RegisteredURL returns the URL a repository is registered with, which may be
+// written in another way than the given one, or "" when it is not registered.
+func (s *Store) RegisteredURL(ctx context.Context, repositoryURL string) (string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT url FROM repository_checks`)
+	if err != nil {
+		return "", fmt.Errorf("list registered repositories: %w", err)
+	}
+	defer rows.Close()
+	key := repositoryKey(repositoryURL)
+	for rows.Next() {
+		var url string
+		if err := rows.Scan(&url); err != nil {
+			return "", fmt.Errorf("read registered repository: %w", err)
+		}
+		if repositoryKey(url) == key {
+			return url, nil
+		}
+	}
+	return "", rows.Err()
+}

@@ -416,3 +416,44 @@ func TestANewPatternAsksForACheckOnce(t *testing.T) {
 	}
 	f.expect("b1.6", release.StatusExisting, "")
 }
+
+// hangingPromoter does not answer about one commit until it is released.
+type hangingPromoter struct {
+	*fixture
+	asked, release chan struct{}
+}
+
+func (p hangingPromoter) ReleaseVersion(ctx context.Context, url, commit, promotion string) (string, error) {
+	close(p.asked)
+	<-p.release
+	return p.fixture.ReleaseVersion(ctx, url, commit, promotion)
+}
+
+func TestAHangingRemoteDoesNotHoldUpChecks(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	f.check()
+	f.push("v1.7", "7", "7")
+	promoter := hangingPromoter{f, make(chan struct{}), make(chan struct{})}
+	f.Promoter = promoter
+	if err := f.Checked(ctx, repoURL); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() { done <- f.Check(ctx) }()
+	<-promoter.asked
+	checked := make(chan error)
+	go func() { checked <- f.Checked(ctx, repoURL) }()
+	select {
+	case err := <-checked:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the check waits for the hanging one")
+	}
+	close(promoter.release)
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}

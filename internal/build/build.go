@@ -24,6 +24,10 @@ import (
 
 var ErrQueueFull = errors.New("build queue is full")
 
+// ErrNotRegistered means that the control repo does not list a repository, so
+// nothing may build it.
+var ErrNotRegistered = errors.New("the repository is not registered in the control repo")
+
 // ErrInfrastructureUnavailable means a build could not start because the
 // infrastructure it needs is not reachable. Nothing ran and no run is recorded.
 var ErrInfrastructureUnavailable = errors.New("build infrastructure is unavailable")

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,8 +36,8 @@ var mirrorLocks sync.Map
 
 var _ build.RepositoryGit = (*Git)(nil)
 
-// How long a check of a repository may take. A repository that hangs must not
-// hold up the checks of the others for ever.
+// How long Git may talk to a remote. One that hangs must not hold up the checks
+// and releases of other repositories for ever.
 const (
 	listTimeout  = time.Minute
 	fetchTimeout = 10 * time.Minute
@@ -89,9 +90,7 @@ func (g *Git) Update(ctx context.Context, repositoryURL string) (build.Repositor
 	var remote map[string]string
 	if exists {
 		// Without the lock, so that a slow host does not hold up the pages.
-		listing, cancel := context.WithTimeout(ctx, listTimeout)
-		output, err := g.remote(listing, repositoryURL, "ls-remote", "--heads", "--tags", "--refs", "--", repositoryURL)
-		cancel()
+		output, err := g.remote(ctx, repositoryURL, "ls-remote", "--heads", "--tags", "--refs", "--", repositoryURL)
 		if err != nil {
 			return build.Repository{}, fmt.Errorf("list repository refs: %w: %s", err, strings.TrimSpace(string(output)))
 		}
@@ -105,9 +104,7 @@ func (g *Git) Update(ctx context.Context, repositoryURL string) (build.Repositor
 		}
 	}
 	if !exists {
-		cloning, cancel := context.WithTimeout(ctx, cloneTimeout)
-		defer cancel()
-		if err := g.cloneMirror(cloning, mirror, repositoryURL); err != nil {
+		if err := g.cloneMirror(ctx, mirror, repositoryURL); err != nil {
 			return build.Repository{}, err
 		}
 		return g.readMirror(ctx, mirror, repositoryURL)
@@ -117,9 +114,7 @@ func (g *Git) Update(ctx context.Context, repositoryURL string) (build.Repositor
 		return build.Repository{}, fmt.Errorf("list local refs: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	if !maps.Equal(remote, parseRefs(string(output))) {
-		fetching, cancel := context.WithTimeout(ctx, fetchTimeout)
-		defer cancel()
-		if err := g.fetchMirror(fetching, mirror, repositoryURL); err != nil {
+		if err := g.fetchMirror(ctx, mirror, repositoryURL); err != nil {
 			return build.Repository{}, err
 		}
 	}
@@ -266,6 +261,14 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 	unlock := lockMirror(mirror)
 	defer unlock()
 
+	// A webhook may come before anything else needed the repository.
+	if exists, err := mirrorExists(mirror); err != nil {
+		return err
+	} else if !exists {
+		if err := g.cloneMirror(ctx, mirror, repositoryURL); err != nil {
+			return err
+		}
+	}
 	if _, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err == nil {
 		return nil
 	}
@@ -510,6 +513,14 @@ func (g *Git) run(ctx context.Context, env []string, args ...string) ([]byte, er
 // remote runs a Git command that talks to the repository's remote, giving it
 // the configured credential when there is one.
 func (g *Git) remote(ctx context.Context, repositoryURL string, args ...string) ([]byte, error) {
+	timeout := fetchTimeout
+	if slices.Contains(args, "clone") {
+		timeout = cloneTimeout
+	} else if slices.Contains(args, "ls-remote") {
+		timeout = listTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if g.Authorization == nil {
 		return g.run(ctx, nil, args...)
 	}

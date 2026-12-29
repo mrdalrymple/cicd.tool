@@ -277,6 +277,9 @@ func prepareServe(
 		}
 	}
 
+	if webhookSkipped && options.checkInterval() == 0 && options.components["poll"] {
+		return servePlan{}, fmt.Errorf("--poll-interval 0 turns the regular checks off, but webhooks do not work either, so no change would be noticed: %w", webhookReason)
+	}
 	if webhookSkipped {
 		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); regular checks will continue. Name the webhook secret under internal_credentials.webhook_secret in the control repo to enable webhooks.\n", webhookReason)
 	}

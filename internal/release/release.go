@@ -116,8 +116,10 @@ type Releaser struct {
 	Log        io.Writer
 	Now        func() time.Time
 
-	mu sync.Mutex
-	// notBefore puts off checks that read from the remote.
+	// observing has a lock for each repository, held from reading its tags until
+	// they are recorded. One that hangs must not hold up the others.
+	observing sync.Map
+	// Only Check uses these. notBefore puts off checks that read from the remote.
 	notBefore map[string]time.Time
 	// asked is the patterns that a check of their repository was asked for.
 	asked map[string]bool
@@ -154,10 +156,9 @@ func (r *Releaser) Run(ctx context.Context) error {
 }
 
 // Check acts on the tags that are waiting. It reads only the database, so it is
-// cheap however many repositories there are.
+// cheap however many repositories there are. It must not run twice at once. It
+// takes no lock: a tag that changed meanwhile is not saved.
 func (r *Releaser) Check(ctx context.Context) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	repositories, err := r.Store.Repositories(ctx)
 	if err != nil {
 		return err
@@ -189,8 +190,7 @@ func (r *Releaser) Check(ctx context.Context) error {
 // Checked records the tags of a repository whose local copy was just brought up
 // to date. Check acts on them.
 func (r *Releaser) Checked(ctx context.Context, repositoryURL string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.lock(repositoryURL)()
 	if err := r.observe(ctx, repositoryURL); err != nil {
 		return fmt.Errorf("look at release tags: %w", err)
 	}
@@ -245,8 +245,6 @@ func (r *Releaser) patterns(ctx context.Context, repositoryURL string) (map[stri
 // Pushed handles the Git host's notice that a tag was pushed or deleted. Check
 // acts on what it records.
 func (r *Releaser) Pushed(ctx context.Context, repositoryURL, name string, deleted bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	repositories, err := r.Store.Repositories(ctx)
 	if err != nil {
 		return err
@@ -258,8 +256,9 @@ func (r *Releaser) Pushed(ctx context.Context, repositoryURL, name string, delet
 		}
 	}
 	if repo.URL == "" {
-		return fmt.Errorf("repository %s is not registered", repositoryURL)
+		return fmt.Errorf("%s: %w", repositoryURL, build.ErrNotRegistered)
 	}
+	defer r.lock(repo.URL)()
 	if deleted {
 		// The tag may be back already, which the fetch below would not show.
 		if err := r.change(ctx, repo.URL, name, func(tag *Tag) { tag.Status, tag.Detail = StatusDeleted, "" }); err != nil {
@@ -278,6 +277,13 @@ func (r *Releaser) Pushed(ctx context.Context, repositoryURL, name string, delet
 			tag.Status = StatusWaiting
 		}
 	})
+}
+
+func (r *Releaser) lock(repositoryURL string) (unlock func()) {
+	value, _ := r.observing.LoadOrStore(build.NormalizeRepositoryURL(repositoryURL), &sync.Mutex{})
+	mutex := value.(*sync.Mutex)
+	mutex.Lock()
+	return mutex.Unlock
 }
 
 func (r *Releaser) refresh(ctx context.Context, repositoryURL string) error {

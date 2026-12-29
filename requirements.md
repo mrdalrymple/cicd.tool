@@ -110,6 +110,7 @@ It must stay cheap with thousands of repositories.
 - **Defaults:** Every hour when webhooks are received, and every 5 minutes otherwise. A server that only receives webhooks does the hourly check too, unless it is switched off with an interval of `0`.
 - **Startup does not wait for repositories:** The server syncs the control repo, records which repositories are registered, and starts serving, without contacting any target repository. A new repository is listed at once; its branches appear after its first check, or when someone opens it. A push to the control repo does the same instead of fetching every repository.
 - **After a start:** The first round begins right away in the background, so changes pushed while the server was down are found. It is not spread over the interval, but runs through the repositories a few at a time. A new repository, or one with a new release tag pattern, does not wait for its turn either.
+- **Pushes of unknown repositories:** A webhook for a repository the control repo does not list is refused. The first push to a listed one that nothing fetched yet clones it.
 - **Failures:** A repository that cannot be reached is reported and tried again in the next round. It does not stop the server from starting or hold up the others.
 
 ### Execution and Docker

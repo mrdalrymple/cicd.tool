@@ -248,3 +248,32 @@ func TestTagPushesReleaseInsteadOfBuilding(t *testing.T) {
 		t.Errorf("told %q and queued %d builds, want %q and none", told, len(queue.requests), want)
 	}
 }
+
+type queueFunc func(context.Context, build.TriggerRequest) error
+
+func (f queueFunc) EnqueueBuild(ctx context.Context, request build.TriggerRequest, _ int) (bool, error) {
+	err := f(ctx, request)
+	return err == nil, err
+}
+
+func TestAPushOutlivesTheRequest(t *testing.T) {
+	body := `{"ref":"refs/heads/main","after":"` + strings.Repeat("a", 40) + `","repository":{"clone_url":"https://github.com/acme/tool.git"}}`
+	for _, want := range []struct {
+		err    error
+		status int
+	}{{nil, http.StatusAccepted}, {build.ErrNotRegistered, http.StatusUnprocessableEntity}} {
+		handler := WebhookHandler{Secret: "secret", QueueLimit: 20, Store: &deliveryStore{seen: map[string]bool{}},
+			Queue: queueFunc(func(ctx context.Context, _ build.TriggerRequest) error { return errors.Join(ctx.Err(), want.err) })}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // GitHub hung up
+		request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body)).WithContext(ctx)
+		request.Header.Set("X-GitHub-Event", "push")
+		request.Header.Set("X-GitHub-Delivery", "delivery")
+		request.Header.Set("X-Hub-Signature-256", sign("secret", []byte(body)))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want.status {
+			t.Errorf("status = %d: %s; want %d", response.Code, response.Body, want.status)
+		}
+	}
+}

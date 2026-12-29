@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"app/internal/build"
 )
@@ -39,6 +40,10 @@ type WebhookHandler struct {
 	// tag builds nothing by itself, but may release a build.
 	OnTag func(ctx context.Context, repositoryURL, tag string, deleted bool) error
 }
+
+// handlingTimeout is long, because the first push to a repository may have to
+// clone it.
+const handlingTimeout = time.Hour
 
 func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodPost {
@@ -119,11 +124,18 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 	}
+	// GitHub stops waiting after ten seconds, which must not lose the push.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), handlingTimeout)
+	defer cancel()
 	if isTag {
 		// Handling a tag again changes nothing, so deliveries need no record.
 		if h.OnTag != nil {
-			if err := h.OnTag(request.Context(), payload.Repo.CloneURL, tag, payload.Deleted); err != nil {
-				http.Error(writer, fmt.Sprintf("handle tag %s: %v", tag, err), http.StatusInternalServerError)
+			if err := h.OnTag(ctx, payload.Repo.CloneURL, tag, payload.Deleted); err != nil {
+				status := http.StatusInternalServerError
+				if errors.Is(err, build.ErrNotRegistered) {
+					status = http.StatusUnprocessableEntity
+				}
+				http.Error(writer, fmt.Sprintf("handle tag %s: %v", tag, err), status)
 				return
 			}
 		}
@@ -134,7 +146,7 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		http.Error(writer, "target repository trigger is not configured", http.StatusInternalServerError)
 		return
 	}
-	_, err = h.Queue.EnqueueBuild(request.Context(), build.TriggerRequest{
+	_, err = h.Queue.EnqueueBuild(ctx, build.TriggerRequest{
 		RepositoryURL: payload.Repo.CloneURL,
 		Ref:           payload.Ref,
 		Commit:        payload.After,
@@ -148,7 +160,7 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		} else {
 			status := http.StatusInternalServerError
 			var validationErr *build.PipelineValidationError
-			if errors.As(err, &validationErr) {
+			if errors.As(err, &validationErr) || errors.Is(err, build.ErrNotRegistered) {
 				status = http.StatusUnprocessableEntity
 			}
 			http.Error(writer, fmt.Sprintf("enqueue webhook build: %v", err), status)
