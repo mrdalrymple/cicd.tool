@@ -35,6 +35,8 @@ type RepositorySettings struct {
 	Use []string `yaml:"use,omitempty"`
 	// Certificates belong to this repository only.
 	Certificates map[string]Certificate `yaml:"certificates,omitempty"`
+	// Promotions are this repository's changes to the shared promotions.
+	Promotions map[string]RepositoryPromotion `yaml:"promotions,omitempty"`
 }
 
 // Signer is a container that signs files, and how to run it.
@@ -136,6 +138,14 @@ func (s Settings) ValidateRepository(repository RepositorySettings, checkCredent
 		if slices.Contains(repository.Use[:index], id) {
 			return fmt.Errorf("signing.use lists %q more than once", id)
 		}
+	}
+	for _, name := range sortedKeys(repository.Promotions) {
+		if _, defined := s.Promotions[name]; !defined {
+			return fmt.Errorf("signing.promotions: %q is not defined under the top-level signing.promotions", name)
+		}
+	}
+	if err := s.validateTags(repository); err != nil {
+		return err
 	}
 	return s.validateCertificates("signing.certificates", repository.Certificates, checkCredential)
 }

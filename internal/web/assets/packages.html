@@ -129,7 +129,11 @@ function showVersion(data) {
     from.append(link(packagePath(data.name, origin.entry), origin.entry), ', published by ',
       link('__BASE_PATH__/runs/' + encodeURIComponent(origin.run_id), 'build ' + origin.run_id), '; promoted by ',
       link('__BASE_PATH__/runs/' + encodeURIComponent(origin.promotion_run_id), 'run ' + origin.promotion_run_id),
-      ' on ' + when(origin.promoted_at) + (origin.trigger ? ' (trigger: ' + origin.trigger + ')' : ''));
+      ' on ' + when(origin.promoted_at) + (origin.tag ? ', started by tag ' + origin.tag :
+        origin.trigger ? ' (trigger: ' + origin.trigger + ')' : ''));
+    if (origin.tag_state === 'deleted') from.append(element('p', 'metadata', 'The tag has since been deleted. The release stays as it is.'));
+    if (origin.tag_state === 'moved') from.append(element('p', 'metadata',
+      'The tag now points at commit ' + shortSHA(origin.tag_commit) + '. The release stays as it is.'));
     field('Promoted from', from);
   }
   const versionURL = '__BASE_PATH__/api/packages/' + data.name + '/versions/' + encodeURIComponent(data.version);

@@ -161,6 +161,7 @@ func (f *promoteFixture) promote(ctx context.Context, runID string) (Run, error)
 	if err != nil {
 		return Run{}, err
 	}
+	request.Ref = "refs/tags/v1.4.12.7"
 	f.docker.runs = nil
 	return f.service.TriggerRequest(ctx, request)
 }
@@ -220,7 +221,7 @@ func TestPromotionRunsOnlyWhatSigningChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	ordinary := f.published(built.ID)[0]
-	if origin := entry.PromotedFrom[0]; entry.Profile != "production" || entry.RunID != run.ID || origin.RunID != built.ID ||
+	if origin := entry.PromotedFrom[0]; entry.Profile != "production" || entry.RunID != run.ID || origin.RunID != built.ID || origin.Tag != "v1.4.12.7" ||
 		origin.Entry != packagestore.EntryName(ordinary.Commit, ordinary.Digest, ordinary.Profile) {
 		t.Errorf("released entry = %+v", entry.Manifest)
 	}

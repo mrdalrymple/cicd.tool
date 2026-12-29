@@ -28,6 +28,7 @@ import (
 	"app/internal/packagestore"
 	"app/internal/polling"
 	"app/internal/product"
+	"app/internal/release"
 	"app/internal/source"
 	"app/internal/web"
 )
@@ -282,7 +283,22 @@ func prepareServe(
 	if webhookSkipped {
 		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); polling will continue. Name the webhook secret under internal_credentials.webhook_secret in the control repo to enable webhooks.\n", webhookReason)
 	}
-	plan := servePlan{mux: serveMux(options, cfg, store, queue, repositoryGit, controlRepository, workspace, lookup, authToken, duplicateWarningOutput)}
+	var releaser *release.Releaser
+	if options.components["poll"] || options.components["webhook"] {
+		// The components that notice pushes also notice release tags.
+		releaser = &release.Releaser{
+			Store: store, Git: repositoryGit, Settings: controlRepository, Queue: queue, QueueLimit: queueLimit(cfg), Log: out,
+			Promoter: &build.Service{
+				Workspace: workspace, Store: store, Git: repositoryGit, Signing: controlRepository,
+				Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+				Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
+			},
+		}
+	}
+	plan := servePlan{mux: serveMux(options, cfg, store, queue, repositoryGit, controlRepository, releaser, workspace, lookup, authToken, duplicateWarningOutput)}
+	if releaser != nil {
+		plan.runners = append(plan.runners, releaser.Run)
+	}
 
 	if options.components["ui"] {
 		fmt.Fprintf(out, "[ui] "+product.DisplayName+" local web UI: http://%s/\n", options.addr)
@@ -489,6 +505,7 @@ func serveMux(
 	queue *pipelineValidatingQueue,
 	repositoryGit *source.Git,
 	controlRepository *controlrepo.Repository,
+	releaser *release.Releaser,
 	workspace string,
 	lookup config.LookupEnv,
 	authToken string,
@@ -524,11 +541,7 @@ func serveMux(
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {
 			handler.Links = controlRepository
-			handler.Promotions = pagePromotions{control: controlRepository, Service: &build.Service{
-				Workspace: workspace, Store: store, Git: repositoryGit, Signing: controlRepository,
-				Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
-				Packages:  packagestore.Local{Root: cfg.PackageStoreDir()},
-			}}
+			handler.ReleaseTags = controlRepository
 		}
 		return handler
 	}
@@ -566,7 +579,7 @@ func serveMux(
 	if options.components["webhook"] {
 		webhookHandler = github.WebhookHandler{
 			Secret: options.webhookSecret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
-			ControlRepo: controlRepository,
+			ControlRepo: controlRepository, OnTag: releaser.Pushed,
 			OnControlRepoSync: func(ctx context.Context) error {
 				return refreshConfiguredRepositories(ctx, controlRepository, store, repositoryGit, out)
 			},

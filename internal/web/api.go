@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"mime"
 	"net/http"
+	"slices"
 	"strings"
 
 	"app/internal/build"
+	"app/internal/release"
 )
 
 func (h Handler) cancel(writer http.ResponseWriter, request *http.Request) {
@@ -353,43 +354,47 @@ func (h Handler) build(writer http.ResponseWriter, request *http.Request) {
 	h.enqueue(writer, request, triggerRequest)
 }
 
-// promote queues the promotion of a finished build, after checking that it can
-// be promoted, so that whoever asks learns at once why it cannot.
-func (h Handler) promote(writer http.ResponseWriter, request *http.Request) {
-	if h.Queue == nil || h.Promotions == nil {
-		http.Error(writer, "promotions are not configured", http.StatusNotImplemented)
-		return
-	}
-	// A page of another site can send a form to a local server, but not JSON
-	// under its own content type. A release deserves that much.
-	if media, _, err := mime.ParseMediaType(request.Header.Get("Content-Type")); err != nil || media != "application/json" {
-		http.Error(writer, "the request must be application/json", http.StatusUnsupportedMediaType)
-		return
-	}
+// releaseTags lists the release tags that did not become a release yet. The
+// ones that did are found on the packages they released.
+func (h Handler) releaseTags(writer http.ResponseWriter, request *http.Request) {
+	h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+		tags, err := h.Store.ReleaseTags(ctx, "")
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(tags, func(tag release.Tag) bool {
+			return tag.Status == release.StatusExisting || tag.Status == release.StatusReleased || tag.Status == release.StatusDeleted
+		}), nil
+	})
+}
+
+// retryReleaseTag tries a tag again. It needs no permission of its own: whoever
+// pushed the tag asked for the release.
+func (h Handler) retryReleaseTag(writer http.ResponseWriter, request *http.Request) {
 	var input struct {
-		RunID     string `json:"run_id"`
-		Promotion string `json:"promotion"`
+		RepositoryURL string `json:"repository_url"`
+		Promotion     string `json:"promotion"`
+		Tag           string `json:"tag"`
 	}
 	if err := json.NewDecoder(request.Body).Decode(&input); err != nil {
 		http.Error(writer, "invalid JSON request", http.StatusBadRequest)
 		return
 	}
-	if input.RunID == "" || input.Promotion == "" {
-		http.Error(writer, "run_id and promotion are required", http.StatusBadRequest)
+	if input.RepositoryURL == "" || input.Promotion == "" || input.Tag == "" {
+		http.Error(writer, "repository_url, promotion and tag are required", http.StatusBadRequest)
 		return
 	}
-	triggerRequest, err := h.Promotions.CheckPromotion(request.Context(), input.RunID, input.Promotion)
+	found, err := h.Store.RetryReleaseTag(request.Context(), input.RepositoryURL, input.Promotion, input.Tag)
+	h.Cache.forget()
 	if err != nil {
-		status := http.StatusInternalServerError
-		// The control repo not defining the certificate is also for the user to fix.
-		if errors.Is(err, build.ErrPromotionRefused) || errors.Is(err, build.ErrInfrastructureUnavailable) {
-			status = http.StatusUnprocessableEntity
-		}
-		http.Error(writer, err.Error(), status)
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	triggerRequest.Trigger = "web"
-	h.enqueue(writer, request, triggerRequest)
+	if !found {
+		http.Error(writer, "no refused or failed release tag of this name", http.StatusNotFound)
+		return
+	}
+	writer.WriteHeader(http.StatusAccepted)
 }
 
 func (h Handler) enqueue(writer http.ResponseWriter, request *http.Request, triggerRequest build.TriggerRequest) {

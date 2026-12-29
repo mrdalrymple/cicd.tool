@@ -27,6 +27,19 @@ func refusePromotion(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrPromotionRefused}, args...)...)
 }
 
+// UnreleasedDependenciesError refuses a promotion until the packages that the
+// build consumed are promoted.
+type UnreleasedDependenciesError struct {
+	Profile  string
+	Packages []string
+}
+
+func (e *UnreleasedDependenciesError) Error() string {
+	return fmt.Sprintf("%v: it was built with packages that have not been promoted to profile %q; promote these first: %s",
+		ErrPromotionRefused, e.Profile, strings.Join(e.Packages, ", "))
+}
+func (e *UnreleasedDependenciesError) Unwrap() error { return ErrPromotionRefused }
+
 // promotion is what a promotion run was prepared with.
 type promotion struct {
 	profile string
@@ -64,6 +77,23 @@ func (s *Service) CheckPromotion(ctx context.Context, runID, name string) (Trigg
 		return TriggerRequest{}, err
 	}
 	return TriggerRequest{RepositoryURL: repo.URL, Commit: original.Commit, Promotion: name, PromotedRun: original.ID}, nil
+}
+
+// ReleaseVersion returns the version of a commit, after checking that the
+// promotion accepts the commit. It needs no build, and reads only what the last
+// refresh of the repository brought.
+func (s *Service) ReleaseVersion(ctx context.Context, repositoryURL, commit, promotion string) (string, error) {
+	if err := s.Git.EnsureCommit(ctx, repositoryURL, commit); err != nil {
+		return "", err
+	}
+	if _, err := s.promotionPolicy(ctx, Repository{URL: repositoryURL}, Run{Commit: commit, Promotion: promotion}); err != nil {
+		return "", err
+	}
+	resolved, err := s.Git.BuildVersion(ctx, repositoryURL, commit)
+	if err != nil {
+		return "", err
+	}
+	return resolved.String(), nil
 }
 
 // promotable returns the build a run stands for: the run itself, or the one
@@ -178,7 +208,7 @@ func (s *Service) findOrigins(ctx context.Context, run Run, prepared preparedRun
 		if record.Role == PackagePublished {
 			origins[record.Package] = packagestore.Origin{
 				Entry: packagestore.EntryName(record.Commit, record.Digest, record.Profile), RunID: original.ID,
-				Promotion: run.ID, Trigger: run.Trigger,
+				Promotion: run.ID, Trigger: run.Trigger, Tag: run.Tag,
 			}
 		}
 	}
@@ -233,8 +263,7 @@ func (s *Service) releasedDependencies(ctx context.Context, prepared *preparedRu
 		changed[record.Alias] = entry.Digest != record.Digest
 	}
 	if len(missing) > 0 {
-		return nil, refusePromotion("it was built with packages that have not been promoted to profile %q; promote these first: %s",
-			prepared.promotion.profile, strings.Join(missing, ", "))
+		return nil, &UnreleasedDependenciesError{Profile: prepared.promotion.profile, Packages: missing}
 	}
 	for alias := range prepared.spec.Dependencies {
 		if _, found := prepared.dependencies[alias]; !found {

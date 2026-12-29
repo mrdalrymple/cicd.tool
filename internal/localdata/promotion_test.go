@@ -42,13 +42,13 @@ func TestPromotionsSurviveTheQueueAndTheRunRecord(t *testing.T) {
 	start := time.Unix(1000, 0).UTC()
 	for _, run := range []build.Run{
 		{ID: "built", Repository: "r", Commit: "one", Status: "succeeded", StartedAt: start, FinishedAt: start},
-		{ID: "released", Repository: "r", Commit: "one", Status: "failed", StartedAt: start.Add(time.Hour), FinishedAt: start.Add(time.Hour), Promotion: "release", PromotedRun: "built"},
+		{ID: "released", Repository: "r", Commit: "one", Status: "failed", StartedAt: start.Add(time.Hour), FinishedAt: start.Add(time.Hour), Promotion: "release", PromotedRun: "built", Tag: "v1"},
 	} {
 		if err := store.SaveRun(ctx, run); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if runs, err := store.Runs(ctx, "released"); err != nil || len(runs) != 1 || runs[0].Promotion != "release" || runs[0].PromotedRun != "built" {
+	if runs, err := store.Runs(ctx, "released"); err != nil || len(runs) != 1 || runs[0].Promotion != "release" || runs[0].PromotedRun != "built" || runs[0].Tag != "v1" {
 		t.Fatalf("recorded promotion = %+v, %v", runs, err)
 	}
 	if statuses, err := store.LatestRunStatuses(ctx, "r"); err != nil || statuses["one"] != "succeeded" {

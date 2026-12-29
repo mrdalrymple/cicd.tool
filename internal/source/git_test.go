@@ -11,6 +11,7 @@ import (
 
 	"app/internal/build"
 	"app/internal/product"
+	"app/internal/release"
 )
 
 func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
@@ -65,6 +66,34 @@ func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
 		if branches, err := git.BranchesContaining(context.Background(), remote, commit); err != nil || strings.Join(branches, " ") != want {
 			t.Errorf("branches containing %s = %v, %v; want %s", commit, branches, err, want)
 		}
+	}
+	tags := func() map[string]release.GitTag {
+		t.Helper()
+		if _, err := git.Refresh(context.Background(), remote); err != nil {
+			t.Fatal(err)
+		}
+		listed, err := git.Tags(context.Background(), remote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]release.GitTag{}
+		for _, tag := range listed {
+			byName[tag.Name] = tag
+		}
+		return byName
+	}
+	runGit(t, working, "tag", "light", firstCommit)
+	runGit(t, working, "tag", "-a", "noted", "-m", "note", firstCommit)
+	runGit(t, working, "tag", "tree", firstCommit+"^{tree}")
+	runGit(t, working, "push", "origin", "--tags")
+	before := tags()
+	if len(before) != 2 || before["light"].Commit != firstCommit || before["light"].Object != firstCommit ||
+		before["noted"].Commit != firstCommit || before["noted"].Object == firstCommit {
+		t.Errorf("tags = %+v", before)
+	}
+	runGit(t, working, "push", "--force", "origin", secondCommit+":refs/tags/noted", ":refs/tags/light")
+	if after := tags(); len(after) != 1 || after["noted"].Commit != secondCommit {
+		t.Errorf("after moving and deleting: %+v", after)
 	}
 	if len(repository.Branches) != 1 || repository.Branches[0].Head != secondCommit {
 		t.Fatalf("refreshed branch = %#v, want head %s", repository.Branches, secondCommit)

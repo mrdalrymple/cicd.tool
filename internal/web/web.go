@@ -8,6 +8,8 @@ import (
 
 	"app/internal/build"
 	"app/internal/packagestore"
+	"app/internal/release"
+	"app/internal/signing"
 	"app/internal/sourcelink"
 )
 
@@ -20,6 +22,8 @@ type Store interface {
 	Stages(context.Context, string) ([]build.StageRun, error)
 	StageLogs(context.Context, string, string) (map[string]string, bool, error)
 	RunPackages(context.Context, string) ([]build.RunPackage, error)
+	ReleaseTags(ctx context.Context, repositoryURL string) ([]release.Tag, error)
+	RetryReleaseTag(ctx context.Context, repositoryURL, promotion, tag string) (bool, error)
 	PackageConsumers(ctx context.Context, name, digest, commit, profile string, limit, offset int) ([]build.PackageConsumer, int, error)
 }
 
@@ -39,10 +43,9 @@ type Queue interface {
 	DismissBlockedBuild(context.Context, string, string) (bool, error)
 }
 
-// Promotions says which promotions exist, and whether a build can take one.
-type Promotions interface {
-	PromotionNames() ([]string, error)
-	CheckPromotion(ctx context.Context, runID, name string) (build.TriggerRequest, error)
+// ReleaseTags says which tags release a repository, by promotion.
+type ReleaseTags interface {
+	ReleaseTags(repositoryURL string) (map[string]signing.TagPattern, error)
 }
 
 // SourceLinks addresses commit pages on the services hosting repositories.
@@ -72,8 +75,9 @@ type Handler struct {
 	Policies PackagePolicies
 	// Conversions bounds the zips made for downloads at once; nil does not.
 	Conversions *packagestore.Limiter
-	// Promotions is optional; without it the pages offer no promotions.
-	Promotions Promotions
+	// ReleaseTags is optional; without it build pages do not say which tag
+	// releases a build.
+	ReleaseTags ReleaseTags
 	// Credentials is optional; without it the credentials page is not found.
 	Credentials Credentials
 	// ShowCredentials adds the credentials tab to a server that does not serve
@@ -178,8 +182,10 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		h.runDetail(writer, request)
 	case request.URL.Path == "/api/builds" && request.Method == http.MethodPost:
 		h.build(writer, request)
-	case request.URL.Path == "/api/promotions" && request.Method == http.MethodPost:
-		h.promote(writer, request)
+	case request.URL.Path == "/api/release-tags" && request.Method == http.MethodGet:
+		h.releaseTags(writer, request)
+	case request.URL.Path == "/api/release-tags/retry" && request.Method == http.MethodPost:
+		h.retryReleaseTag(writer, request)
 	case request.URL.Path == "/api/builds/blocked" && request.Method == http.MethodGet:
 		h.blockedBuilds(writer, request)
 	case request.URL.Path == "/api/builds/blocked/retry" && request.Method == http.MethodPost && h.Queue != nil:

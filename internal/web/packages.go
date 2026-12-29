@@ -18,6 +18,7 @@ import (
 	"app/internal/build"
 	"app/internal/packagestore"
 	"app/internal/pkgref"
+	"app/internal/release"
 )
 
 // Packages reads the package store, which is the source of truth for packages.
@@ -93,10 +94,44 @@ type versionDetail struct {
 	RunExists bool                `json:"run_exists"`
 	Files     []packagestore.File `json:"files"`
 	// PromotedFrom is what a released version was promoted from, and by what.
-	PromotedFrom []packagestore.Origin   `json:"promoted_from,omitempty"`
+	PromotedFrom []packageOrigin         `json:"promoted_from,omitempty"`
 	Consumers    []build.PackageConsumer `json:"consumers"`
 	Page         pageInfo                `json:"consumer_page"`
 	LinkError    string                  `json:"link_error,omitempty"`
+}
+
+// packageOrigin is where a released version came from.
+type packageOrigin struct {
+	packagestore.Origin
+	// TagState is "deleted" or "moved" when the tag that released the version no
+	// longer points at its commit, and TagCommit where a moved one points.
+	TagState  string `json:"tag_state,omitempty"`
+	TagCommit string `json:"tag_commit,omitempty"`
+}
+
+func (h Handler) packageOrigins(ctx context.Context, entry packagestore.Entry) ([]packageOrigin, error) {
+	var origins []packageOrigin
+	var tags []release.Tag
+	for _, from := range entry.PromotedFrom {
+		origin := packageOrigin{Origin: from}
+		if from.Tag != "" && tags == nil {
+			var err error
+			if tags, err = h.Store.ReleaseTags(ctx, entry.Repository); err != nil {
+				return nil, err
+			}
+		}
+		for _, tag := range tags {
+			switch {
+			case tag.Name != from.Tag:
+			case tag.Status == release.StatusDeleted:
+				origin.TagState = "deleted"
+			case tag.Commit != entry.Commit:
+				origin.TagState, origin.TagCommit = "moved", tag.Commit
+			}
+		}
+		origins = append(origins, origin)
+	}
+	return origins, nil
 }
 
 // labelsOf returns the labels pointing at an entry, in order.
@@ -246,7 +281,10 @@ func (h Handler) versionDetail(ctx context.Context, name, entryName string, page
 	detail := versionDetail{
 		packageVersion: h.packageVersion(entry, summary.Labels), LinkError: h.linkError(), Name: name, Repository: entry.Repository, RunID: entry.RunID,
 		Storage: cmp.Or(entry.Archive, packagestore.MethodNone),
-		Files:   entry.Files, PromotedFrom: entry.PromotedFrom, Page: pageInfo{Page: page, PageSize: pageSize},
+		Files:   entry.Files, Page: pageInfo{Page: page, PageSize: pageSize},
+	}
+	if detail.PromotedFrom, err = h.packageOrigins(ctx, entry); err != nil {
+		return nil, err
 	}
 	if entry.RunID != "" {
 		runs, err := h.Store.Runs(ctx, entry.RunID)

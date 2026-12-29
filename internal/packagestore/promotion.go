@@ -29,7 +29,10 @@ type Origin struct {
 	RunID     string `json:"run_id"`
 	Promotion string `json:"promotion_run_id"`
 	// Trigger says where the promotion was asked for, such as "web".
-	Trigger    string    `json:"trigger,omitempty"`
+	Trigger string `json:"trigger,omitempty"`
+	// Tag is the Git tag that asked for it, if one did. The tag may have been
+	// moved or deleted since.
+	Tag        string    `json:"tag,omitempty"`
 	PromotedAt time.Time `json:"promoted_at"`
 }
 

@@ -2,81 +2,94 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"app/internal/build"
+	"app/internal/packagestore"
+	"app/internal/release"
+	"app/internal/signing"
 )
 
-type testPromotions struct{ err error }
+type testReleaseTags struct{ err error }
 
-func (p testPromotions) PromotionNames() ([]string, error) { return []string{"production"}, p.err }
-func (p testPromotions) CheckPromotion(_ context.Context, runID, name string) (build.TriggerRequest, error) {
-	return build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool.git", Commit: "a", PromotedRun: runID, Promotion: name}, p.err
+func (p testReleaseTags) ReleaseTags(string) (map[string]signing.TagPattern, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return map[string]signing.TagPattern{"production": "v{version}"}, nil
 }
 
-func TestPromoteChecksThenQueues(t *testing.T) {
-	post := func(handler Handler, contentType, body string) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPost, "/api/promotions", strings.NewReader(body))
-		request.Header.Set("Content-Type", contentType)
+func TestReleaseTagsNeedingAttentionAreListedAndRetried(t *testing.T) {
+	handler := Handler{Store: testStore{}}
+	serve := func(method, path, body string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		handler.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(body)))
 		return response
 	}
-	const body, plain = `{"run_id":"run-1","promotion":"production"}`, "application/json"
-	queue := &testQueue{}
-	handler := Handler{Store: testStore{}, Queue: queue, Promotions: testPromotions{}}
-	if response := post(handler, plain, body); response.Code != http.StatusAccepted {
-		t.Fatalf("response = %d %s", response.Code, response.Body)
+	var tags []release.Tag
+	if err := json.Unmarshal(serve(http.MethodGet, "/api/release-tags", "").Body.Bytes(), &tags); err != nil ||
+		len(tags) != 2 || tags[0].Name != "v2" || tags[1].Name != "v4" {
+		t.Errorf("tags = %+v, %v", tags, err)
 	}
-	if got := queue.requests[0]; got.Promotion != "production" || got.PromotedRun != "run-1" || got.Trigger != "web" {
-		t.Errorf("queued %+v", got)
-	}
-	if response := post(handler, plain, body); response.Code != http.StatusConflict {
-		t.Errorf("while the commit's slot is taken: %d", response.Code)
-	}
-	// What a form on another site can send.
-	if response := post(handler, "text/plain", body); response.Code != http.StatusUnsupportedMediaType {
-		t.Errorf("a request that is not JSON: %d", response.Code)
-	}
-	for _, test := range []struct {
-		err  error
-		want int
-	}{
-		{fmt.Errorf("%w: not eligible", build.ErrPromotionRefused), http.StatusUnprocessableEntity},
-		{fmt.Errorf("%w: no certificate", build.ErrInfrastructureUnavailable), http.StatusUnprocessableEntity},
-		{errors.New("disk"), http.StatusInternalServerError},
-	} {
-		queue := &testQueue{}
-		response := post(Handler{Store: testStore{}, Queue: queue, Promotions: testPromotions{test.err}}, plain, body)
-		if response.Code != test.want || !strings.Contains(response.Body.String(), test.err.Error()) || len(queue.requests) != 0 {
-			t.Errorf("%v: %d %s, queued %d", test.err, response.Code, response.Body, len(queue.requests))
+	for tag, want := range map[string]int{"v2": http.StatusAccepted, "v1": http.StatusNotFound, "": http.StatusBadRequest} {
+		if got := serve(http.MethodPost, "/api/release-tags/retry", `{"repository_url":"r","promotion":"p","tag":"`+tag+`"}`).Code; got != want {
+			t.Errorf("retry of %q = %d, want %d", tag, got, want)
 		}
+	}
+	// Permission to release is the Git host's to give, so no page starts one.
+	if got := serve(http.MethodPost, "/api/promotions", `{"run_id":"run-1","promotion":"production"}`).Code; got != http.StatusNotFound {
+		t.Errorf("promoting over HTTP = %d", got)
 	}
 }
 
-func TestBuildDetailOffersPromotionsOnlyForBuilds(t *testing.T) {
-	handler := Handler{Store: testStore{}, Promotions: testPromotions{}}
+func TestBuildDetailNamesTheReleaseTag(t *testing.T) {
+	handler := Handler{Store: testStore{}, ReleaseTags: testReleaseTags{}}
 	for name, test := range map[string]struct {
 		run  build.Run
 		want int
 	}{
-		"succeeded": {build.Run{Status: "succeeded"}, 1},
-		"failed":    {build.Run{Status: "failed"}, 0},
-		"promotion": {build.Run{Status: "succeeded", Promotion: "production"}, 0},
+		"succeeded":   {build.Run{Status: "succeeded", Version: "1.0.0.4"}, 1},
+		"failed":      {build.Run{Status: "failed", Version: "1.0.0.4"}, 0},
+		"promotion":   {build.Run{Status: "succeeded", Version: "1.0.0.4", Promotion: "production"}, 0},
+		"unversioned": {build.Run{Status: "succeeded"}, 0},
 	} {
 		detail, err := handler.buildDetail(context.Background(), test.run, "https://github.com/acme/tool.git")
-		if err != nil || len(detail.Promotions) != test.want {
-			t.Errorf("%s: promotions = %v, %v", name, detail.Promotions, err)
+		if err != nil || len(detail.ReleaseTags) != test.want || test.want == 1 && detail.ReleaseTags[0].Tag != "v1.0.0.4" {
+			t.Errorf("%s: tags = %v, %v", name, detail.ReleaseTags, err)
 		}
 	}
 	// A control repo that cannot be read must not take the page down.
-	handler.Promotions = testPromotions{errors.New("bad yaml")}
-	if detail, err := handler.buildDetail(context.Background(), build.Run{Status: "succeeded"}, "x"); err != nil || detail.PromotionError != "bad yaml" {
+	handler.ReleaseTags = testReleaseTags{errors.New("bad yaml")}
+	if detail, err := handler.buildDetail(context.Background(), build.Run{Status: "succeeded", Version: "1"}, "x"); err != nil || detail.ReleaseTagError != "bad yaml" {
 		t.Errorf("detail = %+v, %v", detail, err)
+	}
+}
+
+type tagStore struct {
+	testStore
+	tag release.Tag
+}
+
+func (s tagStore) ReleaseTags(context.Context, string) ([]release.Tag, error) {
+	return []release.Tag{s.tag}, nil
+}
+
+func TestAPackageSaysWhatBecameOfItsTag(t *testing.T) {
+	entry := packagestore.Entry{}
+	entry.Commit, entry.PromotedFrom = "one", []packagestore.Origin{{Tag: "v1"}}
+	for want, tag := range map[string]release.Tag{
+		"":        {Name: "v1", Commit: "one", Status: release.StatusReleased},
+		"moved":   {Name: "v1", Commit: "two", Status: release.StatusRefused},
+		"deleted": {Name: "v1", Commit: "one", Status: release.StatusDeleted},
+	} {
+		origins, err := Handler{Store: tagStore{tag: tag}}.packageOrigins(context.Background(), entry)
+		if err != nil || origins[0].TagState != want {
+			t.Errorf("%+v: origins = %+v, %v; want %q", tag, origins, err, want)
+		}
 	}
 }

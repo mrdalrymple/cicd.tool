@@ -143,6 +143,19 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			last_run_id TEXT NOT NULL DEFAULT '', last_at TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (day, repository_key, stage, kind, phase, step_key)
 		) WITHOUT ROWID`,
+		// The tags that release a repository, and the pattern they were looked
+		// for with. See the release package.
+		`CREATE TABLE IF NOT EXISTS release_patterns (
+			repository_key TEXT NOT NULL, promotion TEXT NOT NULL, pattern TEXT NOT NULL,
+			PRIMARY KEY (repository_key, promotion)
+		) WITHOUT ROWID`,
+		`CREATE TABLE IF NOT EXISTS release_tags (
+			repository_key TEXT NOT NULL, promotion TEXT NOT NULL, tag TEXT NOT NULL,
+			repository_url TEXT NOT NULL, commit_sha TEXT NOT NULL, object_sha TEXT NOT NULL,
+			status TEXT NOT NULL, detail TEXT NOT NULL, event_id TEXT NOT NULL, run_id TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (repository_key, promotion, tag)
+		) WITHOUT ROWID`,
 		`CREATE INDEX IF NOT EXISTS reliability_repository_day ON reliability_daily(repository_key, day)`,
 		`CREATE INDEX IF NOT EXISTS credential_events_kind_time ON credential_events(kind, occurred_at)`,
 		`CREATE INDEX IF NOT EXISTS run_packages_digest ON run_packages(package,digest,commit_sha)`,
@@ -173,6 +186,7 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		// The promotion a run carried out, and the build it released.
 		`ALTER TABLE runs ADD COLUMN promotion TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN promoted_run TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE runs ADD COLUMN tag TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN promotion TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN promoted_run TEXT NOT NULL DEFAULT ''`,
@@ -297,6 +311,9 @@ func (s *Store) PruneRepositories(ctx context.Context, repositoryURLs []string) 
 			}
 		}
 	}
+	if err := pruneReleaseTags(ctx, tx, repositoryURLs); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit repository cache reconciliation: %w", err)
 	}
@@ -360,17 +377,17 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runs
 		(`+runColumns+`,failure_kind)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
 		finished_at=excluded.finished_at,error=excluded.error,attempts=excluded.attempts,
 		effective_identity=excluded.effective_identity,build_version=excluded.build_version,
 		reused_run=excluded.reused_run,base_identity=excluded.base_identity,
 		rebuild_reason=excluded.rebuild_reason,failure_kind=excluded.failure_kind,
 		failure_json=excluded.failure_json,passed_on_retry=excluded.passed_on_retry,
-		promotion=excluded.promotion,promoted_run=excluded.promoted_run`,
+		promotion=excluded.promotion,promoted_run=excluded.promoted_run,tag=excluded.tag`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
 		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
 		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun, run.BaseIdentity, run.RebuildReason,
-		failureJSON, run.PassedOnRetry, run.Promotion, run.PromotedRun, failureKind)
+		failureJSON, run.PassedOnRetry, run.Promotion, run.PromotedRun, run.Tag, failureKind)
 	if err != nil {
 		return fmt.Errorf("save run %q: %w", run.ID, err)
 	}
@@ -561,7 +578,7 @@ func (s *Store) MarkPassedOnRetry(ctx context.Context, identity, runID string, c
 }
 
 // runColumns are the columns of a run, in the order scanRuns reads them.
-const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason,failure_json,passed_on_retry,promotion,promoted_run`
+const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason,failure_json,passed_on_retry,promotion,promoted_run,tag`
 
 // scanRuns reads and closes rows selected with runColumns.
 func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
@@ -573,7 +590,7 @@ func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
 		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
 			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun,
 			&run.BaseIdentity, &run.RebuildReason, &failure, &run.PassedOnRetry,
-			&run.Promotion, &run.PromotedRun); err != nil {
+			&run.Promotion, &run.PromotedRun, &run.Tag); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		if failure != "" {

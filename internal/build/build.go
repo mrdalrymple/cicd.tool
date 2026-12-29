@@ -183,6 +183,8 @@ type Run struct {
 	// and PromotedRun the build it released. Both are empty for a build.
 	Promotion   string `json:",omitempty"`
 	PromotedRun string `json:",omitempty"`
+	// Tag is the Git tag that started a promotion, or "" when none did.
+	Tag string `json:",omitempty"`
 	// Failure says why a failed or interrupted run ended; nil otherwise. A run that records
 	// an earlier failure of the same inputs instead of building (ReusedRun set,
 	// status failed) carries that failure.
@@ -547,6 +549,9 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 			return Run{}, refusePromotion("a promotion takes no rebuild reason")
 		}
 		run.Promotion, run.PromotedRun = request.Promotion, request.PromotedRun
+		if tag, isTag := strings.CutPrefix(request.Ref, "refs/tags/"); isTag {
+			run.Tag = tag
+		}
 	}
 	if request.RebuildReason != "" {
 		if run.RebuildReason, err = CheckRebuildReason(request.RebuildReason); err != nil {

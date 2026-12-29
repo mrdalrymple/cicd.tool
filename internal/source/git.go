@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"app/internal/build"
+	"app/internal/release"
 )
 
 type Git struct {
@@ -149,6 +150,39 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 		return fmt.Errorf("event commit %q is unavailable after fetch: %w: %s", commit, err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+// Tags returns the tags of the mirror that point at commits.
+func (g *Git) Tags(ctx context.Context, repositoryURL string) ([]release.GitTag, error) {
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return nil, err
+	}
+	unlock := lockMirror(mirror)
+	defer unlock()
+	// For an annotated tag the starred fields are those of what it points at.
+	output, err := g.command(ctx, "--git-dir", mirror, "for-each-ref",
+		"--format=%(refname:strip=2)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)", "refs/tags")
+	if err != nil {
+		return nil, fmt.Errorf("list tags: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	var tags []release.GitTag
+	for _, line := range strings.Split(strings.TrimRight(string(output), "\r\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\x00")
+		if len(fields) != 5 {
+			return nil, fmt.Errorf("Git returned an invalid tag reference")
+		}
+		switch {
+		case fields[2] == "commit":
+			tags = append(tags, release.GitTag{Name: fields[0], Commit: fields[1], Object: fields[1]})
+		case fields[4] == "commit":
+			tags = append(tags, release.GitTag{Name: fields[0], Commit: fields[3], Object: fields[1]})
+		}
+	}
+	return tags, nil
 }
 
 // BranchesContaining returns the branches of the mirror that a commit is on.

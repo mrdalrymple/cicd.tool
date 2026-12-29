@@ -10,6 +10,7 @@ package version
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -26,6 +27,9 @@ const DefaultFile = "VERSION"
 // not Git's variable abbreviation, so the full form never changes as the
 // repository grows.
 const commitDigits = 12
+
+// ErrNone means that a commit states no version.
+var ErrNone = errors.New("the commit states no version")
 
 // Number is the intended version a version file states.
 type Number struct {
@@ -144,7 +148,7 @@ func Resolve(commits []string, at func(commit string) (Number, bool, error)) (Bu
 		return Build{}, err
 	}
 	if !ok {
-		return Build{}, fmt.Errorf("commit %s states no version", commits[0])
+		return Build{}, fmt.Errorf("%w: %s", ErrNone, commits[0])
 	}
 	build := Build{Number: current, Commit: commits[0]}
 	for _, commit := range commits[1:] {

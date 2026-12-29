@@ -6,12 +6,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"sort"
 
 	"app/internal/build"
 	"app/internal/config"
 	"app/internal/product"
-	"app/internal/signing"
 )
 
 func printPromoteUsage(out io.Writer) {
@@ -23,6 +21,10 @@ signing.promotions. The build's stored outputs are used again: only stages that
 sign, take a dependency whose released package differs, or depend on such a
 stage run again. The packages are published under the promotion's signing
 profile, and their version is locked to this commit.
+
+Releases are normally started by pushing a release tag. This command is for
+whoever runs the server: it needs no tag, for example to release a build again
+after a certificate was renewed.
 
 Find the run ID with '`+product.Name+` -w <workspace> runs' or on the build's page.`)
 }
@@ -82,23 +84,4 @@ func printPromotion(out io.Writer, workspace string, run build.Run) {
 	case run.Status == "succeeded" && run.ReusedRun != "":
 		fmt.Fprintf(out, "Nothing was run: run %s already promoted this build the same way.\n", run.ReusedRun)
 	}
-}
-
-// pagePromotions is what the web pages need to promote builds.
-type pagePromotions struct {
-	*build.Service
-	control interface {
-		Promotions() (map[string]signing.Promotion, error)
-	}
-}
-
-// PromotionNames returns the promotions the control repo defines, in order.
-func (p pagePromotions) PromotionNames() ([]string, error) {
-	defined, err := p.control.Promotions()
-	names := make([]string, 0, len(defined))
-	for name := range defined {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names, err
 }

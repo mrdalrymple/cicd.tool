@@ -487,7 +487,11 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 			fmt.Fprintf(out, "  version: %s\n", run.Version)
 		}
 		if run.Promotion != "" {
-			fmt.Fprintf(out, "  promotion: %s of run %s\n", run.Promotion, run.PromotedRun)
+			by := ""
+			if run.Tag != "" {
+				by = ", started by tag " + run.Tag
+			}
+			fmt.Fprintf(out, "  promotion: %s of run %s%s\n", run.Promotion, run.PromotedRun, by)
 		}
 		if run.ReusedRun != "" && run.Promotion != "" {
 			fmt.Fprintf(out, "  reused: run %s had promoted that build the same way; nothing was run\n", run.ReusedRun)

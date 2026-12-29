@@ -13,6 +13,7 @@ import (
 	"app/internal/build"
 	"app/internal/packagestore"
 	"app/internal/product"
+	"app/internal/release"
 )
 
 type testStore struct{}
@@ -64,6 +65,17 @@ func (testStore) RunPackages(_ context.Context, runID string) ([]build.RunPackag
 		{RunID: runID, Role: build.PackagePublished, Package: "acme/tool", Selector: "2.0",
 			Digest: digest, Commit: strings.Repeat("a", 40), Repository: "https://github.com/acme/tool", ProducerRunID: runID},
 	}, nil
+}
+
+func (testStore) ReleaseTags(context.Context, string) ([]release.Tag, error) {
+	return []release.Tag{
+		{Name: "v1", Status: release.StatusReleased}, {Name: "v2", Status: release.StatusRefused, Detail: "why"},
+		{Name: "v3", Status: release.StatusExisting}, {Name: "v4", Status: release.StatusWaiting},
+	}, nil
+}
+
+func (testStore) RetryReleaseTag(_ context.Context, _, _, tag string) (bool, error) {
+	return tag == "v2", nil
 }
 
 func (testStore) PackageConsumers(context.Context, string, string, string, string, int, int) ([]build.PackageConsumer, int, error) {
@@ -533,7 +545,7 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 		"/api/runs":                       "get",
 		"/api/runs/{runId}":               "get",
 		"/api/builds":                     "post",
-		"/api/promotions":                 "post",
+		"/api/release-tags":               "get",
 		"/api/status":                     "get",
 		"/api/scheduler/cancel":           "post",
 		"/api/reliability/settings":       "get",

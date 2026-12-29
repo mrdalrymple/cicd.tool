@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"app/internal/build"
 	"app/internal/packagestore"
@@ -17,11 +19,15 @@ type buildDetail struct {
 	// Inbox is what the build consumed and Outbox what it published.
 	Inbox  []packageUse `json:"inbox"`
 	Outbox []packageUse `json:"outbox"`
-	// Promotions are those this build could be released with; whether it is
-	// eligible is checked when one is asked for. PromotionError says why they
-	// are unknown.
-	Promotions     []string `json:"promotions,omitempty"`
-	PromotionError string   `json:"promotion_error,omitempty"`
+	// ReleaseTags are the tags that release this build once they are pushed to
+	// its commit. ReleaseTagError says why they are unknown.
+	ReleaseTags     []releaseTag `json:"release_tags,omitempty"`
+	ReleaseTagError string       `json:"release_tag_error,omitempty"`
+}
+
+type releaseTag struct {
+	Promotion string `json:"promotion"`
+	Tag       string `json:"tag"`
 }
 
 // packageUse is a package a build consumed or published.
@@ -52,10 +58,15 @@ func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL s
 		detail.Stages = stages
 	}
 	detail.LinkError = h.linkError()
-	if h.Promotions != nil && repositoryURL != "" && run.Status == "succeeded" && run.Promotion == "" {
-		if detail.Promotions, err = h.Promotions.PromotionNames(); err != nil {
-			detail.PromotionError = err.Error()
+	if h.ReleaseTags != nil && repositoryURL != "" && run.Status == "succeeded" && run.Promotion == "" && run.Version != "" {
+		patterns, err := h.ReleaseTags.ReleaseTags(repositoryURL)
+		if err != nil {
+			detail.ReleaseTagError = err.Error()
 		}
+		for promotion, pattern := range patterns {
+			detail.ReleaseTags = append(detail.ReleaseTags, releaseTag{Promotion: promotion, Tag: pattern.Tag(run.Version)})
+		}
+		slices.SortFunc(detail.ReleaseTags, func(a, b releaseTag) int { return strings.Compare(a.Promotion, b.Promotion) })
 	}
 	if repositoryURL != "" {
 		detail.CommitURL = h.commitURL(repositoryURL, run.Commit)

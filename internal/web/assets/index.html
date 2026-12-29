@@ -29,12 +29,13 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 #error{color:#a00}
 #builds-section{margin-top:1.25rem}
 #start-build{margin:.5rem 0}
-#blocked article{border-color:#d9a400;background:#fffaeb}
-#blocked button{margin-right:.5rem}
+#blocked article,#releases article{border-color:#d9a400;background:#fffaeb}
+#blocked button,#releases button{margin-right:.5rem}
 #blocked pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
 @media(max-width:850px){.repository-explorer{grid-template-columns:1fr}.scroll-list{max-height:18rem}}
 </style></head><body><!--nav--><main><h1>__PRODUCT__</h1>
 <p id="error" role="status"></p>
+<section id="releases" aria-label="Release tags"></section>
 <section id="blocked" aria-label="Blocked builds"></section>
 <div class="repository-explorer">
 <section class="explorer-panel" aria-labelledby="repositories-heading">
@@ -416,7 +417,6 @@ async function enqueueBuild(sha, request, rebuildReason) {
     startBuildButton.disabled = rebuildButton.disabled = false;
   }
 }
-document.addEventListener('promotion-queued', () => { if (buildsWatch) buildsWatch.refresh(); });
 startBuildButton.addEventListener('click', () => {
   if (selectedRepository && selectedCommitSHA) {
     enqueueBuild(selectedCommitSHA, buildRequest);
@@ -486,6 +486,50 @@ function blockedCard(item) {
   card.append(details);
   return card;
 }
+// Release tags that did not become a release yet.
+const releaseStates = {waiting: 'waiting', promoting: 'being released', refused: 'refused', failed: 'failed'};
+function releaseCard(item) {
+  const card = element('article');
+  const repository = repositories.find(candidate => candidate.URL === item.repository_url);
+  card.append(element('strong', '', 'Release tag ' + item.tag + ' (' + item.promotion + ') ' +
+    (releaseStates[item.status] || item.status) + ': ' + ((repository && repository.FullName) || item.repository_url) +
+    ' @ ' + shortSHA(item.commit)));
+  if (item.detail) card.append(element('p', '', item.detail));
+  if (item.run_id) {
+    const run = element('p', '', 'Run ');
+    run.append(runLink(item.run_id));
+    card.append(run);
+  }
+  if (item.status === 'refused' || item.status === 'failed') {
+    card.append(element('p', 'metadata', 'Fix this and retry, or delete the tag to dismiss it.'));
+    const retry = element('button', '', 'Retry');
+    retry.type = 'button';
+    retry.addEventListener('click', async () => {
+      retry.disabled = true;
+      try {
+        const response = await fetch('__BASE_PATH__/api/release-tags/retry', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({repository_url: item.repository_url, promotion: item.promotion, tag: item.tag})
+        });
+        // 404 means that it changed meanwhile; refreshing shows how.
+        if (!response.ok && response.status !== 404) throw new Error(await response.text());
+      } catch (cause) {
+        error.textContent = 'Could not retry the release tag: ' + cause.message;
+        retry.disabled = false;
+      }
+      releasesWatch.refresh();
+    });
+    card.append(retry);
+  }
+  return card;
+}
+let releasesWatch;
+function watchReleases() {
+  const section = document.getElementById('releases');
+  releasesWatch = watch('__BASE_PATH__/api/release-tags', () => idlePace / 2,
+    items => section.replaceChildren(...items.map(releaseCard)),
+    cause => { error.textContent = 'Could not load release tags: ' + cause.message; });
+}
 function watchBlocked() {
   blockedWatch = watch('__BASE_PATH__/api/builds/blocked', () => idlePace / 2,
     items => blockedSection.replaceChildren(...items.map(blockedCard)),
@@ -547,6 +591,7 @@ fetch('__BASE_PATH__/api/repositories')
     repositories = data;
     document.getElementById('repositories-count').textContent = '(' + repositories.length + ')';
     watchBlocked();
+    watchReleases();
     if (repositories.length === 0) {
       status.textContent = 'No repositories registered. Add one with __COMMAND__ repo add.';
       return;

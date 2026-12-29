@@ -35,6 +35,9 @@ type WebhookHandler struct {
 	Store             DeliveryStore
 	ControlRepo       ControlRepository
 	OnControlRepoSync func(context.Context) error
+	// OnTag is told of tags pushed to and deleted from target repositories. A
+	// tag builds nothing by itself, but may release a build.
+	OnTag func(ctx context.Context, repositoryURL, tag string, deleted bool) error
 }
 
 func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -79,9 +82,10 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		http.Error(writer, "invalid GitHub payload", http.StatusBadRequest)
 		return
 	}
+	tag, isTag := strings.CutPrefix(payload.Ref, "refs/tags/")
 	deliveryID := strings.TrimSpace(request.Header.Get("X-GitHub-Delivery"))
 	if deliveryID == "" || payload.Repo.CloneURL == "" || payload.Ref == "" ||
-		!validCommit(payload.After) || payload.Deleted {
+		!validCommit(payload.After) || payload.Deleted && !isTag {
 		http.Error(writer, "incomplete or unsupported push payload", http.StatusBadRequest)
 		return
 	}
@@ -114,6 +118,17 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			writer.WriteHeader(http.StatusAccepted)
 			return
 		}
+	}
+	if isTag {
+		// Handling a tag again changes nothing, so deliveries need no record.
+		if h.OnTag != nil {
+			if err := h.OnTag(request.Context(), payload.Repo.CloneURL, tag, payload.Deleted); err != nil {
+				http.Error(writer, fmt.Sprintf("handle tag %s: %v", tag, err), http.StatusInternalServerError)
+				return
+			}
+		}
+		writer.WriteHeader(http.StatusAccepted)
+		return
 	}
 	if h.Queue == nil {
 		http.Error(writer, "target repository trigger is not configured", http.StatusInternalServerError)

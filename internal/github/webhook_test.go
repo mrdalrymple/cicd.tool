@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -217,4 +219,32 @@ func (*recordingControlRepo) MatchesRemote(context.Context, string) (bool, error
 func (r *recordingControlRepo) Sync(context.Context) error {
 	r.syncs++
 	return r.syncErr
+}
+
+func TestTagPushesReleaseInsteadOfBuilding(t *testing.T) {
+	queue := &recordingQueue{}
+	var told []string
+	handler := WebhookHandler{Secret: "secret", Queue: queue, QueueLimit: 20, Store: &deliveryStore{seen: map[string]bool{}},
+		OnTag: func(_ context.Context, repositoryURL, tag string, deleted bool) error {
+			told = append(told, fmt.Sprint(repositoryURL, " ", tag, " ", deleted))
+			return nil
+		}}
+	for _, push := range []string{
+		`"ref":"refs/tags/v1.0","after":"` + strings.Repeat("a", 40) + `"`,
+		`"ref":"refs/tags/v1.0","deleted":true,"after":"` + strings.Repeat("0", 40) + `"`,
+	} {
+		body := `{` + push + `,"repository":{"clone_url":"https://github.com/acme/tool.git"}}`
+		request := httptest.NewRequest(http.MethodPost, "/github/webhook", strings.NewReader(body))
+		request.Header.Set("X-GitHub-Event", "push")
+		request.Header.Set("X-GitHub-Delivery", "delivery")
+		request.Header.Set("X-Hub-Signature-256", sign("secret", []byte(body)))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("status = %d: %s", response.Code, response.Body)
+		}
+	}
+	if want := []string{"https://github.com/acme/tool.git v1.0 false", "https://github.com/acme/tool.git v1.0 true"}; !slices.Equal(told, want) || len(queue.requests) != 0 {
+		t.Errorf("told %q and queued %d builds, want %q and none", told, len(queue.requests), want)
+	}
 }

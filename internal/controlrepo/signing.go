@@ -18,9 +18,31 @@ func (r *Repository) Promotions() (map[string]signing.Promotion, error) {
 	return registry.Signing.Promotions, err
 }
 
+// ReleaseTags returns the tag pattern of each promotion that a tag of the
+// repository starts.
+func (r *Repository) ReleaseTags(repositoryURL string) (map[string]signing.TagPattern, error) {
+	registry, _, err := r.cachedRegistry()
+	if err != nil {
+		return nil, err
+	}
+	return registry.Signing.ReleaseTags(registry.signingOf(repositoryURL)), nil
+}
+
+// signingOf returns the signing section of a repository's registration.
+func (r Registry) signingOf(repositoryURL string) signing.RepositorySettings {
+	registrations, _ := UniqueRegistrations(r.Repositories)
+	for _, registration := range registrations {
+		if normalizeRemote(registration.URL) == normalizeRemote(repositoryURL) {
+			return registration.Signing
+		}
+	}
+	return signing.RepositorySettings{}
+}
+
 // ResolveSigning returns what each certificate ID stands for in builds of a
-// repository that sign with a profile; empty is that of ordinary builds. The signers' build contexts are copied to workspace. It holds
-// the checkout's lock, so a sync never changes the files halfway.
+// repository that sign with a profile; empty is that of ordinary builds.
+// The signers' build contexts are copied to workspace. It holds the checkout's
+// lock, so a sync never changes the files halfway.
 func (r *Repository) ResolveSigning(_ context.Context, repositoryURL string, ids []string, profile, workspace string) (map[string]signing.Resolved, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -28,14 +50,7 @@ func (r *Repository) ResolveSigning(_ context.Context, repositoryURL string, ids
 	if err != nil {
 		return nil, err
 	}
-	var own signing.RepositorySettings
-	registrations, _ := UniqueRegistrations(registry.Repositories)
-	for _, registration := range registrations {
-		if normalizeRemote(registration.URL) == normalizeRemote(repositoryURL) {
-			own = registration.Signing
-			break
-		}
-	}
+	own := registry.signingOf(repositoryURL)
 	resolved := make(map[string]signing.Resolved, len(ids))
 	for _, id := range ids {
 		if resolved[id], err = registry.Signing.Resolve(own, id, profile, r.path, workspace); err != nil {
