@@ -18,7 +18,6 @@ import (
 	"app/internal/build"
 	"app/internal/packagestore"
 	"app/internal/pkgref"
-	"app/internal/release"
 )
 
 // Packages reads the package store, which is the source of truth for packages.
@@ -104,34 +103,60 @@ type versionDetail struct {
 type packageOrigin struct {
 	packagestore.Origin
 	// TagState is "deleted" or "moved" when the tag that released the version no
-	// longer points at its commit, and TagCommit where a moved one points.
+	// longer points at its commit, "unknown" when that cannot be found out, and
+	// otherwise empty. TagCommit is where a moved one points.
 	TagState  string `json:"tag_state,omitempty"`
 	TagCommit string `json:"tag_commit,omitempty"`
 }
 
-func (h Handler) packageOrigins(ctx context.Context, entry packagestore.Entry) ([]packageOrigin, error) {
+// packageOrigins compares the tags that released a version with the ones its
+// repository has now, as of the last fetch.
+func (h Handler) packageOrigins(ctx context.Context, entry packagestore.Entry) []packageOrigin {
 	var origins []packageOrigin
-	var tags []release.Tag
+	var commits map[string]string
+	var err error
 	for _, from := range entry.PromotedFrom {
 		origin := packageOrigin{Origin: from}
-		if from.Tag != "" && tags == nil {
-			var err error
-			if tags, err = h.Store.ReleaseTags(ctx, entry.Repository); err != nil {
-				return nil, err
+		if from.Tag != "" {
+			if commits == nil && err == nil {
+				commits, err = h.tagCommits(ctx, entry.Repository)
 			}
-		}
-		for _, tag := range tags {
+			commit, exists := commits[from.Tag]
 			switch {
-			case tag.Name != from.Tag:
-			case tag.Status == release.StatusDeleted:
+			case err != nil:
+				origin.TagState = "unknown"
+			case !exists:
 				origin.TagState = "deleted"
-			case tag.Commit != entry.Commit:
-				origin.TagState, origin.TagCommit = "moved", tag.Commit
+			case commit != entry.Commit:
+				origin.TagState, origin.TagCommit = "moved", commit
 			}
 		}
 		origins = append(origins, origin)
 	}
-	return origins, nil
+	return origins
+}
+
+// tagCommits returns the commit of each tag of a registered repository.
+func (h Handler) tagCommits(ctx context.Context, repositoryURL string) (map[string]string, error) {
+	repositories, err := h.Store.Repositories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, repository := range repositories {
+		if h.Git == nil || build.NormalizeRepositoryURL(repository.URL) != build.NormalizeRepositoryURL(repositoryURL) {
+			continue
+		}
+		tags, err := h.Git.Tags(ctx, repository.URL)
+		if err != nil {
+			return nil, err
+		}
+		commits := make(map[string]string, len(tags))
+		for _, tag := range tags {
+			commits[tag.Name] = tag.Commit
+		}
+		return commits, nil
+	}
+	return nil, errors.New("the repository is not registered")
 }
 
 // labelsOf returns the labels pointing at an entry, in order.
@@ -283,9 +308,7 @@ func (h Handler) versionDetail(ctx context.Context, name, entryName string, page
 		Storage: cmp.Or(entry.Archive, packagestore.MethodNone),
 		Files:   entry.Files, Page: pageInfo{Page: page, PageSize: pageSize},
 	}
-	if detail.PromotedFrom, err = h.packageOrigins(ctx, entry); err != nil {
-		return nil, err
-	}
+	detail.PromotedFrom = h.packageOrigins(ctx, entry)
 	if entry.RunID != "" {
 		runs, err := h.Store.Runs(ctx, entry.RunID)
 		if err != nil {

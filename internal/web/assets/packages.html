@@ -132,6 +132,7 @@ function showVersion(data) {
       ' on ' + when(origin.promoted_at) + (origin.tag ? ', started by tag ' + origin.tag :
         origin.trigger ? ' (trigger: ' + origin.trigger + ')' : ''));
     if (origin.tag_state === 'deleted') from.append(element('p', 'metadata', 'The tag has since been deleted. The release stays as it is.'));
+    if (origin.tag_state === 'unknown') from.append(element('p', 'metadata', 'Whether the tag still exists cannot be found out here.'));
     if (origin.tag_state === 'moved') from.append(element('p', 'metadata',
       'The tag now points at commit ' + shortSHA(origin.tag_commit) + '. The release stays as it is.'));
     field('Promoted from', from);

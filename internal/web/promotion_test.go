@@ -70,26 +70,19 @@ func TestBuildDetailNamesTheReleaseTag(t *testing.T) {
 	}
 }
 
-type tagStore struct {
-	testStore
-	tag release.Tag
-}
-
-func (s tagStore) ReleaseTags(context.Context, string) ([]release.Tag, error) {
-	return []release.Tag{s.tag}, nil
-}
-
 func TestAPackageSaysWhatBecameOfItsTag(t *testing.T) {
-	entry := packagestore.Entry{}
-	entry.Commit, entry.PromotedFrom = "one", []packagestore.Origin{{Tag: "v1"}}
-	for want, tag := range map[string]release.Tag{
-		"":        {Name: "v1", Commit: "one", Status: release.StatusReleased},
-		"moved":   {Name: "v1", Commit: "two", Status: release.StatusRefused},
-		"deleted": {Name: "v1", Commit: "one", Status: release.StatusDeleted},
+	for _, test := range []struct{ repository, commit, tag, want, now string }{
+		{"https://github.com/acme/tool", "one", "v1", "", ""},
+		{"https://github.com/acme/tool", "two", "v1", "moved", "one"},
+		{"https://github.com/acme/tool", "one", "v2", "deleted", ""},
+		{"https://github.com/acme/tool", "one", "", "", ""}, // promoted without a tag
+		{"https://github.com/acme/gone", "one", "v1", "unknown", ""},
 	} {
-		origins, err := Handler{Store: tagStore{tag: tag}}.packageOrigins(context.Background(), entry)
-		if err != nil || origins[0].TagState != want {
-			t.Errorf("%+v: origins = %+v, %v; want %q", tag, origins, err, want)
+		entry := packagestore.Entry{}
+		entry.Repository, entry.Commit, entry.PromotedFrom = test.repository, test.commit, []packagestore.Origin{{Tag: test.tag}}
+		origins := Handler{Store: testStore{}, Git: testRepositoryGit{}}.packageOrigins(context.Background(), entry)
+		if origins[0].TagState != test.want || origins[0].TagCommit != test.now {
+			t.Errorf("%+v: origins = %+v", test, origins)
 		}
 	}
 }

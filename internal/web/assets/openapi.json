@@ -269,7 +269,7 @@
     "/api/packages/{namespace}/{name}/versions/{version}": {
       "get": {
         "tags": ["Packages"], "summary": "Get one version with its files and consuming builds", "operationId": "getPackageVersion", "x-used-by-ui": true,
-        "description": "Adds name, repository, run_id, storage, run_exists, files (path, sha256, size), promoted_from (on a promoted version: entry, run_id, promotion_run_id, trigger, tag, promoted_at, and tag_state deleted or moved with tag_commit when the tag changed since), consumers, and consumer_page to the version. Page selects the page of consumers.",
+        "description": "Adds name, repository, run_id, storage, run_exists, files (path, sha256, size), promoted_from (on a promoted version: entry, run_id, promotion_run_id, trigger, tag, promoted_at, and tag_state when the tag changed since: deleted, moved with tag_commit, or unknown), consumers, and consumer_page to the version. Page selects the page of consumers.",
         "parameters": [{"$ref": "#/components/parameters/Namespace"}, {"$ref": "#/components/parameters/PackageName"}, {"$ref": "#/components/parameters/Version"}, {"$ref": "#/components/parameters/Page"}],
         "responses": {
           "200": {"description": "The version.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PackageVersion"}}}},

@@ -96,6 +96,10 @@ func (testRepositoryGit) Commits(context.Context, string, string) ([]build.Commi
 		AuthoredAt: time.Unix(1, 0).UTC()}}, nil
 }
 
+func (testRepositoryGit) Tags(context.Context, string) ([]release.GitTag, error) {
+	return []release.GitTag{{Name: "v1", Commit: "one"}}, nil
+}
+
 type testQueue struct {
 	requests   []build.TriggerRequest
 	stats      build.QueueStats

@@ -29,6 +29,7 @@ type Store interface {
 
 type RepositoryGit interface {
 	Commits(context.Context, string, string) ([]build.Commit, error)
+	Tags(ctx context.Context, repositoryURL string) ([]release.GitTag, error)
 }
 
 type Queue interface {
