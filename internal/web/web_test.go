@@ -18,6 +18,8 @@ import (
 
 type testStore struct{}
 
+func (testStore) SaveRepository(context.Context, build.Repository) error { return nil }
+
 func (testStore) Repositories(context.Context) ([]build.Repository, error) {
 	return []build.Repository{{
 		ID: "repo-1", URL: "https://github.com/acme/tool.git", FullName: "acme/tool",
@@ -94,6 +96,10 @@ type testRepositoryGit struct{}
 func (testRepositoryGit) Commits(context.Context, string, string) ([]build.Commit, error) {
 	return []build.Commit{{SHA: strings.Repeat("a", 40), Message: "first", Author: "Test",
 		AuthoredAt: time.Unix(1, 0).UTC()}}, nil
+}
+
+func (testRepositoryGit) Refresh(_ context.Context, url string) (build.Repository, error) {
+	return build.Repository{ID: "github:42", URL: url, Branches: []build.Branch{{Name: "fetched", Head: "one"}}}, nil
 }
 
 func (testRepositoryGit) Tags(context.Context, string) ([]release.GitTag, error) {
@@ -712,6 +718,20 @@ func TestBuildRequestCarriesARebuildReason(t *testing.T) {
 		queue := &testQueue{}
 		if response := post(queue, reason); response.Code != http.StatusBadRequest || len(queue.requests) != 0 {
 			t.Errorf("reason %s: response %d, queued %d; want it refused", reason, response.Code, len(queue.requests))
+		}
+	}
+}
+
+func TestRefreshingARepository(t *testing.T) {
+	handler := Handler{Store: testStore{}, Git: testRepositoryGit{}}
+	for path, want := range map[string]int{
+		"/api/repositories/repo-1/refresh":  http.StatusOK,
+		"/api/repositories/unknown/refresh": http.StatusNotFound,
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
+		if response.Code != want || want == http.StatusOK && !strings.Contains(response.Body.String(), "fetched") {
+			t.Errorf("%s = %d: %s", path, response.Code, response.Body)
 		}
 	}
 }

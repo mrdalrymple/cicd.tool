@@ -149,6 +149,21 @@
         }
       }
     },
+    "/api/repositories/{repositoryId}/refresh": {
+      "post": {
+        "tags": ["Repositories"], "summary": "Fetch a repository now", "operationId": "refreshRepository",
+        "description": "Fetches the repository from its remote and updates its branches. The page calls it for a repository that nothing has fetched yet.",
+        "x-used-by-ui": true,
+        "parameters": [{"$ref": "#/components/parameters/RepositoryId"}],
+        "responses": {
+          "200": {"description": "The repository with its current branches.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Repository"}}}},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "501": {"$ref": "#/components/responses/Error"},
+          "502": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/api/repositories/{repositoryId}/commits": {
       "get": {
         "tags": ["Repositories"], "summary": "List commits on a branch", "operationId": "listCommits",

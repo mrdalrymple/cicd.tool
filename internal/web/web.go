@@ -15,6 +15,7 @@ import (
 
 type Store interface {
 	Repositories(context.Context) ([]build.Repository, error)
+	SaveRepository(context.Context, build.Repository) error
 	Runs(context.Context, string) ([]build.Run, error)
 	RunsForCommit(context.Context, string, string) ([]build.Run, error)
 	LatestRunStatuses(context.Context, string) (map[string]string, error)
@@ -30,6 +31,7 @@ type Store interface {
 type RepositoryGit interface {
 	Commits(context.Context, string, string) ([]build.Commit, error)
 	Tags(ctx context.Context, repositoryURL string) ([]release.GitTag, error)
+	Refresh(ctx context.Context, repositoryURL string) (build.Repository, error)
 }
 
 type Queue interface {
@@ -183,6 +185,9 @@ func (h Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		h.runDetail(writer, request)
 	case request.URL.Path == "/api/builds" && request.Method == http.MethodPost:
 		h.build(writer, request)
+	case strings.HasPrefix(request.URL.Path, "/api/repositories/") && strings.HasSuffix(request.URL.Path, "/refresh") &&
+		request.Method == http.MethodPost:
+		h.refreshRepository(writer, request)
 	case request.URL.Path == "/api/release-tags" && request.Method == http.MethodGet:
 		h.releaseTags(writer, request)
 	case request.URL.Path == "/api/release-tags/retry" && request.Method == http.MethodPost:

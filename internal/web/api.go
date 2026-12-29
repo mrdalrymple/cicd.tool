@@ -90,6 +90,34 @@ func (h Handler) repositoryAPI(writer http.ResponseWriter, request *http.Request
 	}
 }
 
+// refreshRepository fetches a registered repository. The page asks for it when a
+// repository has no branches yet, because nothing fetched it since it was added.
+func (h Handler) refreshRepository(writer http.ResponseWriter, request *http.Request) {
+	id := strings.TrimSuffix(strings.TrimPrefix(request.URL.Path, "/api/repositories/"), "/refresh")
+	repository, err := h.repository(request.Context(), id)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if repository.ID == "" {
+		http.NotFound(writer, request)
+		return
+	}
+	if h.Git == nil {
+		http.Error(writer, "repository history is not configured", http.StatusNotImplemented)
+		return
+	}
+	if repository, err = h.Git.Refresh(request.Context(), repository.URL); err == nil {
+		err = h.Store.SaveRepository(request.Context(), repository)
+	}
+	h.Cache.forget()
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(writer, http.StatusOK, repository)
+}
+
 func (h Handler) repositoryCommits(ctx context.Context, repositoryID, branchName string) (any, error) {
 	repository, err := h.repository(ctx, repositoryID)
 	if err != nil {

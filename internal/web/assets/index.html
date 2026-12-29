@@ -19,6 +19,7 @@
 .info-icon{display:inline-flex;margin-left:.35rem;vertical-align:middle;color:#555;cursor:help}
 .info-icon[hidden]{display:none}
 .count{font-weight:400;color:#555}
+#branches-status{overflow-wrap:anywhere}
 #repository-status:empty,#branches-status:empty,#commits-status:empty{display:none}
 .repository-select:hover,.branch:hover,.commit:hover{background:#f2f6fb}
 button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9dc}
@@ -249,6 +250,25 @@ function selectRepository(repository, updateHistory = true) {
     branches.append(item);
   }
   renderRepositories();
+  if (!branchList.length && !fetched.has(repository.ID)) fetchRepository(repository);
+}
+// fetchRepository gets the branches of a repository that nothing has fetched
+// yet, which its first regular check would do later.
+const fetched = new Set();
+async function fetchRepository(repository) {
+  fetched.add(repository.ID);
+  branchesStatus.textContent = 'Fetching the repository...';
+  const selected = () => selectedRepository && selectedRepository.ID === repository.ID;
+  try {
+    const response = await fetch('__BASE_PATH__/api/repositories/' + encodeURIComponent(repository.ID) + '/refresh', {method: 'POST'});
+    if (!response.ok) throw new Error((await response.text()).trim() || 'request failed (' + response.status + ')');
+    const current = await response.json();
+    repositories = repositories.map(candidate => candidate.ID === current.ID ? current : candidate);
+    if (selected()) restoreSelectionFromURL();
+  } catch (cause) {
+    fetched.delete(repository.ID);
+    if (selected()) branchesStatus.textContent = 'Could not fetch the repository: ' + cause.message;
+  }
 }
 async function loadBranch(branch, updateHistory = true) {
   const request = ++branchRequest;
