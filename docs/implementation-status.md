@@ -61,15 +61,15 @@ Not built: Windows signers on Kubernetes (such builds are held), control-repo ov
 
 ## Promotion
 
-Built (`internal/build/promote.go`, `internal/signing/promotion.go`, `internal/packagestore/promotion.go`, plus wiring in `internal/localdata`, `internal/cli` and `internal/web`): `signing.promotions` in the control repo; `cicd promote <run-id> <promotion>`, `POST /api/promotions` and a button on finished builds; the check for eligible branches; runs that keep the stored outputs of unaffected stages; released dependencies; locked version labels; and where a release came from, on runs, on the version page, in `cicd package list` and in the API. How to use it is in [operations.md](operations.md#promotion).
+Built (`internal/release`, `internal/build/promote.go`, `internal/signing/promotion.go`, `internal/packagestore/promotion.go`, plus wiring in `internal/localdata`, `internal/github`, `internal/cli` and `internal/web`): `signing.promotions` in the control repo, with tag patterns that a repository can replace; releases started by pushing a tag, or by `cicd promote <run-id> <promotion>`; the check for eligible branches; runs that keep the stored outputs of unaffected stages; released dependencies; locked version labels; where a release came from, on runs, on the version page, in `cicd package list` and in the API; and tags that wait, were refused or failed, on the main page and in `GET /api/release-tags`, with a retry. How to use it is in [operations.md](operations.md#promotion).
 
-Tested with fakes, and on 2026-12-28 with a Linux Docker engine in WSL, on scratch repositories with a stand-in signer: an unsigned library and a signed program packed with it, promoted from the CLI and through the API. The program was refused until its library was promoted, and so was a build on a branch that is not eligible; the compile stage did not run again; the release carried only the production signature; and promoting again ran nothing. The build, commit and version pages were looked at in a browser, but the button was not clicked there.
+Tested with fakes, against real `git`, and on 2026-12-28 with a Linux Docker engine in WSL, on scratch repositories with a stand-in signer and polling: a signed library and a program packing it, each released by a tag. The program's compile stage did not run again, and its release held the production-signed library; tags pushed while the server was stopped were released or refused when it started; a moved tag and a deleted one were noted on the packages they had released. The pages were looked at in a browser, but the Retry button was not clicked there.
 
-Not tried: a real signing service, Windows signers and promotion on Kubernetes; and, outside the tests, a renewed certificate, an interrupted promotion, and a dependency whose released contents differ (the library above was unsigned).
+Not tried: tag webhooks from GitHub itself, a real signing service, Windows signers and promotion on Kubernetes; and, outside the tests, a renewed certificate and an interrupted promotion.
 
 The list of blocked builds does not say that a held job is a promotion.
 
-Not built: `who` (rejected, because there are no user identities), promoting dependencies in the same action, and keeping promotable builds from cleanup.
+Not built: roles, promoting dependencies in the same action, and keeping promotable builds from cleanup.
 
 ## Run deduplication
 

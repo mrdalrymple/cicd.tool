@@ -321,7 +321,7 @@ To receive webhooks and poll in one process:
 .\dev.bat serve poll webhook --poll-interval 1m
 ```
 
-Name the webhook secret in the control repo and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The listener is loopback-only by default. A control-repo push syncs its local checkout and refreshes the configured targets; a target-repo push is added to the database queue.
+Name the webhook secret in the control repo and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The listener is loopback-only by default. A control-repo push syncs its local checkout and refreshes the configured targets; a push to a target repo's branch is added to the database queue, and a pushed tag builds nothing but may [release a build](#promotion).
 
 If webhooks are inconvenient, run `.\dev.bat serve poll` alone or combined with other components:
 
@@ -753,7 +753,7 @@ Credentials arrive as variables too, named as described under [Credentials](#cre
 
 ## Promotion
 
-Promoting releases a finished build without building it again. The control repo's `repositories.yaml` defines each promotion next to the [signing](#signing) settings:
+Promoting releases a finished build without building it again. You release by pushing a Git tag. The control repo's `repositories.yaml` defines each promotion next to the [signing](#signing) settings:
 
 ```yaml
 signing:
@@ -763,25 +763,56 @@ signing:
     production:
       profile: production                             # any profile but the default
       eligible: {reachable_from: [main, "release/*"]} # required
+      tag: "v{version}"                               # the tag that starts it; optional
+repositories:
+  - url: https://github.com/acme/scripts
+    signing:
+      promotions:
+        production: {tag: "scripts-{version}"}        # this repository's own; "" for none
 ```
 
 Each certificate an eligible pipeline uses needs an entry for the promotion's profile, and signers need that profile's credentials.
 
 **Upgrade every server and CLI first.** An older one rejects the whole `repositories.yaml` when it has `promotions`.
 
-Use the **Promote** button on a build, or the command with the run ID from the build's page or `cicd runs`:
+**Protect the release tags.** Whoever can push one can release. On GitHub everyone with write access can push tags unless a tag ruleset covers them. Protect the eligible branches and the control repo as well.
+
+### Release a build
+
+The build's page shows the tag under **Release this build**:
+
+```powershell
+git tag v1.4.12.7 <commit>
+git push origin v1.4.12.7
+```
+
+The tag needs the full version with its build number, so the repository needs a [version file](#versions). The server notices the tag with the next poll or webhook. If the commit has no build yet, it is built first.
+
+- **What runs:** Signing stages, stages that take a dependency whose released package differs, and the stages that depend on either. The rest is taken from the build. A pipeline that signs nothing runs nothing.
+- **Dependencies:** Each package the build consumed must be released to the same profile. Until then the release waits, names the ones that are missing, and goes on once they are released.
+- **The version is locked:** A released version label never moves to another commit, and `cicd package label` refuses released packages.
+- **Consumers do not see releases:** Ordinary builds keep getting the packages of ordinary builds. To consume a released one, pin its `sha256:` digest.
+- **Builds can be promoted while their outputs exist.** `artifact_retention_days` limits that; see [Data cleanup](#data-cleanup).
+
+### When a tag does not release
+
+The main page lists tags that are waiting, were refused or failed, with the reason. After fixing the cause, press **Retry**, or delete the tag to dismiss it. A branch pushed after its tag is one such cause: the commit was not on an eligible branch yet.
+
+| Case | What happens |
+| --- | --- |
+| The tag was pushed while the server was down | It is released once the server is back |
+| The tag existed before `tag` was set or changed | Nothing; delete it, wait for a poll, and push it again |
+| The database was lost | All present tags count as existing, as above |
+| The tag names another version than its commit has | It is refused, with the right tag |
+| The tag is moved or deleted after a release | The release stays; its package page says so |
+
+Without a webhook, wait for a poll between deleting a tag and pushing it again. Otherwise the same tag on the same commit looks unchanged.
+
+Whoever runs the server can also release without a tag, for example again after renewing a certificate. The run ID is on the build's page and in `cicd runs`:
 
 ```powershell
 cicd -w <workspace> promote <run-id> production
 ```
-
-- **What runs:** Signing stages, stages that take a dependency whose released package differs, and the stages that depend on either. The rest is taken from the build. A pipeline that signs nothing runs nothing.
-- **Dependencies first:** Each package the build consumed must have been promoted to the same profile. If one was not, the promotion is refused and names it with the run to promote.
-- **The version is locked:** A released version label never moves to another commit, and `cicd package label` refuses released packages. The same build can be promoted again, for example after renewing a certificate.
-- **Consumers do not see releases:** Ordinary builds keep getting the packages of ordinary builds. To consume a released one, pin its `sha256:` digest.
-- **When it fails,** promote again. No reason is needed, and stages that finished are kept.
-- **Anyone who can use the CLI or the web UI can promote.** Setting `who` is rejected, because the tool does not know its users yet. Put the UI behind something that does if that matters.
-- **Builds can be promoted while their outputs exist.** `artifact_retention_days` limits that; see [Data cleanup](#data-cleanup).
 
 ## Data cleanup
 

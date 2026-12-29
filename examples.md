@@ -162,7 +162,7 @@ signing:
     production:
       profile: production
       eligible: { reachable_from: [main, "release/*"] }
-      # who: [release-managers]          # not built; rejected until the tool knows its users
+      tag: "v{version}"                  # pushing v1.4.12.7 releases that commit; optional
 
 storage_policies:
   scratch: { store: artifactory-dev, retention: 14d }
@@ -185,11 +185,13 @@ repositories:
   - url: https://github.com/acme/scripts
     signing:
       use: [acme-tools]                  # shared; its pipeline says certificate: acme-tools
+      promotions:
+        production: { tag: "scripts-{version}" }   # instead of v{version}; "" for no tag
 ```
 
 - A signing stage passes on everything it receives from `from` and signs the files matching `files`. The tool runs the container of the certificate's signer, not a build step, so the signing credentials never reach repository code. The control repo may override the patterns.
 - Every ordinary build signs with the default profile. The signer image digest, the real certificate's name and, when the control repo has the public certificate, its fingerprint are part of the build identity.
-- Promoting a build (`cicd promote <run-id> production`, or the button on its page) reuses `build`'s stored outputs without compiling, signs them with the production profile, runs `installer` again on the production-signed executable, and signs the installer. It publishes `acme/mytool` with the same version under the production profile and locks that version's label. Dependencies are swapped for their production packages; if one was never promoted, the promotion stops and names it.
+- Promoting a build (by pushing the tag `v1.4.12.7`) reuses `build`'s stored outputs without compiling, signs them with the production profile, runs `installer` again on the production-signed executable, and signs the installer. It publishes `acme/mytool` with the same version under the production profile and locks that version's label. Dependencies are swapped for their production packages; if one was never promoted, the promotion stops and names it.
 - Each published version records its profile, or `none` when its pipeline has no signing stage. A consumer's `version: "1.4.12.7"` or `commit:` selector resolves among the packages of builds of its own kind, so ordinary builds get preprod or unsigned packages and promotions get production ones; `sha256:` is exact.
 - Builds of feature branches are stored under `scratch`. When a commit reaches `main` or a release branch, its packages move to `durable` without a rebuild, or are built again if `scratch` has already removed them.
 - Whether the control repo may define further job types like `sign`, which a target pipeline would use the same way, is open (requirements question 20). A pipeline using a type its control repo does not define would fail validation with a hint that the control repo must define it.
