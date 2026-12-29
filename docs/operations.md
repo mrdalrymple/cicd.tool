@@ -802,7 +802,8 @@ A tag can also wait for a build that is blocked, for example on a package that i
 
 | Case | What happens |
 | --- | --- |
-| The tag was pushed while the server was down | It is released once the server is back |
+| The tag was pushed while the server was down | It is released once the server is back, also without polling: every start fetches all repositories |
+| Only webhooks are used, and one was lost while the server ran | The tag is noticed with the next tag push or build of that repository, the next control repo push, or a restart; redelivering the webhook also works. Run `poll` as well, even at a long interval, to avoid this |
 | The tag existed before `tag` was set or changed | Nothing; delete it, wait for a poll, and push it again |
 | The database was lost | All present tags count as existing, as above |
 | The tag names another version than its commit has | It is refused, with the right tag |
