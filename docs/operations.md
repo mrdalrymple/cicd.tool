@@ -798,6 +798,8 @@ The tag needs the full version with its build number, so the repository needs a 
 
 The main page lists tags that are waiting, were refused or failed, with the reason. After fixing the cause, press **Retry**, or delete the tag to dismiss it. A branch pushed after its tag is one such cause: the commit was not on an eligible branch yet.
 
+A tag can also wait for a build that is blocked, for example on a package that is not published. Retry that build on the same page; the release then goes on by itself. Dismissing the build stops the release as well.
+
 | Case | What happens |
 | --- | --- |
 | The tag was pushed while the server was down | It is released once the server is back |

@@ -81,7 +81,7 @@ func (s *Store) SaveReleaseTag(ctx context.Context, was, tag release.Tag) (bool,
 // RetryReleaseTag lets a refused or failed release tag be tried again, and
 // reports whether it was one.
 func (s *Store) RetryReleaseTag(ctx context.Context, repositoryURL, promotion, name string) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE release_tags SET status=?,detail='',updated_at=?
+	result, err := s.db.ExecContext(ctx, `UPDATE release_tags SET status=?,detail='',event_id='',run_id='',updated_at=?
 		WHERE repository_key=? AND promotion=? AND tag=? AND status IN (?,?)`,
 		release.StatusWaiting, time.Now().UTC().Format(time.RFC3339Nano),
 		repositoryKey(repositoryURL), promotion, name, release.StatusRefused, release.StatusFailed)

@@ -50,7 +50,8 @@ type Tag struct {
 	Object string `json:"-"`
 	Status string `json:"status"`
 	Detail string `json:"detail"`
-	// EventID is the queue job of the promotion, and RunID its run.
+	// EventID is the queue job that the tag waits for: of the build it asked for,
+	// then of the promotion. RunID is the promotion's run.
 	EventID   string    `json:"-"`
 	RunID     string    `json:"run_id,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -378,7 +379,7 @@ func (r *Releaser) advance(ctx context.Context, repo build.Repository, was Tag) 
 		return err
 	}
 	if active {
-		return to(StatusWaiting, "Waiting for the build of the commit that is queued, running or blocked.")
+		return to(StatusWaiting, waitingForBuild)
 	}
 	var latest, built build.Run
 	for _, run := range runs {
@@ -417,33 +418,39 @@ func (r *Releaser) advance(ctx context.Context, repo build.Repository, was Tag) 
 	case latest.Status == "failed":
 		return to(StatusWaiting, fmt.Sprintf("The build of the commit failed (run %s). The release goes on once a build succeeds.", latest.ID))
 	}
-	request.Ref, request.EventType, request.Trigger = "refs/tags/"+tag.Name, "push", "tag"
 	if built.ID != "" {
-		return r.promote(ctx, was, request)
+		return r.queue(ctx, was, StatusPromoting, "", request)
 	}
-	added, err := r.Queue.EnqueueBuild(ctx, request, r.QueueLimit)
-	var invalid *build.PipelineValidationError
-	switch {
-	case errors.As(err, &invalid):
-		return to(StatusRefused, err.Error())
-	case err != nil:
-		return to(StatusWaiting, err.Error())
-	case !added:
-		return nil // it was queued meanwhile
+	if tag.EventID != "" {
+		// The tag asked for a build already, which ended without a run. Asking
+		// again would undo a cancellation, or repeat the error for ever.
+		status, lastError, found, err := r.Store.JobOutcome(ctx, tag.EventID)
+		if err != nil {
+			return err
+		}
+		if found && status == "cancelled" {
+			return to(StatusFailed, "The build of the commit was cancelled or dismissed.")
+		}
+		if found && status == "failed" {
+			return to(StatusFailed, "The build of the commit could not start: "+lastError)
+		}
 	}
-	return to(StatusWaiting, "Waiting for the build of the commit that is queued, running or blocked.")
+	return r.queue(ctx, was, StatusWaiting, waitingForBuild, request)
 }
 
-// promote queues a promotion. The tag is changed first, so that only one server
-// does so.
-func (r *Releaser) promote(ctx context.Context, was Tag, request build.TriggerRequest) error {
+const waitingForBuild = "Waiting for the build of the commit that is queued, running or blocked."
+
+// queue asks for the build or the promotion of a tag. The tag is changed first,
+// so that only one server does so.
+func (r *Releaser) queue(ctx context.Context, was Tag, status, detail string, request build.TriggerRequest) error {
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
 		return fmt.Errorf("generate a release ID: %w", err)
 	}
 	request.EventID = "tag-" + hex.EncodeToString(id)
+	request.Ref, request.EventType, request.Trigger = "refs/tags/"+was.Name, "push", "tag"
 	tag := was
-	tag.Status, tag.Detail, tag.EventID, tag.RunID, tag.UpdatedAt = StatusPromoting, "", request.EventID, "", r.now()
+	tag.Status, tag.Detail, tag.EventID, tag.RunID, tag.UpdatedAt = status, detail, request.EventID, "", r.now()
 	saved, err := r.Store.SaveReleaseTag(ctx, was, tag)
 	if err != nil || !saved {
 		return err
@@ -454,9 +461,13 @@ func (r *Releaser) promote(ctx context.Context, was Tag, request build.TriggerRe
 		return nil
 	}
 	back := was
-	back.Detail = "Waiting for the build of the commit that is queued, running or blocked."
+	back.Detail = waitingForBuild
 	if err != nil {
 		back.Detail = err.Error()
+	}
+	var invalid *build.PipelineValidationError
+	if errors.As(err, &invalid) {
+		back.Status = StatusRefused
 	}
 	return r.save(ctx, tag, back)
 }
@@ -491,7 +502,8 @@ func (r *Releaser) follow(ctx context.Context, tag Tag, runs []build.Run) (statu
 // save records a changed tag. When something else changed it first, that wins
 // and the next check goes on from there.
 func (r *Releaser) save(ctx context.Context, was, tag Tag) error {
-	if was.Status == tag.Status && was.Detail == tag.Detail && was.Object == tag.Object && was.Commit == tag.Commit && was.RunID == tag.RunID {
+	if was.Status == tag.Status && was.Detail == tag.Detail && was.Object == tag.Object && was.Commit == tag.Commit &&
+		was.RunID == tag.RunID && was.EventID == tag.EventID {
 		return nil
 	}
 	tag.UpdatedAt = r.now()

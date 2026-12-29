@@ -311,3 +311,48 @@ func TestAnotherPatternStartsOver(t *testing.T) {
 	}
 	f.expect("v1.7", "", "")
 }
+
+func TestABuildThatNeverRanIsNotAskedForAgain(t *testing.T) {
+	ctx := context.Background()
+	claim := func(f *fixture) localdata.BuildJob {
+		job, claimed, err := f.store.ClaimBuildJob(ctx, "worker", time.Minute)
+		if err != nil || !claimed {
+			f.Fatalf("nothing is queued (%v)", err)
+		}
+		return job
+	}
+	for name, test := range map[string]struct {
+		end    func(*fixture) error
+		detail string
+	}{
+		"dismissed": {func(f *fixture) error {
+			if err := f.store.BlockBuildJob(ctx, claim(f), errors.New("no package")); err != nil {
+				return err
+			}
+			f.expect("v1.7", release.StatusWaiting, "blocked")
+			_, err := f.store.DismissBlockedBuild(ctx, repoURL, "7")
+			return err
+		}, "cancelled or dismissed"},
+		"cancelled": {func(f *fixture) error { _, err := f.store.CancelBuilds(ctx); return err }, "cancelled or dismissed"},
+		"no remote": {func(f *fixture) error { return f.store.CompleteBuildJob(ctx, claim(f), errors.New("no remote")) }, "no remote"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.check()
+			f.push("v1.7", "7", "7")
+			f.check()
+			if err := test.end(f); err != nil {
+				t.Fatal(err)
+			}
+			f.expect("v1.7", release.StatusFailed, test.detail)
+			f.expect("v1.7", release.StatusFailed, test.detail)
+			f.idle()
+			if found, err := f.store.RetryReleaseTag(ctx, repoURL, "production", "v1.7"); err != nil || !found {
+				t.Fatalf("retry = %v, %v", found, err)
+			}
+			f.expect("v1.7", release.StatusWaiting, "Waiting for the build")
+			f.work(nil)
+			f.expect("v1.7", release.StatusPromoting, "")
+		})
+	}
+}
