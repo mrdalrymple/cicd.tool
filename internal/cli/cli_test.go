@@ -707,7 +707,7 @@ func TestRepoAddRegistersRepositoryInControlRepo(t *testing.T) {
 	}
 }
 
-func TestStartupSyncsExternalControlRepoAndRefreshesConfiguredTargets(t *testing.T) {
+func TestStartupSyncsExternalControlRepoAndRegistersItsTargets(t *testing.T) {
 	root := t.TempDir()
 	controlRepo := initializeControlRepo(t, root)
 	controlRemote := filepath.Join(root, "control-remote.git")
@@ -724,7 +724,8 @@ func TestStartupSyncsExternalControlRepoAndRefreshesConfiguredTargets(t *testing
 			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
 		}
 	}
-	registry := "repositories:\n  - url: " + targetRemote + "\n"
+	// The second cannot be reached, which must not stop anything.
+	registry := "repositories:\n  - url: " + targetRemote + "\n  - url: " + filepath.Join(root, "missing.git") + "\n"
 	if err := os.WriteFile(filepath.Join(externalControl, controlrepo.RegistryPath), []byte(registry), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -750,8 +751,8 @@ func TestStartupSyncsExternalControlRepoAndRefreshesConfiguredTargets(t *testing
 	if err := Run([]string{"-w", workspace, "repo", "list"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatalf("repo list: %v", err)
 	}
-	if !strings.Contains(output.String(), targetRemote) || !strings.Contains(output.String(), "1 branches") {
-		t.Fatalf("repository cache after startup sync = %q, want target URL and branch", output.String())
+	if !strings.Contains(output.String(), targetRemote) || !strings.Contains(output.String(), "missing.git") {
+		t.Fatalf("repository cache after startup sync = %q, want both targets", output.String())
 	}
 }
 
@@ -1134,5 +1135,38 @@ func TestVersionPrintsTheBuild(t *testing.T) {
 		if want := product.Name + " " + product.BuildDescription() + "\n"; output.String() != want {
 			t.Fatalf("Run(%q) printed %q, want %q", args, output.String(), want)
 		}
+	}
+}
+
+func TestHowOftenRepositoriesAreChecked(t *testing.T) {
+	for _, test := range []struct {
+		args string
+		want time.Duration
+	}{
+		{"", time.Hour},
+		{"webhook", time.Hour},
+		{"poll webhook", time.Hour},
+		{"poll", 5 * time.Minute},
+		{"poll webhook --poll-interval 2m", 2 * time.Minute},
+		{"webhook --poll-interval 0", 0},
+		{"ui worker", 0},
+	} {
+		options, err := parseServeOptions(strings.Fields(test.args))
+		if err != nil {
+			t.Errorf("%q: %v", test.args, err)
+		} else if got := options.checkInterval(); got != test.want {
+			t.Errorf("%q checks every %s, want %s", test.args, got, test.want)
+		}
+	}
+	// Without a webhook secret, the default components depend on the checks.
+	options, err := parseServeOptions(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := configureServeWebhook(options, func() (string, error) { return "", errors.New("no secret") }); err != nil {
+		t.Fatal(err)
+	}
+	if got := options.checkInterval(); got != 5*time.Minute {
+		t.Errorf("without webhooks, repositories are checked every %s", got)
 	}
 }

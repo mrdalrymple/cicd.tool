@@ -3,7 +3,9 @@
 // may release it, and the Git host decides who that is.
 //
 // It compares the tags a repository has with the ones it saw before, instead of
-// reacting to pushes, so a tag pushed while no server ran is found later.
+// reacting to pushes, so a tag pushed while no server ran is found later. That
+// happens whenever the local copy of a repository was brought up to date: by the
+// regular check of all repositories, or for a webhook.
 package release
 
 import (
@@ -79,6 +81,8 @@ type Store interface {
 	// SetReleasePattern forgets the promotion's tags, and starts again from the
 	// given ones. It does nothing when the pattern is set already; "" removes it.
 	SetReleasePattern(ctx context.Context, repositoryURL, promotion, pattern string, tags []Tag) error
+	// CheckRepositorySoon puts a repository first in line for a check.
+	CheckRepositorySoon(ctx context.Context, repositoryURL string) error
 }
 
 type Git interface {
@@ -115,10 +119,12 @@ type Releaser struct {
 	mu sync.Mutex
 	// notBefore puts off checks that read from the remote.
 	notBefore map[string]time.Time
+	// asked is the patterns that a check of their repository was asked for.
+	asked map[string]bool
 }
 
 const (
-	// Interval is how often tags are looked at. That reads only local data.
+	// Interval is how often waiting tags are looked at.
 	Interval = 15 * time.Second
 	// recheck is how often a build that cannot be promoted yet is tried.
 	recheck = time.Minute
@@ -147,8 +153,8 @@ func (r *Releaser) Run(ctx context.Context) error {
 	}
 }
 
-// Check finds changed tags in the local copies of all repositories, and acts on
-// the ones that are waiting.
+// Check acts on the tags that are waiting. It reads only the database, so it is
+// cheap however many repositories there are.
 func (r *Releaser) Check(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -157,25 +163,83 @@ func (r *Releaser) Check(ctx context.Context) error {
 		return err
 	}
 	var problems []error
+	byURL := make(map[string]build.Repository, len(repositories))
 	for _, repo := range repositories {
-		if err := r.observe(ctx, repo.URL); err != nil {
+		byURL[repo.URL] = repo
+		if err := r.followPatterns(ctx, repo.URL); err != nil {
 			problems = append(problems, fmt.Errorf("%s: %w", repo.URL, err))
+		}
+	}
+	tags, err := r.Store.ReleaseTags(ctx, "")
+	if err != nil {
+		return err
+	}
+	for _, tag := range tags {
+		repo, registered := byURL[tag.RepositoryURL]
+		if !registered || tag.Status != StatusWaiting && tag.Status != StatusPromoting {
 			continue
 		}
-		tags, err := r.Store.ReleaseTags(ctx, repo.URL)
-		if err != nil {
-			return err
-		}
-		for _, tag := range tags {
-			if tag.Status != StatusWaiting && tag.Status != StatusPromoting {
-				continue
-			}
-			if err := r.advance(ctx, repo, tag); err != nil {
-				problems = append(problems, fmt.Errorf("%s tag %s: %w", repo.URL, tag.Name, err))
-			}
+		if err := r.advance(ctx, repo, tag); err != nil {
+			problems = append(problems, fmt.Errorf("%s tag %s: %w", repo.URL, tag.Name, err))
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// Checked records the tags of a repository whose local copy was just brought up
+// to date. Check acts on them.
+func (r *Releaser) Checked(ctx context.Context, repositoryURL string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.observe(ctx, repositoryURL); err != nil {
+		return fmt.Errorf("look at release tags: %w", err)
+	}
+	return nil
+}
+
+// followPatterns forgets the tags of patterns that are no longer set, and asks
+// for a check of a repository with a new one: until its tags are up to date,
+// nobody knows which of them are old.
+func (r *Releaser) followPatterns(ctx context.Context, repositoryURL string) error {
+	patterns, known, err := r.patterns(ctx, repositoryURL)
+	if err != nil {
+		return err
+	}
+	for promotion, pattern := range patterns {
+		key := strings.Join([]string{repositoryURL, promotion, string(pattern)}, "\x00")
+		if known[promotion] == string(pattern) || r.asked[key] {
+			continue
+		}
+		if err := r.Store.CheckRepositorySoon(ctx, repositoryURL); err != nil {
+			return err
+		}
+		if r.asked == nil {
+			r.asked = map[string]bool{}
+		}
+		r.asked[key] = true
+	}
+	return nil
+}
+
+// patterns returns the tag patterns of a repository, and those its tags were
+// last looked for with. It forgets the tags of patterns that are gone.
+func (r *Releaser) patterns(ctx context.Context, repositoryURL string) (map[string]signing.TagPattern, map[string]string, error) {
+	patterns, err := r.Settings.ReleaseTags(repositoryURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	known, err := r.Store.ReleasePatterns(ctx, repositoryURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	for promotion := range known {
+		if _, still := patterns[promotion]; !still {
+			if err := r.Store.SetReleasePattern(ctx, repositoryURL, promotion, "", nil); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return patterns, known, nil
 }
 
 // Pushed handles the Git host's notice that a tag was pushed or deleted. Check
@@ -243,40 +307,22 @@ func (r *Releaser) change(ctx context.Context, repositoryURL, name string, edit 
 	return nil
 }
 
-// observe records how the tags in the local copy of a repository differ from
-// the ones seen before.
+// observe records how the tags in the local copy of a repository, which must be
+// up to date, differ from the ones seen before.
 func (r *Releaser) observe(ctx context.Context, repositoryURL string) error {
-	patterns, err := r.Settings.ReleaseTags(repositoryURL)
-	if err != nil {
+	patterns, known, err := r.patterns(ctx, repositoryURL)
+	if err != nil || len(patterns) == 0 {
 		return err
 	}
-	known, err := r.Store.ReleasePatterns(ctx, repositoryURL)
+	present, err := r.Git.Tags(ctx, repositoryURL)
 	if err != nil {
 		return err
-	}
-	for promotion := range known {
-		if _, still := patterns[promotion]; !still {
-			if err := r.Store.SetReleasePattern(ctx, repositoryURL, promotion, "", nil); err != nil {
-				return err
-			}
-		}
-	}
-	if len(patterns) == 0 {
-		return nil
 	}
 	for promotion, pattern := range patterns {
 		if known[promotion] == string(pattern) {
 			continue
 		}
-		// Tags that are there already must not all be released at once. The
-		// local copy may lack the newest of them.
-		if err := r.refresh(ctx, repositoryURL); err != nil {
-			return err
-		}
-		present, err := r.Git.Tags(ctx, repositoryURL)
-		if err != nil {
-			return err
-		}
+		// Tags that are there already must not all be released at once.
 		var existing []Tag
 		for _, tag := range present {
 			if _, matches := pattern.Match(tag.Name); matches {
@@ -286,10 +332,6 @@ func (r *Releaser) observe(ctx context.Context, repositoryURL string) error {
 		if err := r.Store.SetReleasePattern(ctx, repositoryURL, promotion, string(pattern), existing); err != nil {
 			return err
 		}
-	}
-	present, err := r.Git.Tags(ctx, repositoryURL)
-	if err != nil {
-		return err
 	}
 	recorded, err := r.Store.ReleaseTags(ctx, repositoryURL)
 	if err != nil {

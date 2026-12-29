@@ -88,9 +88,10 @@ func (f *fixture) push(name, commit, object string) {
 	f.tags[name] = release.GitTag{Name: name, Commit: commit, Object: object}
 }
 
+// check is a regular check of the repository, and then of what waits.
 func (f *fixture) check() {
 	f.Helper()
-	if err := f.Check(context.Background()); err != nil {
+	if err := errors.Join(f.Checked(context.Background(), repoURL), f.Check(context.Background())); err != nil {
 		f.Fatal(err)
 	}
 }
@@ -299,6 +300,7 @@ func TestAnotherPatternStartsOver(t *testing.T) {
 	f.patterns = map[string]signing.TagPattern{"production": "tool-{version}"}
 	f.expect("tool-1.7", release.StatusExisting, "")
 	f.expect("v1.7", "", "")
+	f.idle()
 	f.patterns = nil
 	f.expect("tool-1.7", "", "")
 	f.patterns = map[string]signing.TagPattern{"production": "v{version}"}
@@ -309,7 +311,12 @@ func TestAnotherPatternStartsOver(t *testing.T) {
 	if err := f.store.PruneRepositories(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	f.expect("v1.7", "", "")
+	if err := f.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if tags, err := f.store.ReleaseTags(context.Background(), ""); err != nil || len(tags) != 0 {
+		t.Errorf("tags = %+v, %v", tags, err)
+	}
 }
 
 func TestABuildThatNeverRanIsNotAskedForAgain(t *testing.T) {
@@ -355,4 +362,57 @@ func TestABuildThatNeverRanIsNotAskedForAgain(t *testing.T) {
 			f.expect("v1.7", release.StatusPromoting, "")
 		})
 	}
+}
+
+func TestANewPatternAsksForACheckOnce(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	if err := f.store.RegisterRepositories(ctx, []build.Repository{{ID: "r", URL: repoURL, FullName: "acme/tool"}, {ID: "s", URL: "other", FullName: "other"}}); err != nil {
+		t.Fatal(err)
+	}
+	next := func() (string, time.Time) {
+		t.Helper()
+		url, at, _, err := f.store.NextRepositoryCheck(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return url, at
+	}
+	claim := func(url string, at time.Time) {
+		t.Helper()
+		f.clock = f.clock.Add(time.Second)
+		if claimed, err := f.store.ClaimRepositoryCheck(ctx, url, at, f.clock); err != nil || !claimed {
+			t.Fatalf("claim = %v, %v", claimed, err)
+		}
+	}
+	for range 2 {
+		url, at := next()
+		claim(url, at)
+	}
+	delete(f.patterns, "production")
+	f.patterns["beta"] = "b{version}"
+	f.push("b1.6", "6", "6")
+	if err := f.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody knows yet whether the tag is old, so it is not known at all.
+	if tags, err := f.store.ReleaseTags(ctx, repoURL); err != nil || len(tags) != 0 {
+		t.Errorf("tags = %+v, %v", tags, err)
+	}
+	url, at := next()
+	if url != "other" && url != repoURL || !at.IsZero() {
+		t.Fatalf("next check = %s at %s, want one that is due now", url, at)
+	}
+	claim(url, at)
+	if _, at := next(); at.IsZero() {
+		claim("other", at)
+	}
+	// A repository that cannot be reached is not asked for again and again.
+	if err := f.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, at := next(); at.IsZero() {
+		t.Error("another check was asked for")
+	}
+	f.expect("b1.6", release.StatusExisting, "")
 }

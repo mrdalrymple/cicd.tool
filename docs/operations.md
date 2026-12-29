@@ -49,8 +49,8 @@ repositories:
   - url: https://github.com/owner/repository
 ```
 
-- **Sync:** external changes are fast-forwarded into the local checkout at startup and when its GitHub push webhook arrives. Configured target repositories are then refreshed into the local cache.
-- **Duplicates:** entries that resolve to the same remote (for example, with and without a trailing `.git`) produce a warning and are refreshed once.
+- **Sync:** external changes are fast-forwarded into the local checkout at startup and when its GitHub push webhook arrives. That only updates the list of repositories; each is fetched when it is [checked](#webhooks-and-polling), built, or opened for the first time in the web UI.
+- **Duplicates:** entries that resolve to the same remote (for example, with and without a trailing `.git`) produce a warning and are checked once.
 - **Full example:** [`examples/repositories.yaml`](examples/repositories.yaml) shows every setting the file supports.
 - **Removal:** repositories removed from `repositories.yaml` leave the local repository list and polling snapshots on the next sync. Build history is retained. A future cleanup could add a grace period, an archive state, and a UI for reviewing and deleting archived repositories.
 - **`repo add`:** a development convenience. It adds the URL to `repositories.yaml`, commits the change, and pushes it to the control repo's remote. Configure Git credentials and a commit identity for that checkout. A failed push is reported and the local commit is kept.
@@ -181,7 +181,7 @@ Without `images.push`, a host in `prefix` only affects the name, and images stay
 | `packages` | The Packages pages, their API, and downloads. |
 | `status` | The Status page (`/status`) and its API (`/api/status`): how the server is doing. |
 | `webhook` | GitHub push webhook listener. |
-| `poll` | Polls registered branch heads. |
+| `poll` | Checks the registered repositories for changes regularly. `webhook` does so too, less often. |
 | `worker` | Claims queued jobs and runs pipelines. |
 | `maintenance` | Cleans up data past its retention at start and every `maintenance.interval` (see [Data cleanup](#data-cleanup)). |
 
@@ -315,21 +315,31 @@ All three have been used on a single-node k3s cluster, the external updater as a
 
 ## Webhooks and polling
 
-To receive webhooks and poll in one process:
+To receive webhooks:
 
 ```text
-.\dev.bat serve poll webhook --poll-interval 1m
+.\dev.bat serve webhook worker
 ```
 
-Name the webhook secret in the control repo and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The listener is loopback-only by default. A control-repo push syncs its local checkout and refreshes the configured targets; a push to a target repo's branch is added to the database queue, and a pushed tag builds nothing but may [release a build](#promotion).
+Name the webhook secret in the control repo and expose the printed `/github/webhook` address to GitHub through your network or a reverse proxy. The listener is loopback-only by default. A control-repo push syncs its local checkout and updates the list of repositories; a push to a target repo's branch is added to the database queue, and a pushed tag builds nothing but may [release a build](#promotion).
 
-If webhooks are inconvenient, run `.\dev.bat serve poll` alone or combined with other components:
+If webhooks are inconvenient, name `poll` instead. Both also check every repository regularly, `webhook` to catch pushes it was not told about:
 
-- Polling checks every registered branch head, every five minutes by default (`--poll-interval 1m` changes it), and queues builds only for changed heads.
-- Repository fetches are bounded to four concurrent workers.
-- Newly registered repositories are recorded as a baseline instead of building their existing history.
-- Polling does not advance its snapshot when enqueueing fails, so a later poll can enqueue the branch's then-current head. Intermediate commits may be skipped if the branch moved in the meantime.
-- Each control-repo refresh is logged with the local SHA and any updated SHA. When the SHA changes, the event log records both commits.
+| | `webhook`, with or without `poll` | `poll` alone |
+| --- | --- | --- |
+| Each repository is checked | Every hour | Every 5 minutes |
+
+`--poll-interval` changes that, for example to `6h` with thousands of repositories. With webhooks, `0` turns the checks off; a lost webhook then goes unnoticed.
+
+- **Cost:** a check is one request for the repository's branches and tags. It is fetched only when they changed. The checks are spread evenly over the interval, at most four at once: 500 repositories in an hour make one every 7 seconds.
+- **After a start:** the server does not wait for the repositories. It checks all of them right away in the background, four at a time, and so finds what was pushed while it was down. New repositories are cloned then, which takes longer.
+- **Changed branches** are built, unless a webhook already queued that push. Newly registered repositories are recorded as a baseline instead of building their existing history.
+- **Queue failures:** a push that cannot be queued is tried again at the next check, with the branch's then-current head. Intermediate commits may be skipped if the branch moved in the meantime.
+- **Unreachable repositories** are reported in the log and tried again in the next round.
+- **"Checks are behind" in the log** means that a round takes longer than the interval. Use a longer one.
+- **Control repo:** it is synced once per interval too. Its SHA is logged, and when it changes, the event log records both commits.
+- **Several processes** on one database share the list, so no repository is checked twice at once. Each keeps its own pace, so give all but one `--poll-interval 0` if that is too often.
+- **`ui` alone** checks nothing. It shows what other processes found, and fetches a repository only when it has no branches yet.
 
 ## Build queue and workers
 
@@ -786,7 +796,7 @@ git tag v1.4.12.7 <commit>
 git push origin v1.4.12.7
 ```
 
-The tag needs the full version with its build number, so the repository needs a [version file](#versions). The server notices the tag with the next poll or webhook. If the commit has no build yet, it is built first.
+The tag needs the full version with its build number, so the repository needs a [version file](#versions). The server notices the tag with the webhook or the next [check](#webhooks-and-polling). If the commit has no build yet, it is built first.
 
 - **What runs:** Signing stages, stages that take a dependency whose released package differs, and the stages that depend on either. The rest is taken from the build. A pipeline that signs nothing runs nothing.
 - **Dependencies:** Each package the build consumed must be released to the same profile. Until then the release waits, names the ones that are missing, and goes on once they are released.
@@ -802,14 +812,14 @@ A tag can also wait for a build that is blocked, for example on a package that i
 
 | Case | What happens |
 | --- | --- |
-| The tag was pushed while the server was down | It is released once the server is back, also without polling: every start fetches all repositories |
-| Only webhooks are used, and one was lost while the server ran | The tag is noticed with the next tag push or build of that repository, the next control repo push, or a restart; redelivering the webhook also works. Run `poll` as well, even at a long interval, to avoid this |
-| The tag existed before `tag` was set or changed | Nothing; delete it, wait for a poll, and push it again |
+| The tag was pushed while the server was down | It is released once the server is back: every start checks all repositories |
+| A webhook was lost while the server ran | The tag is noticed by the next regular check, within the hour unless `--poll-interval` says otherwise. To be quicker, redeliver the webhook |
+| The tag existed before `tag` was set or changed | Nothing; delete it, wait for a check, and push it again |
 | The database was lost | All present tags count as existing, as above |
 | The tag names another version than its commit has | It is refused, with the right tag |
 | The tag is moved or deleted after a release | The release stays; its package page says so |
 
-Without a webhook, wait for a poll between deleting a tag and pushing it again. Otherwise the same tag on the same commit looks unchanged.
+Without a webhook, wait for a check between deleting a tag and pushing it again. Otherwise the same tag on the same commit looks unchanged.
 
 Whoever runs the server can also release without a tag, for example again after renewing a certificate. The run ID is on the build's page and in `cicd runs`:
 
@@ -887,7 +897,7 @@ The Status tab (`serve status`, at `/status`) gives an out-of-the-box view of th
 
 | Component | Online means | Checked |
 | --- | --- | --- |
-| Control repository | The last sync worked. Shown in its own section above the component table. | At startup, on every poll and on a webhook for it |
+| Control repository | The last sync worked. Shown in its own section above the component table. | At startup, once per `--poll-interval` and on a webhook for it |
 | Build workers | At least one worker is ready to take builds | Every 15 seconds |
 | Build agents (Kubernetes) | The cluster answers and the server may create, get, delete and exec into pods in the builds namespace. It does not check that a node exists for a platform. | Every minute |
 | Image builder, Linux and Windows (Kubernetes), or Build agents, Linux and Windows (Docker) | The Docker engine for that container OS answers | Every minute |

@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"app/internal/artifact"
@@ -24,6 +25,7 @@ import (
 	"app/internal/packagestore"
 	"app/internal/pipeline"
 	"app/internal/product"
+	"app/internal/source"
 )
 
 func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -140,7 +142,7 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 		return err
 	}
 	indexPackages(context.Background(), cfg, store, out)
-	if err := refreshConfiguredRepositories(context.Background(), controlRepository, store, newGit(workspace, controlRepository, lookup, store, out), out); err != nil {
+	if err := (&registrar{control: controlRepository, store: store, out: out}).Register(context.Background()); err != nil {
 		store.Close()
 		return err
 	}
@@ -630,37 +632,38 @@ func runServe(args []string, workspace string, in io.Reader, out io.Writer, look
 	return runServeComponents(args, workspace, in, out, lookup)
 }
 
-func refreshConfiguredRepositories(
-	ctx context.Context,
-	controlRepository *controlrepo.Repository,
-	store *localdata.Store,
-	git build.RepositoryGit,
-	out io.Writer,
-) error {
-	registrations, err := controlRepository.Repositories(ctx)
+// registrar records which repositories the control repo lists. It contacts none
+// of them: that takes too long with many, and one that is out of reach must not
+// stop the server.
+type registrar struct {
+	control *controlrepo.Repository
+	store   *localdata.Store
+	out     io.Writer
+
+	mu     sync.Mutex
+	warned string
+}
+
+func (r *registrar) Register(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	registrations, err := r.control.Repositories(ctx)
 	if err != nil {
 		return err
 	}
 	registrations, duplicates := controlrepo.UniqueRegistrations(registrations)
-	if out != nil {
-		if warning := controlrepo.DuplicateRegistrationWarning(duplicates); warning != "" {
-			fmt.Fprintln(out, "[control-repo] "+warning)
-		}
+	warning := controlrepo.DuplicateRegistrationWarning(duplicates)
+	if warning != "" && warning != r.warned {
+		fmt.Fprintln(r.out, "[control-repo] "+warning)
 	}
-	repositoryURLs := make([]string, len(registrations))
+	r.warned = warning
+	repositories := make([]build.Repository, len(registrations))
 	for index, registration := range registrations {
-		repositoryURLs[index] = registration.URL
-	}
-	if err := store.PruneRepositories(ctx, repositoryURLs); err != nil {
-		return fmt.Errorf("prune repositories removed from control repo: %w", err)
-	}
-	service := build.Service{Store: store, Git: git}
-	for _, registration := range registrations {
-		if _, err := service.RefreshRepository(ctx, registration.URL); err != nil {
-			return fmt.Errorf("refresh control-repo target %q: %w", registration.URL, err)
+		if repositories[index], err = source.Describe(registration.URL); err != nil {
+			return fmt.Errorf("control-repo target %q: %w", registration.URL, err)
 		}
 	}
-	return nil
+	return r.store.RegisterRepositories(ctx, repositories)
 }
 
 // controlSettings is what building takes from the control repo.
@@ -963,7 +966,8 @@ Components:
   status   Status page at /status (queue, workers, control-repo updates) and its
            API at /api/status
   webhook  Signed GitHub push events at /github/webhook
-  poll     Poll registered repositories for updated branch heads
+  poll     Check registered repositories for changes regularly; webhook does
+           so too, for pushes it was not told about
   worker   Execute queued builds from the workspace database
   maintenance  Clean up data past its retention at start and every
            maintenance.interval (default 24h); see `+"`"+product.Name+` maintenance help`+"`"+`
@@ -971,7 +975,8 @@ Components:
 Flags:
   --workspace PATH          Workspace directory (defaults to `+product.EnvWorkspace+`)
   --addr ADDRESS            Shared HTTP listen address (default 127.0.0.1:8080)
-  --poll-interval DURATION  Poll interval (default 5m)
+  --poll-interval DURATION  How often each repository is checked for changes
+                            (default 1h with webhooks, 5m without; 0 for never)
   --worker-concurrency N    Concurrent builds (defaults to workspace config or 2)
   --status-surface both|api|page
                             Status surfaces to serve (default both)
@@ -986,7 +991,7 @@ page instead: paste the control repo's URL and the setup code from the log.
 
 Examples:
   `+product.Name+` serve
-  `+product.Name+` serve poll webhook --workspace C:\`+product.Name+`-data --poll-interval 1m
+  `+product.Name+` serve worker webhook --workspace C:\`+product.Name+`-data --poll-interval 6h
   `+product.Name+` serve ui status --addr 127.0.0.1:8080`)
 }
 

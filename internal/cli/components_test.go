@@ -36,7 +36,7 @@ func (f fakeSynced) CommitURL(_, sha string) (string, error) {
 
 func TestControlRepoReporterKeepsTheVersionInUseAndHidesCredentials(t *testing.T) {
 	store := &savedComponents{}
-	report := controlRepoReporter(store, fakeSynced{"https://me:secret@github.com/acme/control.git"}, time.Minute, io.Discard)
+	report := controlRepoReporter(store, fakeSynced{"https://me:secret@github.com/acme/control.git"}, func() time.Duration { return time.Minute }, io.Discard)
 	report(context.Background(), nil)
 	report(context.Background(), errors.New("fetch https://me:secret@github.com/acme/control.git: could not resolve host"))
 	stopped, cancel := context.WithCancel(context.Background())

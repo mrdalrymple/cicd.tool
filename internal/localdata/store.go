@@ -63,6 +63,11 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			repository_url TEXT NOT NULL, branch_name TEXT NOT NULL, head_sha TEXT NOT NULL,
 			PRIMARY KEY (repository_url, branch_name)
 		)`,
+		// The registered repositories, and when each was last checked for
+		// changes: '' until the first time.
+		`CREATE TABLE IF NOT EXISTS repository_checks (
+			url TEXT PRIMARY KEY, checked_at TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS events (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, message TEXT NOT NULL,
 			current_sha TEXT NOT NULL, updated_sha TEXT NOT NULL, occurred_at TEXT NOT NULL
@@ -273,7 +278,8 @@ func (s *Store) PruneRepositories(ctx context.Context, repositoryURLs []string) 
 
 	rows, err := tx.QueryContext(ctx, `SELECT url FROM repositories
 		UNION SELECT url FROM polling_repositories
-		UNION SELECT repository_url FROM polling_repository_heads`)
+		UNION SELECT repository_url FROM polling_repository_heads
+		UNION SELECT url FROM repository_checks`)
 	if err != nil {
 		return fmt.Errorf("list cached repository URLs: %w", err)
 	}
@@ -305,6 +311,7 @@ func (s *Store) PruneRepositories(ctx context.Context, repositoryURLs []string) 
 			{`DELETE FROM polling_repository_heads WHERE repository_url=?`, repositoryURL},
 			{`DELETE FROM polling_repositories WHERE url=?`, repositoryURL},
 			{`DELETE FROM repositories WHERE url=?`, repositoryURL},
+			{`DELETE FROM repository_checks WHERE url=?`, repositoryURL},
 		} {
 			if _, err := tx.ExecContext(ctx, statement.query, statement.url); err != nil {
 				return fmt.Errorf("remove unregistered repository %q from cache: %w", repositoryURL, err)

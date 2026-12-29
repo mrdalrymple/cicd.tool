@@ -35,12 +35,13 @@ import (
 
 type serveOptions struct {
 	// basePath is the path of the configured base URL; see web.Handler.
-	basePath          string
-	components        map[string]bool
-	allComponents     bool
-	workspace         string
-	addr              string
-	pollInterval      time.Duration
+	basePath      string
+	components    map[string]bool
+	allComponents bool
+	workspace     string
+	addr          string
+	// pollInterval is nil unless it was given; checkInterval is what applies.
+	pollInterval      *time.Duration
 	workerConcurrency int
 	statusSurface     web.StatusSurface
 	// statusAPIURL and statusAPITokenEnv let a page-only status component
@@ -238,7 +239,8 @@ func prepareServe(
 			return servePlan{}, err
 		}
 		if store != nil {
-			controlRepository.OnSync = controlRepoReporter(store, controlRepository, controlRepoStaleAfter(options), out)
+			controlRepository.OnSync = controlRepoReporter(store, controlRepository,
+				func() time.Duration { return controlRepoStaleAfter(options) }, out)
 		}
 		if err := controlRepository.Sync(context.Background()); err != nil {
 			return servePlan{}, err
@@ -268,20 +270,15 @@ func prepareServe(
 		repositoryGit = newGit(workspace, credentialSettings, lookup, store, out)
 		queue = &pipelineValidatingQueue{Store: store, validator: repositoryGit}
 	}
-	duplicateWarningOutput := out
-	if options.components["poll"] {
-		duplicateWarningOutput = nil
-	}
+	registered := &registrar{control: controlRepository, store: store, out: out}
 	if store != nil && needsControlRepo {
-		if err := refreshConfiguredRepositories(
-			context.Background(), controlRepository, store, repositoryGit, duplicateWarningOutput,
-		); err != nil {
+		if err := registered.Register(context.Background()); err != nil {
 			return servePlan{}, err
 		}
 	}
 
 	if webhookSkipped {
-		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); polling will continue. Name the webhook secret under internal_credentials.webhook_secret in the control repo to enable webhooks.\n", webhookReason)
+		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); regular checks will continue. Name the webhook secret under internal_credentials.webhook_secret in the control repo to enable webhooks.\n", webhookReason)
 	}
 	var releaser *release.Releaser
 	if options.components["poll"] || options.components["webhook"] {
@@ -295,7 +292,7 @@ func prepareServe(
 			},
 		}
 	}
-	plan := servePlan{mux: serveMux(options, cfg, store, queue, repositoryGit, controlRepository, releaser, workspace, lookup, authToken, duplicateWarningOutput)}
+	plan := servePlan{mux: serveMux(options, cfg, store, queue, repositoryGit, controlRepository, releaser, workspace, lookup, authToken, registered, out)}
 	if releaser != nil {
 		plan.runners = append(plan.runners, releaser.Run)
 	}
@@ -323,19 +320,24 @@ func prepareServe(
 		fmt.Fprintln(out, "Press Ctrl+C to exit.")
 		plan.serveHTTP = true
 	}
-	if options.components["poll"] {
-		poller := polling.Poller{
+	if interval := options.checkInterval(); interval > 0 {
+		poller := &polling.Poller{
 			ControlRepo: controlRepository,
 			Store:       store,
 			Git:         repositoryGit,
 			Queue:       queue,
+			Interval:    interval,
 			QueueLimit:  queueLimit(cfg),
-			Concurrency: polling.DefaultConcurrency,
 			Log:         out,
+			Status:      live.Status,
+			Register:    registered.Register,
+			OnChecked:   releaser.Checked,
 		}
-		plan.runners = append(plan.runners, func(ctx context.Context) error {
-			return runPollService(ctx, &poller, options.pollInterval, out, live.Status)
-		})
+		fmt.Fprintf(out, "[poll] Checking every repository for changes at the start and then once every %s, up to %d at a time.\n",
+			interval, polling.DefaultConcurrency)
+		plan.runners = append(plan.runners, poller.Run)
+	} else if releaser != nil {
+		fmt.Fprintln(out, "[poll] Regular checks are off (--poll-interval 0); a change that no webhook reports is not noticed.")
 	}
 	if options.components["worker"] {
 		concurrency := options.workerConcurrency
@@ -385,7 +387,6 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	}
 	options := &serveOptions{
 		addr:          "127.0.0.1:8080",
-		pollInterval:  5 * time.Minute,
 		statusSurface: web.StatusBoth,
 	}
 	componentNames := map[string]bool{
@@ -426,7 +427,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	flags := flag.NewFlagSet(product.Name+" serve", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&options.addr, "addr", options.addr, "shared HTTP listen address")
-	pollInterval := flags.Duration("poll-interval", options.pollInterval, "poll interval (for example, 5m)")
+	pollInterval := flags.Duration("poll-interval", 0, "how often each repository is checked (for example, 5m)")
 	flags.IntVar(&options.workerConcurrency, "worker-concurrency", -1, "number of concurrent build workers")
 	statusSurface := flags.String("status-surface", string(options.statusSurface), "status surfaces: both, api, or page")
 	flags.StringVar(&options.statusAPIURL, "status-api-url", "", "status API a page-only status component reads")
@@ -452,10 +453,14 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 			options.components[name] = true
 		}
 	}
-	if *pollInterval <= 0 {
-		return nil, fmt.Errorf("poll interval must be a positive Go duration (for example, 5m)")
+	flags.Visit(func(given *flag.Flag) {
+		if given.Name == "poll-interval" {
+			options.pollInterval = pollInterval
+		}
+	})
+	if *pollInterval < 0 || options.pollInterval != nil && *pollInterval == 0 && options.components["poll"] && !options.components["webhook"] {
+		return nil, fmt.Errorf("poll interval must be a positive Go duration (for example, 5m); 0 turns the checks off, which needs the webhook component")
 	}
-	options.pollInterval = *pollInterval
 	if options.workerConcurrency == 0 || options.workerConcurrency < -1 {
 		return nil, fmt.Errorf("worker concurrency must be a positive integer")
 	}
@@ -477,6 +482,21 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 		return nil, fmt.Errorf("--status-api-url and --status-api-token-env are only valid with --status-surface page")
 	}
 	return options, nil
+}
+
+// checkInterval is how often every repository is checked for changes, or 0 for
+// never. Webhooks report changes as they happen, so with them the checks only
+// catch the ones that got lost.
+func (o *serveOptions) checkInterval() time.Duration {
+	switch {
+	case !o.components["poll"] && !o.components["webhook"]:
+		return 0
+	case o.pollInterval != nil:
+		return *o.pollInterval
+	case o.components["webhook"]:
+		return time.Hour
+	}
+	return 5 * time.Minute
 }
 
 // configureServeWebhook resolves the webhook secret when the webhook component
@@ -509,6 +529,7 @@ func serveMux(
 	workspace string,
 	lookup config.LookupEnv,
 	authToken string,
+	registered *registrar,
 	out io.Writer,
 ) http.Handler {
 	var control reliabilitySource
@@ -580,9 +601,7 @@ func serveMux(
 		webhookHandler = github.WebhookHandler{
 			Secret: options.webhookSecret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
 			ControlRepo: controlRepository, OnTag: releaser.Pushed,
-			OnControlRepoSync: func(ctx context.Context) error {
-				return refreshConfiguredRepositories(ctx, controlRepository, store, repositoryGit, out)
-			},
+			OnControlRepoSync: registered.Register,
 		}
 	}
 	return composeServeMux(options, uiHandler, packagesHandler, status, webhookHandler)
@@ -714,37 +733,6 @@ func runServeRunners(parent context.Context, runners []func(context.Context) err
 		}
 	}
 	return runErr
-}
-
-func runPollService(
-	ctx context.Context,
-	poller *polling.Poller,
-	interval time.Duration,
-	out io.Writer,
-	status func(string),
-) error {
-	fmt.Fprintf(out, "[poll] Git polling service: checking all branches every %s (up to %d repositories concurrently).\n",
-		interval, polling.DefaultConcurrency)
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		stats, err := poller.Poll(ctx)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		// Errors are written as ordinary lines first so the refreshing
-		// status line stays below them and they are never overwritten.
-		if err != nil {
-			fmt.Fprintf(out, "[poll] Polling errors: %v\n", err)
-		}
-		status(fmt.Sprintf("[poll] %s Polling complete: checked %d repositories; queued %d builds.",
-			time.Now().Format("15:04:05"), stats.Repositories, stats.BuildsQueued))
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-	}
 }
 
 func runWorkerService(

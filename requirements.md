@@ -99,20 +99,18 @@ Decided in a design review on 2026-12-20. The first slice is built; [docs/implem
 - **Webhook triggers:** Accept Git-host webhooks through pluggable provider adapters.
 - **Webhook-triggered refresh:** After authenticating and translating a webhook, refresh the registered local Git repository and its cached refs through the provider-neutral Git adapter before building the exact commit from the event. Do not treat webhook payload data as the source of truth for branch/head metadata.
 
-#### Checking repositories for changes (designed 2026-12-29, not built)
+#### Checking repositories for changes (confirmed and built 2026-12-29)
 
-Agreed with the product owner in outline; the details marked below are still to confirm. It must stay cheap with thousands of repositories.
+It must stay cheap with thousands of repositories.
 
-- **Webhooks first:** Webhooks are how changes normally arrive. A regular check of every repository catches what a webhook missed: branch heads are built and release tags are acted on, as when polling today.
-- **Light check:** Checking a repository is one request for its refs and default branch. It is fetched only when they differ from the local copy, so an unchanged repository costs one small request.
-- **Spread out:** Checks are spaced evenly over the interval instead of all starting together, and only a few run at once.
+- **Webhooks first:** Webhooks are how changes normally arrive. A regular check of every repository catches what a webhook missed: branch heads are built and release tags are acted on. A push that a webhook already queued for the same branch is not queued again.
+- **Light check:** Checking a repository is one request for its branches and tags. It is fetched only when they differ from the local copy, so an unchanged repository costs one small request.
+- **Spread out:** Checks are spaced evenly over the interval instead of all starting together, and at most four run at once. The next one checked is always the one last checked the longest ago. A fetch for a webhook or a build does not count as a check, because it does not look for other branches that a lost webhook left unbuilt. When the checks cannot keep up with the interval, the log says so.
 - **One setting:** How often every repository is checked (`--poll-interval`) is the only setting, because it depends on what the tool cannot know: the number of repositories, the Git host's limits, and how late is too late. The light check, the spacing and the startup behavior are not configurable. Further settings wait until an installation needs one.
-- **Defaults:** Every hour when webhooks are received, and every 5 minutes otherwise. A server that only receives webhooks does the hourly check too, unless it is switched off (to confirm: with an interval of `0`).
+- **Defaults:** Every hour when webhooks are received, and every 5 minutes otherwise. A server that only receives webhooks does the hourly check too, unless it is switched off with an interval of `0`.
 - **Startup does not wait for repositories:** The server syncs the control repo, records which repositories are registered, and starts serving, without contacting any target repository. A new repository is listed at once; its branches appear after its first check, or when someone opens it. A push to the control repo does the same instead of fetching every repository.
-- **After a start:** The first round begins right away in the background, so changes pushed while the server was down are found. To confirm: it is not spread over the whole interval, but runs through the repositories a few at a time.
+- **After a start:** The first round begins right away in the background, so changes pushed while the server was down are found. It is not spread over the interval, but runs through the repositories a few at a time. A new repository, or one with a new release tag pattern, does not wait for its turn either.
 - **Failures:** A repository that cannot be reached is reported and tried again in the next round. It does not stop the server from starting or hold up the others.
-
-Until this is built, each poll makes two connections per repository, and startup and control-repo pushes fetch all repositories one after another; one that fails stops the server from starting.
 
 ### Execution and Docker
 

@@ -30,6 +30,9 @@ func (r *Repository) ReleaseTags(repositoryURL string) (map[string]signing.TagPa
 
 // signingOf returns the signing section of a repository's registration.
 func (r Registry) signingOf(repositoryURL string) signing.RepositorySettings {
+	if r.signingByRemote != nil {
+		return r.signingByRemote[normalizeRemote(repositoryURL)]
+	}
 	registrations, _ := UniqueRegistrations(r.Repositories)
 	for _, registration := range registrations {
 		if normalizeRemote(registration.URL) == normalizeRemote(repositoryURL) {
@@ -37,6 +40,16 @@ func (r Registry) signingOf(repositoryURL string) signing.RepositorySettings {
 		}
 	}
 	return signing.RepositorySettings{}
+}
+
+// indexSigning makes signingOf a lookup, because release tags ask about every
+// repository every few seconds.
+func (r *Registry) indexSigning() {
+	registrations, _ := UniqueRegistrations(r.Repositories)
+	r.signingByRemote = make(map[string]signing.RepositorySettings, len(registrations))
+	for _, registration := range registrations {
+		r.signingByRemote[normalizeRemote(registration.URL)] = registration.Signing
+	}
 }
 
 // ResolveSigning returns what each certificate ID stands for in builds of a

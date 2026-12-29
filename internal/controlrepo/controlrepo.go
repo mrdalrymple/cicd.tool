@@ -61,6 +61,10 @@ type Registry struct {
 	// switch it off, or keep it for less time.
 	Reliability  config.ReliabilityConfig `yaml:"reliability,omitempty"`
 	Repositories []Registration           `yaml:"repositories"`
+
+	// signingByRemote is the signing section of each registration, by its
+	// normalized URL, once indexSigning has run.
+	signingByRemote map[string]signing.RepositorySettings
 }
 
 type Registration struct {
@@ -264,6 +268,7 @@ func (r *Repository) cachedRegistry() (registry Registry, fresh bool, err error)
 	}
 	if stamp != r.settingsStamp {
 		r.settings, r.settingsErr = readRegistry(path)
+		r.settings.indexSigning()
 		r.settingsStamp, fresh = stamp, true
 	}
 	return r.settings, fresh, r.settingsErr

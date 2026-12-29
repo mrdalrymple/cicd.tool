@@ -132,7 +132,7 @@ type syncedRepository interface {
 
 // controlRepoReporter records each sync of the control repo: the sync fetches,
 // so it is also the check that the remote can be reached.
-func controlRepoReporter(store componentStore, repository syncedRepository, staleAfter time.Duration, out io.Writer) func(context.Context, error) {
+func controlRepoReporter(store componentStore, repository syncedRepository, staleAfter func() time.Duration, out io.Writer) func(context.Context, error) {
 	return func(ctx context.Context, syncErr error) {
 		if ctx.Err() != nil {
 			return
@@ -140,7 +140,7 @@ func controlRepoReporter(store componentStore, repository syncedRepository, stal
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		health := build.ComponentHealth{Name: build.ComponentControlRepo, Label: "Control repository",
-			State: build.ComponentOnline, CheckedAt: time.Now(), StaleAfter: staleAfter}
+			State: build.ComponentOnline, CheckedAt: time.Now(), StaleAfter: staleAfter()}
 		if syncErr != nil {
 			health.State = build.ComponentOffline
 			health.Detail = "The last sync failed, so the version shown here stays in use: " + withoutURLCredentials(syncErr.Error())
@@ -161,13 +161,14 @@ func controlRepoReporter(store componentStore, repository syncedRepository, stal
 	}
 }
 
-// controlRepoStaleAfter is how long a sync counts: two missed polls, or until
-// the next one when nothing polls.
+// controlRepoStaleAfter is how long a sync counts: two missed ones, or until
+// the next one when nothing syncs regularly.
 func controlRepoStaleAfter(options *serveOptions) time.Duration {
-	if !options.components["poll"] {
+	interval := options.checkInterval()
+	if interval == 0 {
 		return 0
 	}
-	return 2*options.pollInterval + time.Minute
+	return 2*interval + time.Minute
 }
 
 var urlCredentials = regexp.MustCompile(`://[^/@\s]+@`)
