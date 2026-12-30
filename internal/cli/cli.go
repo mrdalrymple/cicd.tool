@@ -1006,6 +1006,7 @@ func newDockerCLI(cfg config.Config) *execution.DockerCLI {
 	return &execution.DockerCLI{
 		Contexts: cfg.Docker.Contexts, WSLDistro: cfg.Docker.WSLDistro,
 		Engine: cfg.Docker.Engine, Services: cfg.Docker.Services,
+		StartTimeout: cfg.Docker.StartTimeout(),
 	}
 }
 

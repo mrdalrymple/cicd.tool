@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -222,6 +223,114 @@ func TestDockerReadinessAttemptsStartupOnceAndWaitsForDaemon(t *testing.T) {
 	}
 	if startCalls != 2 {
 		t.Fatalf("start calls after the retry interval = %d; want 2", startCalls)
+	}
+}
+
+// bootingWSLEngine is a stopped WSL engine whose start command works from the
+// given try on, and which answers from the given check on after that.
+func bootingWSLEngine(t *testing.T, startsAtTry, answersAtCheck int) (docker *DockerCLI, tries *int) {
+	tries = new(int)
+	checks, up := 0, false
+	var mu sync.Mutex
+	answer := engineDownThenUp(t, "wsl-engine", "tcp://127.0.0.1:2375", "linux", &up)
+	return &DockerCLI{
+		goos: "windows", Contexts: map[string]string{"linux": "wsl-engine"}, WSLDistro: "Ubuntu",
+		StartTimeout: 10 * time.Second, startInterval: time.Millisecond,
+		startCmd: func(context.Context, string, ...string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if *tries++; *tries < startsAtTry {
+				return errors.New("System has not been booted with systemd")
+			}
+			return nil
+		},
+		runCommand: func(ctx context.Context, exe string, args ...string) ([]byte, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if slices.Contains(args, "info") && *tries >= startsAtTry {
+				checks++
+				up = checks >= answersAtCheck
+			}
+			return answer(ctx, exe, args...)
+		},
+		holdDistro: func(string) (<-chan struct{}, error) { return make(chan struct{}), nil },
+	}, tries
+}
+
+func TestStartupWaitsForWSLToBootAndForTheEngineToAnswer(t *testing.T) {
+	for name, check := range map[string]func(*DockerCLI) error{
+		"worker": func(d *DockerCLI) error { return d.CheckBuildReadiness(context.Background()) },
+		"build": func(d *DockerCLI) error {
+			return d.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background())
+		},
+	} {
+		docker, tries := bootingWSLEngine(t, 3, 4)
+		if err := check(docker); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if *tries != 3 {
+			t.Errorf("%s: start commands = %d, want 3: again while WSL boots, and not after one worked", name, *tries)
+		}
+	}
+}
+
+func TestStartupReportsWhyAnEngineNeverCameUp(t *testing.T) {
+	for want, startsAtTry := range map[string]int{"not been booted with systemd": 1 << 30, "daemon unavailable": 1} {
+		docker, _ := bootingWSLEngine(t, startsAtTry, 1<<30)
+		docker.StartTimeout = 50 * time.Millisecond
+		err := docker.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "did not answer within 50ms") || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want the wait and %q", err, want)
+		}
+	}
+}
+
+func TestBuildsShareOneStartup(t *testing.T) {
+	docker, tries := bootingWSLEngine(t, 1, 100)
+	inBackground := func(ctx context.Context) <-chan error {
+		result := make(chan error, 1)
+		go func() { result <- docker.ForPlatform("linux/amd64").CheckBuildReadiness(ctx) }()
+		return result
+	}
+	var results []<-chan error
+	for range 4 {
+		results = append(results, inBackground(context.Background()))
+	}
+	for _, result := range results {
+		if err := <-result; err != nil {
+			t.Errorf("a build did not wait for the engine that was starting: %v", err)
+		}
+	}
+	if *tries != 1 {
+		t.Errorf("start commands = %d, want 1", *tries)
+	}
+}
+
+func TestCanceledBuildDoesNotFailTheOneWaitingWithIt(t *testing.T) {
+	docker, _ := bootingWSLEngine(t, 1, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	inStart := make(chan struct{})
+	start, first := docker.startCmd, true
+	docker.startCmd = func(startup context.Context, name string, args ...string) error {
+		if first {
+			first = false
+			close(inStart)
+			<-startup.Done()
+			return startup.Err()
+		}
+		return start(startup, name, args...)
+	}
+	canceled, waiting := make(chan error, 1), make(chan error, 1)
+	engine := dockerEngineContext{name: "wsl-engine", host: "tcp://127.0.0.1:2375", os: "linux"}
+	go func() { _, _, err := docker.startEngine(ctx, engine, 0); canceled <- err }()
+	<-inStart
+	go func() { _, _, err := docker.startEngine(context.Background(), engine, 0); waiting <- err }()
+	cancel()
+	if err := <-canceled; !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled build: %v", err)
+	}
+	if err := <-waiting; err != nil {
+		t.Errorf("waiting build: %v", err)
 	}
 }
 

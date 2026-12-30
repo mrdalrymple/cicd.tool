@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -120,6 +121,24 @@ type DockerConfig struct {
 	// UnusedImageDays is how long a stage image is kept after the last build
 	// that used it.
 	UnusedImageDays Limit `yaml:"unused_image_days,omitempty"`
+	// StartTimeoutSeconds is how long the runner waits for an engine it starts,
+	// including the start of its WSL distro; 0 is the default.
+	StartTimeoutSeconds int `yaml:"start_timeout_seconds,omitempty"`
+}
+
+// DefaultDockerStartTimeout is long enough for Docker Desktop, the slowest
+// engine to start. maxDockerStartSeconds bounds how long a build can hang on it.
+const (
+	DefaultDockerStartTimeout = time.Minute
+	maxDockerStartSeconds     = 600
+)
+
+// StartTimeout is the effective docker.start_timeout_seconds.
+func (c DockerConfig) StartTimeout() time.Duration {
+	if c.StartTimeoutSeconds == 0 {
+		return DefaultDockerStartTimeout
+	}
+	return time.Duration(c.StartTimeoutSeconds) * time.Second
 }
 
 // DefaultUnusedImageDays is how long unused stage images are kept, in days.
@@ -224,6 +243,10 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	case "", EngineDesktop, EngineNative:
 	default:
 		return Config{}, fmt.Errorf("docker.engine %q is unsupported; use %q or %q", cfg.Docker.Engine, EngineDesktop, EngineNative)
+	}
+	if seconds := cfg.Docker.StartTimeoutSeconds; seconds < 0 || seconds > maxDockerStartSeconds {
+		return Config{}, fmt.Errorf("docker.start_timeout_seconds %d is out of range; use 1 to %d, or leave it out for %d",
+			seconds, maxDockerStartSeconds, int(DefaultDockerStartTimeout.Seconds()))
 	}
 	for platform, name := range cfg.Docker.Services {
 		if platform != "linux" && platform != "windows" {

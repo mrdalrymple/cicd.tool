@@ -17,7 +17,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"app/internal/build"
@@ -26,7 +25,6 @@ import (
 )
 
 const (
-	dockerStartupTimeout  = time.Minute
 	dockerStartupInterval = time.Second
 	dockerContextTimeout  = 5 * time.Second
 	// A build that finds its engine down may try to start it again after this
@@ -42,9 +40,10 @@ type dockerEngineContext struct {
 }
 
 type dockerStartAttempt struct {
-	once sync.Once
-	at   time.Time
-	err  error
+	at        time.Time
+	done      chan struct{} // closed when the engine answers or the attempt ends
+	err       error         // set before done is closed
+	abandoned bool          // the caller that made it was canceled; set before done is closed
 }
 
 type dockerPlatform struct {
@@ -393,23 +392,19 @@ func (d *DockerCLI) checkOSReady(ctx context.Context, targetOS string) error {
 			return ctx.Err()
 		}
 		d.forgetUnknownDistro(engine)
-		started, startErr := d.startEngine(ctx, engine, dockerStartRetryAfter)
+		readyOS, started, startErr := d.startEngine(ctx, engine, dockerStartRetryAfter)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if startErr != nil {
 			return fmt.Errorf("Docker daemon for %s is unavailable: %w\n%s",
 				targetOS, errors.Join(err, startErr), d.platformInstructions(targetOS, engine.name))
 		}
-		if !started {
+		if !started && readyOS == "" {
 			return fmt.Errorf("Docker daemon for %s is unavailable: %w\nAutomatic startup was already attempted; %s",
 				targetOS, err, d.platformInstructions(targetOS, engine.name))
 		}
-		serverOS, err = d.waitForEngine(ctx, engine)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("Docker daemon for %s did not become ready: %w\n%s",
-				targetOS, err, d.platformInstructions(targetOS, engine.name))
-		}
+		serverOS = readyOS
 	}
 	if serverOS != targetOS {
 		d.forgetResolvedContext(targetOS)
@@ -772,26 +767,19 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 		}
 	}
 	for _, engine := range engines {
-		started, err := d.startEngine(ctx, engine, retryAfter)
+		serverOS, started, err := d.startEngine(ctx, engine, retryAfter)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
 			continue
 		}
-		if !started {
+		if !started && serverOS == "" {
 			failures = append(failures, fmt.Errorf("Docker context %q: automatic startup was already attempted", engine.name))
 			continue
 		}
-		if err := d.holdDistroOf(engine); err != nil {
-			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
-			continue
-		}
-		if serverOS, err := d.waitForEngine(ctx, engine); err == nil {
-			return d.keepWSLRunning(ctx, engine, serverOS)
-		} else if ctx.Err() != nil {
-			return ctx.Err()
-		} else {
-			failures = append(failures, fmt.Errorf("Docker context %q did not become ready: %w", engine.name, err))
-		}
+		return d.keepWSLRunning(ctx, engine, serverOS)
 	}
 	return fmt.Errorf("no Docker daemon is ready; %w\n%s", errors.Join(failures...), d.startInstructions(""))
 }
@@ -853,33 +841,133 @@ func (d *DockerCLI) configuredContexts(ctx context.Context) ([]dockerEngineConte
 	return contexts, nil
 }
 
-// startEngine attempts to start a local engine once, or again when retryAfter is
-// positive and that long has passed since the previous attempt.
-func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext, retryAfter time.Duration) (bool, error) {
+// startEngine starts a local engine and waits until it answers, which returns
+// the container OS it serves. It does so once, or again when retryAfter is
+// positive and that long has passed since the previous attempt. Callers that
+// come while an attempt is under way wait for that one. started is false when
+// this call made no attempt, and serverOS is then empty unless it waited for one.
+func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext, retryAfter time.Duration) (serverOS string, started bool, err error) {
+	for {
+		attempt, mine := d.startAttempt(engine.host, retryAfter)
+		if mine {
+			serverOS, err := d.startAndWait(ctx, engine)
+			if ctx.Err() != nil {
+				// This caller gave up, which says nothing about the engine.
+				d.abandonStart(engine.host, attempt)
+				return "", true, ctx.Err()
+			}
+			if err != nil {
+				attempt.err = fmt.Errorf("automatic startup failed: %w", err)
+			}
+			close(attempt.done)
+			return serverOS, true, attempt.err
+		}
+		select {
+		case <-attempt.done:
+			return "", false, attempt.err
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		case <-attempt.done:
+		}
+		if attempt.abandoned {
+			continue
+		}
+		if attempt.err != nil {
+			return "", false, attempt.err
+		}
+		serverOS, err := d.serverOS(ctx, engine)
+		return serverOS, false, err
+	}
+}
+
+// startAttempt returns the attempt to start the engine at host, and whether the
+// caller has to make it.
+func (d *DockerCLI) startAttempt(host string, retryAfter time.Duration) (attempt *dockerStartAttempt, mine bool) {
 	d.startsMu.Lock()
+	defer d.startsMu.Unlock()
+	if attempt := d.starts[host]; attempt != nil {
+		select {
+		case <-attempt.done:
+			if retryAfter <= 0 || d.timeNow().Sub(attempt.at) < retryAfter {
+				return attempt, false
+			}
+		default:
+			return attempt, false
+		}
+	}
 	if d.starts == nil {
 		d.starts = make(map[string]*dockerStartAttempt)
 	}
-	now := d.timeNow
-	attempt, ok := d.starts[engine.host]
-	if !ok || (retryAfter > 0 && now().Sub(attempt.at) >= retryAfter) {
-		attempt = &dockerStartAttempt{at: now()}
-		d.starts[engine.host] = attempt
-	}
-	d.startsMu.Unlock()
+	attempt = &dockerStartAttempt{at: d.timeNow(), done: make(chan struct{})}
+	d.starts[host] = attempt
+	return attempt, true
+}
 
-	started := false
-	attempt.once.Do(func() {
-		started = true
-		if d.OnStart != nil {
-			d.OnStart()
-		}
-		attempt.err = d.startLocalEngine(ctx, engine)
-	})
-	if attempt.err != nil {
-		return started, fmt.Errorf("automatic startup failed: %w", attempt.err)
+func (d *DockerCLI) abandonStart(host string, attempt *dockerStartAttempt) {
+	d.startsMu.Lock()
+	defer d.startsMu.Unlock()
+	delete(d.starts, host)
+	attempt.abandoned = true
+	close(attempt.done)
+}
+
+// startAndWait starts an engine and asks it until it answers or the startup
+// timeout passes.
+func (d *DockerCLI) startAndWait(ctx context.Context, engine dockerEngineContext) (string, error) {
+	if d.OnStart != nil {
+		d.OnStart()
 	}
-	return started, nil
+	timeout := d.StartTimeout
+	if timeout <= 0 {
+		timeout = config.DefaultDockerStartTimeout
+	}
+	startup, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	interval := d.startInterval
+	if interval <= 0 {
+		interval = dockerStartupInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	inWSL := d.hostOS() == "windows" && d.engineDistro(engine) != ""
+	started := false
+	var last error
+	for {
+		if !started {
+			err := d.startLocalEngine(startup, engine)
+			started = err == nil
+			// While a distro boots, the command can fail because systemd is not
+			// up yet, or take too long. Anywhere else a failure is final.
+			if err != nil && !inWSL {
+				return "", err
+			}
+			if err != nil && (last == nil || startup.Err() == nil) {
+				last = err
+			}
+			if started {
+				if err := d.holdDistroOf(engine); err != nil {
+					return "", err
+				}
+			}
+		}
+		serverOS, err := d.serverOS(startup, engine)
+		if err == nil {
+			return serverOS, nil
+		}
+		// An error that the timeout itself caused explains nothing.
+		if last == nil || (started && startup.Err() == nil) {
+			last = err
+		}
+		select {
+		case <-startup.Done():
+			return "", fmt.Errorf("the engine did not answer within %s: %w", timeout, last)
+		case <-ticker.C:
+		}
+	}
 }
 
 func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineContext) error {
@@ -934,27 +1022,6 @@ func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineCon
 		return fmt.Errorf("no safe automatic start command is known for endpoint %q", engine.host)
 	default:
 		return fmt.Errorf("automatic Docker startup is not supported on %s", d.hostOS())
-	}
-}
-
-func (d *DockerCLI) waitForEngine(ctx context.Context, engine dockerEngineContext) (string, error) {
-	startupContext, cancel := context.WithTimeout(ctx, dockerStartupTimeout)
-	defer cancel()
-	ticker := time.NewTicker(dockerStartupInterval)
-	defer ticker.Stop()
-	for {
-		serverOS, err := d.serverOS(startupContext, engine)
-		if err == nil {
-			return serverOS, nil
-		}
-		if err := startupContext.Err(); err != nil {
-			return "", err
-		}
-		select {
-		case <-startupContext.Done():
-			return "", startupContext.Err()
-		case <-ticker.C:
-		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"app/internal/product"
 )
@@ -189,9 +190,12 @@ func TestLoadValidatesExecutionBackendAndDockerEngine(t *testing.T) {
 			product.EnvKubernetesContext: "in-cluster", product.EnvKubernetesNamespace: "builds"}},
 		"kubernetes namespace from the environment is validated": {yaml: "execution_backend: kubernetes\nkubernetes:\n  context: a\n  namespace: b\n",
 			env: map[string]string{product.EnvKubernetesNamespace: "Not Valid"}, wantErr: "kubernetes.namespace"},
-		"desktop engine": {yaml: "docker:\n  engine: desktop\n"},
-		"native engine":  {yaml: "docker:\n  engine: native\n"},
-		"unknown engine": {yaml: "docker:\n  engine: podman\n", wantErr: "docker.engine"},
+		"desktop engine":         {yaml: "docker:\n  engine: desktop\n"},
+		"native engine":          {yaml: "docker:\n  engine: native\n"},
+		"start timeout":          {yaml: "docker:\n  start_timeout_seconds: 20\n"},
+		"negative start timeout": {yaml: "docker:\n  start_timeout_seconds: -1\n", wantErr: "docker.start_timeout_seconds"},
+		"endless start timeout":  {yaml: "docker:\n  start_timeout_seconds: 601\n", wantErr: "docker.start_timeout_seconds"},
+		"unknown engine":         {yaml: "docker:\n  engine: podman\n", wantErr: "docker.engine"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -212,12 +216,15 @@ func TestLoadValidatesExecutionBackendAndDockerEngine(t *testing.T) {
 
 func TestSavePersistsDockerEngine(t *testing.T) {
 	workspace := t.TempDir()
-	if err := Save(Config{Workspace: workspace, ExecutionBackend: ExecutionDocker, Docker: DockerConfig{Engine: EngineNative}}); err != nil {
+	if err := Save(Config{Workspace: workspace, ExecutionBackend: ExecutionDocker, Docker: DockerConfig{Engine: EngineNative, StartTimeoutSeconds: 20}}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(workspace, "", nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Docker.StartTimeout() != 20*time.Second || (DockerConfig{}).StartTimeout() != DefaultDockerStartTimeout {
+		t.Errorf("start timeout = %s, default %s", cfg.Docker.StartTimeout(), (DockerConfig{}).StartTimeout())
 	}
 	if cfg.Docker.Engine != EngineNative || cfg.ExecutionBackend != ExecutionDocker {
 		t.Fatalf("round trip = %+v, want engine and backend preserved", cfg)
