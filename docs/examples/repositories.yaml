@@ -9,12 +9,13 @@ images:
   # nested (default; flat for Docker Hub), flat, or single.
   layout: nested
 
-# Commit links in the web UI. GitHub works without this; add a pattern for
-# other hosts, or to replace the GitHub format.
+# How a host addresses its web pages. Each one left out is as on GitHub, after
+# the repository's own address. Define those that are different on your host.
 source_links:
   - host: git.example.com   # host name only, without scheme or port
-    commit: "https://git.example.com/{path}/-/commit/{sha}"   # {sha} required
-    file: "https://git.example.com/{path}/-/blob/{sha}/{file}#L{line}"   # optional; links to a repository's entry in this file
+    commit: "https://git.example.com/{path}/-/commit/{sha}"
+    file: "https://git.example.com/{path}/-/blob/{sha}/{file}#L{line}"
+    diff: "https://git.example.com/{path}/-/compare/{from}...{to}"
 
 # The reliability summary of build failures (see "Reliability summary"). The
 # deployment's config.yaml decides; this can only narrow it.

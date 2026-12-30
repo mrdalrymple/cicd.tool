@@ -403,7 +403,9 @@
             "id": {"type": "integer"}, "at": {"type": "string", "format": "date-time"}, "component": {"type": "string"},
             "instance": {"type": "string"}, "problem": {"type": "boolean"}, "repository": {"type": "string"},
             "definition_url": {"type": "string", "description": "The page that shows how the control repo defines the repository."},
-            "commit": {"type": "string"}, "commit_url": {"type": "string"}, "job": {"type": "integer"}, "run": {"type": "string"}, "message": {"type": "string"}}}},
+            "commit": {"type": "string"}, "commit_url": {"type": "string"},
+            "previous": {"type": "string", "description": "The commit that this one took the place of."}, "diff_url": {"type": "string", "description": "The page with the changes since previous."},
+            "job": {"type": "integer"}, "run": {"type": "string"}, "message": {"type": "string"}}}},
           "more": {"type": "boolean", "description": "Further events match: newer ones with after, older ones otherwise."},
           "next": {"type": "integer", "description": "The value of after for the events that follow."},
           "now": {"type": "object", "description": "What all servers are doing, whatever the query selects. Left out with before.", "properties": {

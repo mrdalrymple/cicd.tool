@@ -21,7 +21,7 @@ func TestCommitURLFollowsRegistryChanges(t *testing.T) {
 		}
 		return url
 	}
-	if got := commitURL(); got != "" {
+	if got := commitURL(); got != "https://git.example.com/acme/tool/commit/abc" {
 		t.Fatalf("URL without a registry = %q", got)
 	}
 	config := "source_links:\n  - host: git.example.com\n    commit: https://git.example.com/{path}/c/{sha}\nrepositories: []\n"

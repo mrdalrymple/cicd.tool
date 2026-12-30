@@ -150,11 +150,13 @@ type WorkerHealth struct {
 }
 
 type Event struct {
-	ID         int64     `json:"id"`
-	Kind       string    `json:"kind"`
-	Message    string    `json:"message"`
-	CurrentSHA string    `json:"current_sha,omitempty"`
-	UpdatedSHA string    `json:"updated_sha,omitempty"`
+	ID         int64  `json:"id"`
+	Kind       string `json:"kind"`
+	Message    string `json:"message"`
+	CurrentSHA string `json:"current_sha,omitempty"`
+	UpdatedSHA string `json:"updated_sha,omitempty"`
+	// DiffURL shows the changes. It is found when events are shown.
+	DiffURL    string    `json:"diff_url,omitempty"`
 	OccurredAt time.Time `json:"occurred_at"`
 }
 

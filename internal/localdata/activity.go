@@ -20,10 +20,10 @@ func (s *Store) SaveActivity(ctx context.Context, events []activity.Event) error
 				key = repositoryKey(event.Repository)
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO activity
-				(occurred_at,component,instance,problem,repository_url,repository_key,commit_sha,job_id,run_id,message)
-				VALUES (?,?,?,?,?,?,?,?,?,?)`,
+				(occurred_at,component,instance,problem,repository_url,repository_key,commit_sha,previous_sha,job_id,run_id,message)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 				event.At.UTC().Format(checkTime), event.Component, event.Instance, event.Problem, event.Repository, key,
-				event.Commit, event.Job, event.Run, event.Message); err != nil {
+				event.Commit, event.Previous, event.Job, event.Run, event.Message); err != nil {
 				return fmt.Errorf("save activity: %w", err)
 			}
 		}
@@ -69,7 +69,7 @@ func (s *Store) Activity(ctx context.Context, query activity.Query) (activity.Pa
 	}
 	arguments = append(arguments, query.Limit+1)
 	rows, err := s.db.QueryContext(ctx, `SELECT id,occurred_at,component,instance,problem,repository_url,
-		commit_sha,job_id,run_id,message
+		commit_sha,previous_sha,job_id,run_id,message
 		FROM activity WHERE `+strings.Join(where, " AND ")+` ORDER BY id `+order+` LIMIT ?`, arguments...)
 	if err != nil {
 		return activity.Page{}, fmt.Errorf("list activity: %w", err)
@@ -79,7 +79,7 @@ func (s *Store) Activity(ctx context.Context, query activity.Query) (activity.Pa
 		var event activity.Event
 		var at string
 		if err := rows.Scan(&event.ID, &at, &event.Component, &event.Instance, &event.Problem, &event.Repository,
-			&event.Commit, &event.Job, &event.Run, &event.Message); err != nil {
+			&event.Commit, &event.Previous, &event.Job, &event.Run, &event.Message); err != nil {
 			return activity.Page{}, fmt.Errorf("read activity: %w", err)
 		}
 		if event.At, err = time.Parse(checkTime, at); err != nil {

@@ -26,6 +26,8 @@ type ActivityReader interface {
 // ActivityLinks finds the pages on the hosting services that events link to.
 type ActivityLinks interface {
 	SourceLinks
+	// DiffURL returns the page with the changes between two commits, or "".
+	DiffURL(repositoryURL, from, to string) (string, error)
 	// DefinitionURL returns the page that shows how the control repo defines a
 	// repository, or "".
 	DefinitionURL(ctx context.Context, repositoryURL string) (string, error)
@@ -49,6 +51,7 @@ type linkedNow struct {
 type linkedEvent struct {
 	activity.Event
 	CommitURL     string `json:"commit_url,omitempty"`
+	DiffURL       string `json:"diff_url,omitempty"`
 	DefinitionURL string `json:"definition_url,omitempty"`
 }
 
@@ -100,6 +103,13 @@ func (h StatusHandler) activity(writer http.ResponseWriter, request *http.Reques
 	})
 }
 
+func (h StatusHandler) diffURL(repositoryURL, from, to string) (string, error) {
+	if h.Links == nil {
+		return sourcelink.DiffURL(nil, repositoryURL, from, to), nil
+	}
+	return h.Links.DiffURL(repositoryURL, from, to)
+}
+
 // link adds the links to events. An error only means that links are missing.
 func (h StatusHandler) link(ctx context.Context, events []activity.Event) ([]linkedEvent, error) {
 	linked := make([]linkedEvent, len(events))
@@ -136,6 +146,12 @@ func (h StatusHandler) link(ctx context.Context, events []activity.Event) ([]lin
 			commits[key] = commit
 		}
 		linked[index].CommitURL = commit
+		if event.Previous != "" {
+			var err error
+			if linked[index].DiffURL, err = h.diffURL(event.Repository, event.Previous, event.Commit); err != nil {
+				problem = err
+			}
+		}
 	}
 	return linked, problem
 }

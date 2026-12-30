@@ -113,8 +113,10 @@ function sourceLink(text, href) {
   return node;
 }
 // The message, with the commits it names as links: whole ones, which are of the
-// event's repository, and the start of the event's own.
+// event's repository, and the start of the event's own. An update links to its
+// changes instead.
 function withCommits(event) {
+  if (event.diff_url) return [sourceLink(event.message, event.diff_url)];
   if (!event.commit_url) return [event.message];
   return event.message.split(/\b([0-9a-f]{7,40})\b/).map((part, index) => {
     if (index % 2 === 0 || part.length < 40 && !event.commit.startsWith(part)) return part;

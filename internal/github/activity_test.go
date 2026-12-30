@@ -46,6 +46,9 @@ func TestWebhookActivity(t *testing.T) {
 	expect(tool+"Push of tag v1.", tool+"Push of tag v1 was not handled: no such commit")
 	send("ping", "secret", "refs/heads/main")
 	expect(`[webhook] Ignored a "ping" event: only pushes are used.`)
+	handler.ControlRepo = &recordingControlRepo{}
+	send("push", "secret", "refs/heads/main")
+	expect(tool+"Push to main.", tool+"Control repo updated: head-0 -> head-1.")
 	// Anyone can send these, so they are not recorded one by one, and nothing
 	// they contain is.
 	for range 50 {

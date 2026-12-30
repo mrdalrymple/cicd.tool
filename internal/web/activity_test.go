@@ -110,6 +110,10 @@ func (f fakeLinks) CommitURL(repositoryURL, sha string) (string, error) {
 	return repositoryURL + "/commit/" + sha, f.err
 }
 
+func (f fakeLinks) DiffURL(repositoryURL, from, to string) (string, error) {
+	return repositoryURL + "/diff/" + from + "/" + to, f.err
+}
+
 func (f fakeLinks) DefinitionURL(_ context.Context, repositoryURL string) (string, error) {
 	return "https://host/control#" + repositoryURL, f.err
 }
@@ -122,7 +126,7 @@ func (s someActivity) Activity(context.Context, activity.Query) (activity.Page, 
 
 func TestActivityLinks(t *testing.T) {
 	events := someActivity{
-		{ID: 1, Repository: "https://github.com/acme/tool", Commit: "abc", Message: "Push."},
+		{ID: 1, Repository: "https://github.com/acme/tool", Commit: "abc", Previous: "old", Message: "Push."},
 		{ID: 2, Repository: "https://github.com/acme/tool", Message: "Cloning."},
 		{ID: 3, Message: "Started."},
 	}
@@ -132,8 +136,9 @@ func TestActivityLinks(t *testing.T) {
 		count int // of definition links
 	}{
 		"control repo": {fakeLinks{}, []string{`"commit_url":"https://github.com/acme/tool/commit/abc"`,
-			`"definition_url":"https://host/control#https://github.com/acme/tool"`, `"next":3`}, 2},
-		"none":       {nil, []string{`"commit_url":"https://github.com/acme/tool/commit/abc"`}, 0},
+			`"definition_url":"https://host/control#https://github.com/acme/tool"`, `"next":3`,
+			`"diff_url":"https://github.com/acme/tool/diff/old/abc"`}, 2},
+		"none":       {nil, []string{`"commit_url":"https://github.com/acme/tool/commit/abc"`, `"diff_url":"https://github.com/acme/tool/compare/old...abc"`}, 0},
 		"unreadable": {fakeLinks{errors.New("bad YAML")}, []string{`"link_error":"bad YAML"`, `"message":"Push."`}, 2},
 	} {
 		body := request(StatusHandler{Activity: events, Links: test.links}, ActivityAPIPath, "").Body.String()

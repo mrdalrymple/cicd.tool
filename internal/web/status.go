@@ -42,8 +42,8 @@ type StatusHandler struct {
 	Operations OperationalReporter
 	// Activity is nil on a page-only server, like Operations.
 	Activity ActivityReader
-	// Links is optional; without it only commits on hosts with a built-in
-	// format are linked.
+	// Links is optional; without it, links have the default format and
+	// repositories have none to their definition.
 	Links ActivityLinks
 	// Cache is optional; it is used for the activity, which pages poll.
 	Cache      *ResponseCache
@@ -108,10 +108,29 @@ func (h StatusHandler) status(writer http.ResponseWriter, request *http.Request)
 			return
 		}
 		stats.QueueLimit = h.QueueLimit
+		h.linkUpdates(&stats)
 		writeJSON(writer, http.StatusOK, stats)
 		return
 	}
 	h.proxy(writer, request, StatusAPIPath)
+}
+
+// linkUpdates adds the changes to the control repo's updates. Without them the
+// page still names the commits; the Activity page says why links are missing.
+func (h StatusHandler) linkUpdates(stats *build.OperationalStats) {
+	page := ""
+	for _, component := range stats.Components {
+		if component.Name == build.ComponentControlRepo {
+			page = component.URL
+		}
+	}
+	if page == "" {
+		return
+	}
+	for index := range stats.Events {
+		event := &stats.Events[index]
+		event.DiffURL, _ = h.diffURL(page, event.CurrentSHA, event.UpdatedSHA)
+	}
 }
 
 // proxy answers a page-only server's API request with the answer of the server
@@ -322,7 +341,7 @@ async function refresh() {
       const timestamp = document.createElement('time');
       timestamp.dateTime = event.occurred_at;
       timestamp.textContent = new Date(event.occurred_at).toISOString() + ' - ';
-      item.append(timestamp, document.createTextNode(event.message));
+      item.append(timestamp, linkOrText(event.message, event.diff_url));
       events.append(item);
     }
     document.getElementById('no-events').textContent =

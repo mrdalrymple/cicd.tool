@@ -39,9 +39,11 @@ type Event struct {
 	// Repository is the URL of the repository it is about, if any.
 	Repository string `json:"repository,omitempty"`
 	Commit     string `json:"commit,omitempty"`
-	Job        int64  `json:"job,omitempty"`
-	Run        string `json:"run,omitempty"`
-	Message    string `json:"message"`
+	// Previous is the commit that Commit took the place of, for an update.
+	Previous string `json:"previous,omitempty"`
+	Job      int64  `json:"job,omitempty"`
+	Run      string `json:"run,omitempty"`
+	Message  string `json:"message"`
 }
 
 // Query selects events. At most one of After and Before is set; with neither,

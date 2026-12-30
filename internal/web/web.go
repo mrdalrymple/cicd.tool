@@ -68,7 +68,7 @@ type Handler struct {
 	BasePath string
 	// ShowStatus adds the Status tab, when the status page is served.
 	ShowStatus bool
-	// Links is optional; without it only built-in formats are used.
+	// Links is optional; without it links have the default format.
 	Links SourceLinks
 	// Cache is optional; without it every request reads the store.
 	Cache *ResponseCache

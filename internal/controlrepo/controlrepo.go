@@ -210,9 +210,18 @@ func (r *Repository) Repositories(context.Context) ([]Registration, error) {
 	return append([]Registration(nil), registry.Repositories...), nil
 }
 
-// CommitURL returns the web page of a commit in a repository, or "" when its
-// host has none configured or built in. It fails while the registry cannot be
-// read.
+// DiffURL returns the web page with the changes between two commits of a
+// repository. It is "" and fails as for CommitURL.
+func (r *Repository) DiffURL(repositoryURL, from, to string) (string, error) {
+	registry, _, err := r.cachedRegistry()
+	if err != nil {
+		return "", err
+	}
+	return sourcelink.DiffURL(registry.SourceLinks, repositoryURL, from, to), nil
+}
+
+// CommitURL returns the web page of a commit in a repository, or "" when that
+// is not on a host. It fails while the registry cannot be read.
 func (r *Repository) CommitURL(repositoryURL, sha string) (string, error) {
 	registry, fresh, err := r.cachedRegistry()
 	if err != nil {

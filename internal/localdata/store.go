@@ -203,6 +203,7 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		// The promotion a run carried out, and the build it released.
 		`ALTER TABLE runs ADD COLUMN promotion TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN promoted_run TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE activity ADD COLUMN previous_sha TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN tag TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN promotion TEXT NOT NULL DEFAULT ''`,

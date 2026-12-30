@@ -406,6 +406,7 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 			Detail: "Docker daemon is unavailable", LastSeenAt: time.Unix(1, 0).UTC()}},
 		BuildStartsByHour: []build.BuildStartBucket{{Weekday: "Monday", Hour: 10, Count: 3}},
 		QueueWaitSamples:  2,
+		Components:        []build.ComponentHealth{{Name: build.ComponentControlRepo, URL: "https://git.example.com/acme/control"}},
 		Events: []build.Event{{
 			Kind: "control_repo_updated", Message: "Control repository updated from old-sha to new-sha",
 			CurrentSHA: "old-sha", UpdatedSHA: "new-sha", OccurredAt: time.Unix(1, 0).UTC(),
@@ -427,6 +428,7 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 		!strings.Contains(response.Body.String(), `"detail":"Docker daemon is unavailable"`) ||
 		!strings.Contains(response.Body.String(), `"weekday":"Monday"`) ||
 		!strings.Contains(response.Body.String(), `"current_sha":"old-sha"`) ||
+		!strings.Contains(response.Body.String(), `"diff_url":"https://git.example.com/acme/control/compare/old-sha...new-sha"`) ||
 		!strings.Contains(response.Body.String(), `"updated_sha":"new-sha"`) {
 		t.Fatalf("status API response = %d %q", response.Code, response.Body.String())
 	}
@@ -439,7 +441,7 @@ func TestHandlerServesOperationalDashboardAndStats(t *testing.T) {
 		strings.Index(body, `id="control-repo"`) > strings.Index(body, "<h2>Components</h2>") ||
 		!strings.Contains(body, `const controlRepoName = "control_repo"`) ||
 		!strings.Contains(body, "stats.components") ||
-		!strings.Contains(body, "document.createTextNode(event.message)") {
+		!strings.Contains(body, "linkOrText(event.message, event.diff_url)") {
 		t.Fatalf("dashboard does not render recent events above the queue: %d %q", response.Code, body)
 	}
 }

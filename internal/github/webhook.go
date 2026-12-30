@@ -28,6 +28,7 @@ type DeliveryStore interface {
 type ControlRepository interface {
 	MatchesRemote(context.Context, string) (bool, error)
 	Sync(context.Context) error
+	Head(context.Context) (string, error)
 }
 
 type WebhookHandler struct {
@@ -129,6 +130,8 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 		if isControlRepo {
+			// Only the event tells the difference, so it does without on an error.
+			before, _ := h.ControlRepo.Head(request.Context())
 			if err := h.ControlRepo.Sync(request.Context()); err != nil {
 				refused(err)
 				http.Error(writer, "sync control repo", http.StatusInternalServerError)
@@ -142,6 +145,10 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 				}
 			}
 			event.Message = "This is the control repo; its settings are up to date here."
+			if after, _ := h.ControlRepo.Head(request.Context()); before != "" && after != "" && before != after {
+				event.Previous, event.Commit = before, after
+				event.Message = fmt.Sprintf("Control repo updated: %s -> %s.", before, after)
+			}
 			h.Activity.Record(request.Context(), event)
 			claimed, err := h.Store.ClaimDelivery(request.Context(), deliveryID)
 			if err != nil {

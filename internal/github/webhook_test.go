@@ -216,6 +216,10 @@ func (*recordingControlRepo) MatchesRemote(context.Context, string) (bool, error
 	return true, nil
 }
 
+func (r *recordingControlRepo) Head(context.Context) (string, error) {
+	return fmt.Sprintf("head-%d", r.syncs), nil
+}
+
 func (r *recordingControlRepo) Sync(context.Context) error {
 	r.syncs++
 	return r.syncErr
