@@ -7,6 +7,7 @@ button,input,select{font:inherit}
 a{color:#2463a6}
 #error{color:#a00}
 #error:empty{display:none}
+#link-error{color:#57606a;font-size:.85rem;margin:.5rem 0 0}
 .filters{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;margin:0 0 .75rem}
 .filters label{display:inline-flex;gap:.35rem;align-items:center}
 #feed{height:calc(100vh - 19rem);min-height:18rem;overflow:auto;overflow-anchor:none;border:1px solid #ddd;border-radius:.35rem;background:#f6f8fa;font:.85rem/1.5 ui-monospace,Consolas,monospace}
@@ -43,10 +44,11 @@ a{color:#2463a6}
 <div id="lines"></div>
 <div id="empty" hidden></div>
 </div>
+<p id="link-error" hidden></p>
 <div id="follow"><span id="state"></span><button type="button" id="latest" hidden></button></div>
 <script>
 const apiPath = '__BASE_PATH__/api/activity';
-// Builds and repositories have pages here only when this server has the UI.
+// Builds have pages here only when this server has the UI.
 const linked = __LINKED__;
 const pace = 2000, errorPace = 10000;
 // Lines kept while following; older ones can be loaded again.
@@ -92,6 +94,22 @@ function link(text, href) {
   node.href = href;
   return node;
 }
+// A page on a hosting service opens beside this one, which keeps following.
+function sourceLink(text, href) {
+  const node = link(text, href);
+  node.target = '_blank';
+  node.rel = 'noopener noreferrer';
+  return node;
+}
+// The message, with the commits it names as links: whole ones, which are of the
+// event's repository, and the start of the event's own.
+function withCommits(event) {
+  if (!event.commit_url) return [event.message];
+  return event.message.split(/\b([0-9a-f]{7,40})\b/).map((part, index) => {
+    if (index % 2 === 0 || part.length < 40 && !event.commit.startsWith(part)) return part;
+    return sourceLink(part, event.commit_url.replace(event.commit, part.length === 40 ? part : event.commit));
+  });
+}
 function eventLine(event) {
   const line = element('div', 'event' + (event.problem ? ' problem' : ''));
   const at = new Date(event.at);
@@ -103,20 +121,20 @@ function eventLine(event) {
   const text = element('span', 'text');
   if (event.repository) {
     const name = repositoryName(event.repository);
-    const repository = linked && event.repository_id
-      ? link(name, '__BASE_PATH__/repositories/' + encodeURIComponent(event.repository_id)) : element('span', '', name);
+    const repository = event.definition_url ? sourceLink(name, event.definition_url) : element('span', '', name);
     repository.title = event.repository;
     text.append(repository);
     if (event.commit) {
-      const commit = element('span', '', '@' + event.commit.slice(0, 7));
+      const short = event.commit.slice(0, 7);
+      const commit = event.commit_url ? sourceLink(short, event.commit_url) : element('span', '', short);
       commit.title = event.commit;
-      text.append(commit);
+      text.append('@', commit);
     }
     text.append(': ');
   }
-  text.append(event.message);
+  if (linked && event.run) text.append(link(event.message, '__BASE_PATH__/runs/' + encodeURIComponent(event.run)));
+  else text.append(...withCommits(event));
   if (event.job && !new RegExp('\\bjob ' + event.job + '\\b', 'i').test(event.message)) text.append(' (job ' + event.job + ')');
-  if (linked && event.run) text.append(' ', link('Open build', '__BASE_PATH__/runs/' + encodeURIComponent(event.run)));
   line.append(time, element('span', 'component', event.component), instance, text);
   line.dataset.id = event.id;
   line.dataset.day = dayOf(at);
@@ -141,7 +159,10 @@ async function ask(parameters) {
   }
   if (!response.ok) throw new Error('Could not load the activity: request failed (' + response.status + ').');
   byId('auth-form').hidden = true;
-  return response.json();
+  const page = await response.json();
+  byId('link-error').hidden = !page.link_error;
+  byId('link-error').textContent = 'Some links are missing: ' + page.link_error;
+  return page;
 }
 function schedule(wait) {
   clearTimeout(timer);

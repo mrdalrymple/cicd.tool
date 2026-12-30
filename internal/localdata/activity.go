@@ -68,10 +68,7 @@ func (s *Store) Activity(ctx context.Context, query activity.Query) (activity.Pa
 		order = "ASC"
 	}
 	arguments = append(arguments, query.Limit+1)
-	// The control repo may write the URL in another way than the event does.
 	rows, err := s.db.QueryContext(ctx, `SELECT id,occurred_at,component,instance,problem,repository_url,
-		CASE WHEN repository_url='' THEN '' ELSE COALESCE((SELECT r.id FROM repositories r
-			WHERE r.url IN (repository_url,repository_key,repository_key||'.git') LIMIT 1),'') END,
 		commit_sha,job_id,run_id,message
 		FROM activity WHERE `+strings.Join(where, " AND ")+` ORDER BY id `+order+` LIMIT ?`, arguments...)
 	if err != nil {
@@ -82,7 +79,7 @@ func (s *Store) Activity(ctx context.Context, query activity.Query) (activity.Pa
 		var event activity.Event
 		var at string
 		if err := rows.Scan(&event.ID, &at, &event.Component, &event.Instance, &event.Problem, &event.Repository,
-			&event.RepositoryID, &event.Commit, &event.Job, &event.Run, &event.Message); err != nil {
+			&event.Commit, &event.Job, &event.Run, &event.Message); err != nil {
 			return activity.Page{}, fmt.Errorf("read activity: %w", err)
 		}
 		if event.At, err = time.Parse(checkTime, at); err != nil {

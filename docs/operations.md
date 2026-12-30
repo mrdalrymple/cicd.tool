@@ -64,9 +64,10 @@ repositories:
 source_links:
   - host: git.example.com   # host name only, without scheme or port
     commit: "https://git.example.com/{path}/-/commit/{sha}"
+    file: "https://git.example.com/{path}/-/blob/{sha}/{file}#L{line}"   # optional
 ```
 
-`{path}` is the repository's path on the host without `.git`, and `{sha}` is required. A host without a pattern gets no link. If `repositories.yaml` cannot be read, builds are still shown, without links and with the reason.
+`{path}` is the repository's path on the host without `.git`, and `{sha}` is required. `file` is how the host of the control repo shows a line of a file; the Activity page uses it to link a repository to its entry in `repositories.yaml`, and it needs `{sha}` and `{file}`. A host without a pattern gets no link. If `repositories.yaml` cannot be read, builds are still shown, without links and with the reason.
 
 A target repository defines its build in `.cicd/pipeline.yaml` (see the [pipeline example](../examples.md); the format is still provisional). Before a build is queued, the app checks that the requested commit contains valid pipeline YAML and that its Dockerfile and build-context paths exist, and reports the missing file or syntax problem. Branches and commits are read through Git and cached as mirrors under the workspace's `repositories` directory. Public repositories need no credentials; for private ones, configure Git's credential helper or another supported Git credential mechanism.
 
@@ -924,6 +925,7 @@ The Activity tab (`/activity`, part of the `status` component) shows what the sy
 | `worker` | Builds started and how they ended, with a link to the build; workers that can or cannot run builds |
 
 - **Live:** the page asks for new events every two seconds while its tab is visible. It follows the end unless you scroll up, and **Pause** holds it still.
+- **Links:** a repository's name opens its entry in the control repo's `repositories.yaml`, at the last commit fetched from the control repo's host. A commit opens on the service that hosts the repository. What a finished build says opens the build's page, where a failed stage and its logs are open already; a job that failed before a build was recorded has no page, and a server without the `ui` component has no build pages to link to. GitHub works without configuration; for other hosts see `source_links` above. A `status` process of its own needs a checkout of the control repo in its workspace for the first kind, and does not update that checkout itself.
 - **Filters:** component, instance (the host name; on Kubernetes, the pod), a part of the repository's address, and only problems. The page's address keeps them, so a filtered view can be bookmarked. **Load older** goes back in time.
 - **Who can see it:** everyone who can open the Status page. There are no roles yet, and it shows every repository. To restrict it, run `status` as its own process and limit who can reach that address, or set `CICD_AUTH_TOKEN`.
 - **How long:** events are kept for `activity_retention` in `config.yaml`, 6 hours by default. Raise it before you need it (for example `activity_retention: 7d`): what was removed does not come back. The `maintenance` component removes older events every hour, so without that component they stay.

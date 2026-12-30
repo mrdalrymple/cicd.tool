@@ -58,8 +58,8 @@ func TestActivityIsReadInPages(t *testing.T) {
 	if !slices.Equal(page.Components, []string{"git", "server", "webhook"}) || !slices.Equal(page.Instances, []string{"web", "worker"}) {
 		t.Errorf("choices = %v, %v", page.Components, page.Instances)
 	}
-	if three := page.Events[0]; three.RepositoryID != "git:tool" || three.Commit != "abc" || three.Job != 7 || three.Run != "r" ||
-		!three.At.Equal(time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)) || page.Events[1].RepositoryID != "" || !page.Events[1].Problem {
+	if three := page.Events[0]; three.Commit != "abc" || three.Job != 7 || three.Run != "r" ||
+		!three.At.Equal(time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)) || !page.Events[1].Problem {
 		t.Errorf("events = %+v", page.Events)
 	}
 	read(activity.Query{Limit: 2, Before: 3}, "next 4 more false: one two")

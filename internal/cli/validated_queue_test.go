@@ -130,7 +130,7 @@ func TestQueueActivity(t *testing.T) {
 	}
 	var got []string
 	for _, event := range page.Events {
-		got = append(got, fmt.Sprintf("%s %s %d %s", event.RepositoryID, event.Commit, event.Job, event.Message))
+		got = append(got, fmt.Sprintf("%s %s %d %s", event.Repository[strings.LastIndex(event.Repository, "/")+1:], event.Commit, event.Job, event.Message))
 	}
 	want := []string{
 		"app one 1 Build queued by webhook.",

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"app/internal/activity"
+	"app/internal/sourcelink"
 )
 
 // Paths of the Activity page and its API, which belong to the status component.
@@ -18,6 +19,28 @@ const (
 // ActivityReader reads the recorded events.
 type ActivityReader interface {
 	Activity(context.Context, activity.Query) (activity.Page, error)
+}
+
+// ActivityLinks finds the pages on the hosting services that events link to.
+type ActivityLinks interface {
+	SourceLinks
+	// DefinitionURL returns the page that shows how the control repo defines a
+	// repository, or "".
+	DefinitionURL(ctx context.Context, repositoryURL string) (string, error)
+}
+
+// activityAnswer is the API's answer: a page of events with their links.
+type activityAnswer struct {
+	activity.Page
+	Events []linkedEvent `json:"events"`
+	// LinkError says why links are missing.
+	LinkError string `json:"link_error,omitempty"`
+}
+
+type linkedEvent struct {
+	activity.Event
+	CommitURL     string `json:"commit_url,omitempty"`
+	DefinitionURL string `json:"definition_url,omitempty"`
 }
 
 const (
@@ -44,8 +67,56 @@ func (h StatusHandler) activity(writer http.ResponseWriter, request *http.Reques
 	}
 	h.Cache.serve(writer, request, func(ctx context.Context) (any, error) {
 		page, err := h.Activity.Activity(ctx, query)
-		return page, err
+		if err != nil {
+			return nil, err
+		}
+		answer := activityAnswer{Page: page}
+		answer.Events, err = h.link(ctx, page.Events)
+		if err != nil {
+			answer.LinkError = err.Error()
+		}
+		return answer, nil
 	})
+}
+
+// link adds the links to events. An error only means that links are missing.
+func (h StatusHandler) link(ctx context.Context, events []activity.Event) ([]linkedEvent, error) {
+	linked := make([]linkedEvent, len(events))
+	var problem error
+	commits, definitions := map[[2]string]string{}, map[string]string{}
+	for index, event := range events {
+		linked[index].Event = event
+		if event.Repository == "" {
+			continue
+		}
+		definition, known := definitions[event.Repository]
+		if !known && h.Links != nil {
+			var err error
+			if definition, err = h.Links.DefinitionURL(ctx, event.Repository); err != nil {
+				problem = err
+			}
+			definitions[event.Repository] = definition
+		}
+		linked[index].DefinitionURL = definition
+		if event.Commit == "" {
+			continue
+		}
+		key := [2]string{event.Repository, event.Commit}
+		commit, known := commits[key]
+		if !known {
+			if h.Links == nil {
+				commit = sourcelink.CommitURL(nil, event.Repository, event.Commit)
+			} else {
+				var err error
+				if commit, err = h.Links.CommitURL(event.Repository, event.Commit); err != nil {
+					problem = err
+				}
+			}
+			commits[key] = commit
+		}
+		linked[index].CommitURL = commit
+	}
+	return linked, problem
 }
 
 func activityQuery(request *http.Request) (activity.Query, error) {

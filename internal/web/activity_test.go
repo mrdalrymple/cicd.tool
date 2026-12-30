@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -74,6 +75,50 @@ func TestActivityOnEveryStatusSurface(t *testing.T) {
 	setup := SetupHandler{Status: both}
 	if response := request(setup, ActivityPath, ""); !strings.Contains(response.Body.String(), "<h1>Activity</h1>") {
 		t.Errorf("before the setup, the page is %d %.200s", response.Code, response.Body)
+	}
+}
+
+type fakeLinks struct{ err error }
+
+func (f fakeLinks) CommitURL(repositoryURL, sha string) (string, error) {
+	return repositoryURL + "/commit/" + sha, f.err
+}
+
+func (f fakeLinks) DefinitionURL(_ context.Context, repositoryURL string) (string, error) {
+	return "https://host/control#" + repositoryURL, f.err
+}
+
+type someActivity []activity.Event
+
+func (s someActivity) Activity(context.Context, activity.Query) (activity.Page, error) {
+	return activity.Page{Events: s, Next: 3}, nil
+}
+
+func TestActivityLinks(t *testing.T) {
+	events := someActivity{
+		{ID: 1, Repository: "https://github.com/acme/tool", Commit: "abc", Message: "Push."},
+		{ID: 2, Repository: "https://github.com/acme/tool", Message: "Cloning."},
+		{ID: 3, Message: "Started."},
+	}
+	for name, test := range map[string]struct {
+		links ActivityLinks
+		want  []string
+		count int // of definition links
+	}{
+		"control repo": {fakeLinks{}, []string{`"commit_url":"https://github.com/acme/tool/commit/abc"`,
+			`"definition_url":"https://host/control#https://github.com/acme/tool"`, `"next":3`}, 2},
+		"none":       {nil, []string{`"commit_url":"https://github.com/acme/tool/commit/abc"`}, 0},
+		"unreadable": {fakeLinks{errors.New("bad YAML")}, []string{`"link_error":"bad YAML"`, `"message":"Push."`}, 2},
+	} {
+		body := request(StatusHandler{Activity: events, Links: test.links}, ActivityAPIPath, "").Body.String()
+		for _, want := range test.want {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: %s lacks %s", name, body, want)
+			}
+		}
+		if got := strings.Count(body, `"definition_url"`); got != test.count || strings.Count(body, `"commit_url"`) != 1 {
+			t.Errorf("%s: %s", name, body)
+		}
 	}
 }
 

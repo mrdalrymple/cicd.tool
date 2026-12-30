@@ -81,6 +81,8 @@ type Poller struct {
 	CloneConcurrency int
 	QueueLimit       int
 	Activity         *activity.Log
+	// ControlRepoURL names the control repo in its events.
+	ControlRepoURL string
 	// Status shows a line about each finished round.
 	Status func(string)
 	// Register records which repositories the control repo lists, after a sync.
@@ -307,15 +309,15 @@ func (p *Poller) problem(ctx context.Context, repositoryURL, format string, args
 	p.Activity.Record(ctx, activity.Event{Component: activity.Poll, Problem: true, Repository: repositoryURL, Message: fmt.Sprintf(format, args...)})
 }
 
-func (p *Poller) note(ctx context.Context, format string, args ...any) {
-	p.Activity.Record(ctx, activity.Event{Component: activity.Poll, Message: fmt.Sprintf(format, args...)})
+func (p *Poller) noteControlRepo(ctx context.Context, commit, format string, args ...any) {
+	p.Activity.Record(ctx, activity.Event{Component: activity.Poll, Repository: p.ControlRepoURL, Commit: commit, Message: fmt.Sprintf(format, args...)})
 }
 
 // followControlRepo syncs the control repo once per interval. The server has
 // synced it when it started.
 func (p *Poller) followControlRepo(ctx context.Context) {
 	if head, err := p.ControlRepo.Head(ctx); err == nil {
-		p.note(ctx, "Control repo SHA: %s.", head)
+		p.noteControlRepo(ctx, head, "Control repo SHA: %s.", head)
 	} else if ctx.Err() == nil {
 		p.problem(ctx, "", "Read control repo SHA: %v", err)
 	}
@@ -348,7 +350,7 @@ func (p *Poller) SyncControlRepo(ctx context.Context) error {
 		return fmt.Errorf("read refreshed control repo SHA: %w", err)
 	}
 	if before != after {
-		p.note(ctx, "Control repo updated: %s -> %s.", before, after)
+		p.noteControlRepo(ctx, after, "Control repo updated: %s -> %s.", before, after)
 		if err := p.Store.RecordEvent(ctx, build.Event{
 			Kind:       "control_repo_updated",
 			Message:    fmt.Sprintf("Control repository updated from %s to %s", before, after),

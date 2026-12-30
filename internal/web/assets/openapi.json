@@ -401,10 +401,12 @@
         "properties": {
           "events": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "integer"}, "at": {"type": "string", "format": "date-time"}, "component": {"type": "string"},
-            "instance": {"type": "string"}, "problem": {"type": "boolean"}, "repository": {"type": "string"}, "repository_id": {"type": "string"},
-            "commit": {"type": "string"}, "job": {"type": "integer"}, "run": {"type": "string"}, "message": {"type": "string"}}}},
+            "instance": {"type": "string"}, "problem": {"type": "boolean"}, "repository": {"type": "string"},
+            "definition_url": {"type": "string", "description": "The page that shows how the control repo defines the repository."},
+            "commit": {"type": "string"}, "commit_url": {"type": "string"}, "job": {"type": "integer"}, "run": {"type": "string"}, "message": {"type": "string"}}}},
           "more": {"type": "boolean", "description": "Further events match: newer ones with after, older ones otherwise."},
           "next": {"type": "integer", "description": "The value of after for the events that follow."},
+          "link_error": {"type": "string", "description": "Why links are missing."},
           "components": {"type": "array", "items": {"type": "string"}},
           "instances": {"type": "array", "items": {"type": "string"}}
         }

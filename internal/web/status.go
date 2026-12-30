@@ -42,6 +42,9 @@ type StatusHandler struct {
 	Operations OperationalReporter
 	// Activity is nil on a page-only server, like Operations.
 	Activity ActivityReader
+	// Links is optional; without it only commits on hosts with a built-in
+	// format are linked.
+	Links ActivityLinks
 	// Cache is optional; it is used for the activity, which pages poll.
 	Cache      *ResponseCache
 	QueueLimit int

@@ -191,7 +191,7 @@ func serveSetupThenAll(
 	}
 	var status http.Handler
 	if options.components["status"] {
-		status = statusHandler(options, store, unconfigured, lookup, authToken, false, nil)
+		status = statusHandler(options, store, unconfigured, lookup, authToken, nil, false, nil)
 	}
 	handler := &swappableHandler{}
 	handler.set(web.SetupHandler{Setup: setup, AuthToken: authToken, BasePath: options.basePath, Status: status})
@@ -354,6 +354,8 @@ func prepareServe(
 		plan.serveHTTP = true
 	}
 	if interval := options.checkInterval(); interval > 0 {
+		// Only its events name it, so they do without when it has no remote.
+		controlRepoURL, _ := controlRepository.RemoteURL(context.Background())
 		poller := &polling.Poller{
 			ControlRepo: controlRepository,
 			Store:       store,
@@ -366,6 +368,7 @@ func prepareServe(
 			Register:    registered.Register,
 			OnChecked:   releaser.Checked,
 
+			ControlRepoURL:   controlRepoURL,
 			CloneConcurrency: cfg.CloneConcurrency,
 		}
 		clones := cfg.CloneConcurrency
@@ -634,7 +637,11 @@ func serveMux(
 	}
 	var status http.Handler
 	if options.components["status"] {
-		status = statusHandler(options, store, cfg, lookup, authToken, credentialsShown, showReliability)
+		var links web.ActivityLinks
+		if options.statusSurface != web.StatusPage {
+			links = activityLinks(cfg, controlRepository, out)
+		}
+		status = statusHandler(options, store, cfg, lookup, authToken, links, credentialsShown, showReliability)
 	}
 	var webhookHandler http.Handler
 	if options.components["webhook"] {
@@ -648,13 +655,32 @@ func serveMux(
 	return composeServeMux(options, uiHandler, packagesHandler, status, webhookHandler)
 }
 
-// statusHandler serves the Status tab and its API.
+// activityLinks returns the control repo, which knows the links of the Activity
+// page, or nil. The status component alone works without a control repo; when it
+// has a checkout, others keep that up to date.
+func activityLinks(cfg config.Config, opened *controlrepo.Repository, out io.Writer) web.ActivityLinks {
+	if opened == nil && cfg.ControlRepoConfigured() {
+		var err error
+		if opened, err = controlrepo.Open(cfg.ControlRepoPath()); err != nil {
+			fmt.Fprintf(out, "[status] The Activity page has fewer links: %v\n", err)
+			return nil
+		}
+	}
+	// A nil pointer in the interface would not compare equal to nil.
+	if opened == nil {
+		return nil
+	}
+	return opened
+}
+
+// statusHandler serves the Activity and Status tabs and their APIs.
 func statusHandler(
 	options *serveOptions,
 	store *localdata.Store,
 	cfg config.Config,
 	lookup config.LookupEnv,
 	authToken string,
+	links web.ActivityLinks,
 	credentialsShown bool,
 	showReliability func() bool,
 ) http.Handler {
@@ -669,7 +695,7 @@ func statusHandler(
 		apiToken = env(lookup, options.statusAPITokenEnv)
 	}
 	return web.StatusHandler{
-		Surface: options.statusSurface, Operations: reporter, Activity: events, Cache: web.NewResponseCache(time.Second), QueueLimit: queueLimit(cfg),
+		Surface: options.statusSurface, Operations: reporter, Activity: events, Links: links, Cache: web.NewResponseCache(time.Second), QueueLimit: queueLimit(cfg),
 		AuthToken: authToken, BasePath: options.basePath, UpstreamURL: options.statusAPIURL, UpstreamToken: apiToken,
 		ShowNavigation:  options.components["ui"] && options.statusSurface != web.StatusAPI,
 		ShowCredentials: credentialsShown,

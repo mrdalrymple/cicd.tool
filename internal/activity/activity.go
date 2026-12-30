@@ -37,13 +37,10 @@ type Event struct {
 	Problem bool `json:"problem,omitempty"`
 	// Repository is the URL of the repository it is about, if any.
 	Repository string `json:"repository,omitempty"`
-	// RepositoryID is that repository's page, when it is registered. It is
-	// looked up when events are read.
-	RepositoryID string `json:"repository_id,omitempty"`
-	Commit       string `json:"commit,omitempty"`
-	Job          int64  `json:"job,omitempty"`
-	Run          string `json:"run,omitempty"`
-	Message      string `json:"message"`
+	Commit     string `json:"commit,omitempty"`
+	Job        int64  `json:"job,omitempty"`
+	Run        string `json:"run,omitempty"`
+	Message    string `json:"message"`
 }
 
 // Query selects events. At most one of After and Before is set; with neither,
@@ -176,8 +173,8 @@ func (l *Log) complete(ctx context.Context, event Event) Event {
 	if event.Job == 0 {
 		event.Job = causeOf(ctx).job
 	}
-	// A user name alone stays: it belongs to an SSH address.
-	event.Repository = urlPassword.ReplaceAllString(event.Repository, "://")
+	// A user name alone stays in an SSH address, which needs it.
+	event.Repository = urlPassword.ReplaceAllString(webUser.ReplaceAllString(event.Repository, "$1"), "://")
 	event.Message = clean(event.Message)
 	return event
 }
@@ -286,6 +283,7 @@ func causeOf(ctx context.Context) cause {
 
 var (
 	urlCredentials = regexp.MustCompile(`://[^/@\s]+@`)
+	webUser        = regexp.MustCompile(`(?i)^(https?://)[^/@\s]*@`)
 	urlPassword    = regexp.MustCompile(`://[^/@:\s]*:[^/@\s]*@`)
 	authHeader     = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*)((basic|bearer|token)\s+)?\S+`)
 	hostTokens     = regexp.MustCompile(`\b(gh[a-z]_|github_pat_|glpat-)[A-Za-z0-9_-]+`)

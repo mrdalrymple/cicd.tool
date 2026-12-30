@@ -26,17 +26,38 @@ func TestCommitURL(t *testing.T) {
 	}
 }
 
+func TestFileURL(t *testing.T) {
+	configured := []Pattern{
+		{Host: "git.example.com", Commit: "https://git.example.com/{path}/-/commit/{sha}", File: "https://git.example.com/{path}/-/blob/{sha}/{file}#L{line}"},
+		{Host: "other.test", Commit: "https://other.test/{path}/{sha}"},
+	}
+	for remote, want := range map[string][2]string{
+		"https://me:secret@github.com/Acme/Control.git": {"https://github.com/Acme/Control/blob/abc/a%20b/c.yaml#L12", "https://github.com/Acme/Control/blob/abc/a%20b/c.yaml"},
+		"git@git.example.com:acme/control.git":          {"https://git.example.com/acme/control/-/blob/abc/a%20b/c.yaml#L12", "https://git.example.com/acme/control/-/blob/abc/a%20b/c.yaml"},
+		"https://other.test/acme/control":               {"", ""},
+	} {
+		if got := FileURL(configured, remote, "abc", "a b/c.yaml", 12); got != want[0] {
+			t.Errorf("FileURL(%q) = %q, want %q", remote, got, want[0])
+		}
+		if got := FileURL(configured, remote, "abc", "a b/c.yaml", 0); got != want[1] {
+			t.Errorf("FileURL(%q) without a line = %q, want %q", remote, got, want[1])
+		}
+	}
+}
+
 func TestValidate(t *testing.T) {
 	valid := Pattern{Host: "git.example.com", Commit: "https://git.example.com/{path}/{sha}"}
 	if err := Validate([]Pattern{valid}); err != nil {
 		t.Fatal(err)
 	}
 	for want, patterns := range map[string][]Pattern{
-		"host":                {{Host: "https://git.example.com", Commit: valid.Commit}},
-		"more than once":      {valid, valid},
-		"must contain {sha}":  {{Host: "a.test", Commit: "https://a.test/{path}"}},
-		"unknown placeholder": {{Host: "a.test", Commit: "https://a.test/{repo}/{sha}"}},
-		"http or https":       {{Host: "a.test", Commit: "javascript:alert('{sha}')"}},
+		"host":                     {{Host: "https://git.example.com", Commit: valid.Commit}},
+		"more than once":           {valid, valid},
+		"must contain {sha}":       {{Host: "a.test", Commit: "https://a.test/{path}"}},
+		"unknown placeholder":      {{Host: "a.test", Commit: "https://a.test/{repo}/{sha}"}},
+		"file must contain {file}": {{Host: "a.test", Commit: valid.Commit, File: "https://a.test/{sha}"}},
+		"placeholder {branch}":     {{Host: "a.test", Commit: valid.Commit, File: "https://a.test/{sha}/{file}/{branch}"}},
+		"http or https":            {{Host: "a.test", Commit: "javascript:alert('{sha}')"}},
 	} {
 		if err := Validate(patterns); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Validate(%v) = %v, want an error containing %q", patterns, err, want)

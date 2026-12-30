@@ -14,6 +14,7 @@ images:
 source_links:
   - host: git.example.com   # host name only, without scheme or port
     commit: "https://git.example.com/{path}/-/commit/{sha}"   # {sha} required
+    file: "https://git.example.com/{path}/-/blob/{sha}/{file}#L{line}"   # optional; links to a repository's entry in this file
 
 # The reliability summary of build failures (see "Reliability summary"). The
 # deployment's config.yaml decides; this can only narrow it.

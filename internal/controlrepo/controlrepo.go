@@ -37,6 +37,8 @@ type Repository struct {
 	settings      Registry
 	settingsErr   error
 	settingsStamp fileStamp
+
+	definitions definitions
 }
 
 type fileStamp struct {
@@ -46,7 +48,7 @@ type fileStamp struct {
 
 type Registry struct {
 	Images Images `yaml:"images,omitempty"`
-	// SourceLinks says how hosts address commit pages.
+	// SourceLinks says how hosts address the pages of commits and files.
 	SourceLinks []sourcelink.Pattern `yaml:"source_links,omitempty"`
 	// PackageStorage says how packages are stored and downloaded.
 	PackageStorage packagestore.Settings `yaml:"package_storage,omitempty"`

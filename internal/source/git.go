@@ -167,8 +167,8 @@ func (g *Git) cloneMirror(ctx context.Context, mirror, repositoryURL string) (re
 	}()
 	clone := filepath.Join(partial, "mirror")
 	started := time.Now()
-	g.record(ctx, repositoryURL, "Cloning"+activity.For(ctx)+".", nil)
-	defer func() { g.record(ctx, repositoryURL, "Cloned in "+took(started)+".", returnErr) }()
+	g.record(ctx, repositoryURL, "", "Cloning"+activity.For(ctx)+".", nil)
+	defer func() { g.record(ctx, repositoryURL, "", "Cloned in "+took(started)+".", returnErr) }()
 	if output, err := g.remote(ctx, repositoryURL, "clone", "--mirror", "--quiet", repositoryURL, clone); err != nil {
 		return fmt.Errorf("clone repository: %w: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -184,8 +184,8 @@ func (g *Git) cloneMirror(ctx context.Context, mirror, repositoryURL string) (re
 
 // record tells what was done, or that it failed. A stopped server is no
 // failure.
-func (g *Git) record(ctx context.Context, repositoryURL, done string, err error) {
-	event := activity.Event{Component: activity.Git, Repository: repositoryURL, Message: done}
+func (g *Git) record(ctx context.Context, repositoryURL, commit, done string, err error) {
+	event := activity.Event{Component: activity.Git, Repository: repositoryURL, Commit: commit, Message: done}
 	if err != nil {
 		event.Problem = !errors.Is(ctx.Err(), context.Canceled)
 		event.Message = "Failed: " + err.Error()
@@ -203,7 +203,7 @@ func took(started time.Time) string {
 
 func (g *Git) fetchMirror(ctx context.Context, mirror, repositoryURL string) (returnErr error) {
 	started := time.Now()
-	defer func() { g.record(ctx, repositoryURL, "Fetched in "+took(started)+activity.For(ctx)+".", returnErr) }()
+	defer func() { g.record(ctx, repositoryURL, "", "Fetched in "+took(started)+activity.For(ctx)+".", returnErr) }()
 	remote, err := g.command(ctx, "--git-dir", mirror, "remote", "get-url", "origin")
 	if err != nil {
 		return fmt.Errorf("inspect Git mirror origin: %w: %s", err, strings.TrimSpace(string(remote)))
@@ -305,7 +305,7 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 	if err != nil {
 		err = fmt.Errorf("fetch event commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
 	}
-	g.record(ctx, repositoryURL, fmt.Sprintf("Fetched commit %.12s in %s%s.", commit, took(started), activity.For(ctx)), err)
+	g.record(ctx, repositoryURL, commit, fmt.Sprintf("Fetched commit %.12s in %s%s.", commit, took(started), activity.For(ctx)), err)
 	if err != nil {
 		return err
 	}
