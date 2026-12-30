@@ -29,6 +29,13 @@ type Resolution struct {
 	// Configured is true when the context was named in the configuration rather
 	// than discovered by probing.
 	Configured bool
+	// Why says how it was chosen, such as "configured" or "your current context".
+	Why string
+	// Distro is the WSL distro that hosts the engine, when it is in one.
+	Distro string
+	// Desktop is true for Docker Desktop's Linux engine, which cannot run beside
+	// its Windows engine.
+	Desktop bool
 	// Err is why no engine could be chosen, or why the chosen one cannot serve
 	// this OS. Engine.Name is empty when nothing was chosen.
 	Err string
@@ -93,6 +100,7 @@ func (d *DockerCLI) ResolveEngine(ctx context.Context, targetOS string) Resoluti
 		result.Err = firstLine(err.Error())
 		return result
 	}
+	result.Why = engine.why
 	result.Engine = d.inspectEngine(ctx, engine.name, false)
 	if result.Engine.Err != "" {
 		result.Err = result.Engine.Err
@@ -104,6 +112,11 @@ func (d *DockerCLI) ResolveEngine(ctx context.Context, targetOS string) Resoluti
 		}
 	} else if result.Engine.ServerOS != targetOS {
 		result.Err = fmt.Sprintf("serves %s containers, not %s", result.Engine.ServerOS, targetOS)
+	} else if targetOS == "linux" && d.hostOS() == "windows" {
+		result.Distro = d.findDistro(ctx, engine, targetOS)
+		if result.Distro == "" {
+			_, result.Desktop, _ = d.engineIdentity(ctx, engine)
+		}
 	}
 	return result
 }

@@ -37,15 +37,22 @@ type DockerCLI struct {
 	// that finds no engine then tries to start one again; without it, or while
 	// nothing waits, it tries only once.
 	BuildWaiting func(context.Context) (bool, error)
+	// OnNotice is told what was chosen when the settings leave a choice.
+	OnNotice func(string)
 
 	runCommand func(context.Context, string, ...string) ([]byte, error)
 	contextsMu sync.Mutex
 	resolved   map[string]dockerEngineContext
+	noticed    map[string]string // context last reported as chosen, per container OS
+	lookedAt   time.Time         // when an idle worker last looked for a Linux engine
+	distrosMu  sync.Mutex
+	distros    map[string]wslLookup // by engine host
+	wslCommand func(ctx context.Context, args ...string) (string, error)
 	startsMu   sync.Mutex
 	starts     map[string]*dockerStartAttempt
 	now        func() time.Time
 	holdMu     sync.Mutex
-	held       <-chan struct{} // closed when the WSL holder process exits
+	held       map[string]<-chan struct{} // per WSL distro; closed when its holder process exits
 	holdDistro func(distro string) (<-chan struct{}, error)
 	wslPath    func(ctx context.Context, distro, path string) (string, error)
 	goos       string                                                       // host OS; runtime.GOOS unless a test sets it

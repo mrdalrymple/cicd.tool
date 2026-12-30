@@ -24,11 +24,21 @@ func TestApplySetupResultDropsStaleWindowsContext(t *testing.T) {
 		Contexts: map[string]string{"linux": "old", "windows": "desktop-windows"}, Engine: config.EngineDesktop, Services: map[string]string{"windows": "my-engine"},
 	}}
 	applySetupResult(&cfg, dockersetup.Result{Engine: config.EngineNative, LinuxContext: "linux-ctx"})
-	if cfg.Docker.Services != nil {
+	if len(cfg.Docker.Services) != 0 {
 		t.Fatalf("Services = %v; setup arranged its own engines, so service names for others must go", cfg.Docker.Services)
 	}
 	if _, found := cfg.Docker.Contexts["windows"]; found {
 		t.Fatalf("contexts = %v; a --linux-only setup must not keep the old Windows engine", cfg.Docker.Contexts)
+	}
+}
+
+func TestApplySetupResultKeepsTheServiceOfAKeptContext(t *testing.T) {
+	cfg := config.Config{Docker: config.DockerConfig{
+		Contexts: map[string]string{"linux": "mine"}, Services: map[string]string{"linux": "moby", "windows": "old"},
+	}}
+	applySetupResult(&cfg, dockersetup.Result{LinuxContext: "mine", KeptLinux: true, WindowsContext: "found"})
+	if cfg.Docker.Services["linux"] != "moby" || cfg.Docker.Services["windows"] != "" {
+		t.Fatalf("Services = %v, want only the kept context's", cfg.Docker.Services)
 	}
 }
 

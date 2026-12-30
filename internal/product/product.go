@@ -19,11 +19,6 @@ const (
 	PipelineFile = RepoDir + "/pipeline.yaml"
 	// ImagePrefix starts stage image names unless the control repo sets one.
 	ImagePrefix = Name
-	// DockerContext is the context that setup creates for the Linux engine.
-	DockerContext = Name + "-linux"
-	// DockerWindowsContext is the context that setup creates for the Windows
-	// engine it installs itself, when Docker Desktop is not used.
-	DockerWindowsContext = Name + "-windows"
 	// DockerService is the Windows service of the engine setup installs. It has
 	// its own name, pipe and data directory so it cannot collide with a "docker"
 	// service or Docker Desktop.

@@ -315,6 +315,133 @@ func TestIdleWorkerKeepsTheWSLEngineAndRestartsItForAWaitingBuild(t *testing.T) 
 	check("a build still waits a minute later", true, 3, 4)
 }
 
+// fakeContexts serves Docker contexts, by name, and records which engines were asked.
+type fakeContext struct{ host, os, id, system string }
+
+func fakeContexts(current string, contexts map[string]*fakeContext) func(context.Context, string, ...string) ([]byte, error) {
+	return func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch joined := strings.Join(args, " "); {
+		case joined == "context show":
+			return []byte(current), nil
+		case joined == "context ls --format {{.Name}}":
+			var names []string
+			for name := range contexts {
+				names = append(names, name)
+			}
+			return []byte(strings.Join(names, "\n")), nil
+		case args[0] == "context":
+			return []byte(`[{"Endpoints":{"docker":{"Host":"` + contexts[args[2]].host + `"}}}]`), nil
+		case args[0] == "--context" && args[2] == "info":
+			engine := contexts[args[1]]
+			if engine.os == "" {
+				return nil, errors.New("connection refused")
+			}
+			if strings.Contains(joined, "{{.ID}}") {
+				return []byte(engine.id + "|" + engine.system), nil
+			}
+			return []byte(engine.os), nil
+		case args[0] == "--context":
+			return []byte("container"), nil
+		}
+		return nil, fmt.Errorf("unexpected Docker command: %v", args)
+	}
+}
+
+func TestAnEngineIsChosenWhenSeveralWork(t *testing.T) {
+	contexts := map[string]*fakeContext{
+		"a": {host: "npipe:////./pipe/a"},
+		"b": {host: "npipe:////./pipe/b", os: "linux"},
+		"c": {host: "npipe:////./pipe/c", os: "linux"},
+		"w": {host: "npipe:////./pipe/w", os: "windows"},
+	}
+	for current, want := range map[string]string{"c": "c", "a": "b", "w": "b"} {
+		var notices []string
+		docker := &DockerCLI{goos: "windows", runCommand: fakeContexts(current, contexts), OnNotice: func(text string) { notices = append(notices, text) }}
+		for range 2 {
+			if err := docker.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if engine, _ := docker.contextForPlatform(context.Background(), "linux"); engine.name != want {
+			t.Errorf("current %q: chose %q, want %q", current, engine.name, want)
+		}
+		if len(notices) != 1 || !strings.Contains(notices[0], `"`+want+`"`) {
+			t.Errorf("current %q: notices = %q, want the choice once", current, notices)
+		}
+	}
+}
+
+func TestADiscoveredEngineThatStopsIsReplacedByOneThatWorks(t *testing.T) {
+	contexts := map[string]*fakeContext{
+		"a": {host: "npipe:////./pipe/a", os: "linux"},
+		"b": {host: "npipe:////./pipe/b", os: "linux"},
+	}
+	docker := &DockerCLI{goos: "windows", runCommand: fakeContexts("a", contexts)}
+	for _, want := range []string{"a", "b"} {
+		if err := docker.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if engine, _ := docker.contextForPlatform(context.Background(), "linux"); engine.name != want {
+			t.Fatalf("chose %q, want %q", engine.name, want)
+		}
+		contexts["a"].os = ""
+	}
+}
+
+// Nothing in a context says that its engine is in a WSL distro, but the runner
+// has to translate paths for it and keep the distro running.
+func TestTheDistroOfADiscoveredEngineIsFound(t *testing.T) {
+	contexts := map[string]*fakeContext{
+		// A Windows engine makes the worker ready; the Linux one must be held all the same.
+		"desktop": {host: "npipe:////./pipe/w", os: "windows"},
+		"mine":    {host: "tcp://127.0.0.1:2375", os: "linux", id: "id-2", system: "Ubuntu"},
+	}
+	var held, asked []string
+	docker := &DockerCLI{goos: "windows", runCommand: fakeContexts("desktop", contexts),
+		wslCommand: func(_ context.Context, args ...string) (string, error) {
+			if args[0] == "--list" {
+				return "docker-desktop\r\nOther\r\nWork\r\n", nil
+			}
+			asked = append(asked, args[1])
+			return map[string]string{"Other": "id-1\n", "Work": "id-2\n"}[args[1]], nil
+		},
+		holdDistro: func(distro string) (<-chan struct{}, error) {
+			held = append(held, distro)
+			return make(chan struct{}), nil
+		},
+		wslPath: func(_ context.Context, distro, path string) (string, error) { return "/mnt/" + distro, nil },
+	}
+	for range 3 {
+		if err := docker.CheckBuildReadiness(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(held, ",") != "Work" || strings.Join(asked, ",") != "Other,Work" {
+		t.Fatalf("held %q after asking %q; want Work held once, each distro asked once, and never Docker Desktop's", held, asked)
+	}
+	linux := docker.ForPlatform("linux/amd64").(dockerPlatform)
+	if mount, err := linux.bindMount(context.Background(), t.TempDir(), "/workspace"); err != nil || !strings.Contains(mount, "source=/mnt/Work") {
+		t.Fatalf("mount = %q, %v; want a path of the distro", mount, err)
+	}
+	if found := docker.ResolveEngine(context.Background(), "linux"); found.Distro != "Work" || found.Desktop {
+		t.Fatalf("resolution = %+v; want the distro", found)
+	}
+
+	contexts["mine"].id = "elsewhere"
+	unknown := &DockerCLI{goos: "windows", runCommand: docker.runCommand, wslCommand: docker.wslCommand}
+	if err := unknown.CheckBuildReadiness(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if hint := unknown.unknownDistroHint(dockerEngineContext{name: "mine", host: "tcp://127.0.0.1:2375"}); !strings.Contains(hint, "docker.wsl_distro") {
+		t.Fatalf("hint = %q; want the setting that helps", hint)
+	}
+	contexts["mine"].system = "Docker Desktop"
+	desktop := &DockerCLI{goos: "windows", runCommand: docker.runCommand, wslCommand: docker.wslCommand}
+	if found := desktop.ResolveEngine(context.Background(), "linux"); found.Distro != "" || !found.Desktop {
+		t.Fatalf("resolution = %+v; want Docker Desktop, which needs no distro", found)
+	}
+}
+
 func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testing.T) {
 	var commands []string
 	docker := &DockerCLI{

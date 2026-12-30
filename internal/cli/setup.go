@@ -35,20 +35,23 @@ func runSetupDocker(args []string, workspaceArg string, in io.Reader, out io.Wri
 	flags.SetOutput(io.Discard)
 	var options dockersetup.Options
 	flags.StringVar(&options.Distro, "distro", "", "WSL 2 distro for the Linux engine (default: the default WSL 2 distro)")
-	flags.IntVar(&options.Port, "port", dockersetup.DefaultPort, "loopback TCP port for the WSL Docker Engine")
-	flags.StringVar(&options.ContextName, "context", dockersetup.DefaultContextName, "Docker context name for the Linux engine")
-	flags.StringVar(&options.Engine, "engine", "auto", "Windows engine: auto (the native engine if installed, else Docker Desktop), desktop, or native (fails if not installed)")
+	flags.IntVar(&options.Port, "port", 0, fmt.Sprintf("loopback TCP port for the WSL Docker Engine (default %d)", dockersetup.DefaultPort))
+	flags.StringVar(&options.ContextName, "context", "", "Docker context name for the WSL Docker Engine (default: an existing one, or a new one named linux)")
+	flags.StringVar(&options.Engine, "engine", "auto", "Windows engine: auto (one that works, else the native engine if installed, else Docker Desktop), desktop, or native (fails if not installed)")
 	flags.BoolVar(&options.LinuxOnly, "linux-only", false, "set up only the Linux engine (skip Windows containers)")
 	flags.BoolVar(&options.Yes, "yes", false, "do not prompt before switching Docker Desktop to Windows containers")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(out, `Usage: `+product.Name+` -w <workspace> setup docker [--engine auto|desktop|native] [--linux-only] [--distro NAME] [--port N] [--context NAME] [--yes]
 
-Windows host: Linux builds run on a Docker Engine inside WSL 2. Windows builds
-run on a Docker Engine for Windows that scripts\setup-docker.ps1 installs
-(--engine native), or on Docker Desktop (--engine desktop). By default
-(--engine auto) setup uses the native engine if it is installed, otherwise
-Docker Desktop if it is installed. An explicit --engine fails if that engine is
+Contexts named in the settings are kept. Otherwise a Docker context that works
+is used, whatever its name: your current one first, then the first by name.
+
+Windows host: when no Linux engine works, setup uses a Docker Engine inside
+WSL 2. Naming --distro, --port or --context asks for that one even if another
+works. When no Windows engine works, setup uses the Docker Engine for Windows
+that scripts\setup-docker.ps1 installs (--engine native) if it is installed,
+otherwise Docker Desktop (--engine desktop) if it is installed. An explicit --engine fails if that engine is
 not installed. The script needs an Administrator PowerShell, so setup prints its
 command instead of elevating itself. Use --linux-only if you build no Windows
 stages.
@@ -82,6 +85,8 @@ Safe to re-run; it only changes what is missing. Omit -w when `+product.EnvWorks
 	if err != nil {
 		return err
 	}
+	options.Current = cfg.Docker
+	options.Engines = newDockerCLI(cfg)
 	options.In = in
 	options.Out = out
 	result, err := dockersetup.Setup(context.Background(), options)
@@ -105,12 +110,21 @@ Safe to re-run; it only changes what is missing. Omit -w when `+product.EnvWorks
 
 // applySetupResult copies what setup arranged into the config and reports
 // whether there is anything to save.
+//
+// A service name is kept with its own context only: it would otherwise be used to
+// start the engine that setup found or arranged.
 func applySetupResult(cfg *config.Config, result dockersetup.Result) bool {
 	if result.LinuxContext == "" {
 		return false
 	}
 	if cfg.Docker.Contexts == nil {
 		cfg.Docker.Contexts = make(map[string]string)
+	}
+	if !result.KeptLinux {
+		delete(cfg.Docker.Services, "linux")
+	}
+	if !result.KeptWindows {
+		delete(cfg.Docker.Services, "windows")
 	}
 	cfg.Docker.Contexts["linux"] = result.LinuxContext
 	if result.WindowsContext != "" {
@@ -122,7 +136,5 @@ func applySetupResult(cfg *config.Config, result dockersetup.Result) bool {
 	}
 	cfg.Docker.WSLDistro = result.Distro
 	cfg.Docker.Engine = result.Engine
-	// Service names for your own engines would override the engines setup just arranged.
-	cfg.Docker.Services = nil
 	return true
 }

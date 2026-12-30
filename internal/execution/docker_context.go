@@ -36,6 +36,7 @@ type dockerEngineContext struct {
 	name string
 	host string
 	os   string // container OS this engine was chosen for; "" when it was only discovered
+	why  string // how it was chosen; "" when it is only a guess, because none works
 }
 
 type dockerStartAttempt struct {
@@ -210,7 +211,13 @@ func (d dockerPlatform) Start(ctx context.Context, image, source, inbox string) 
 		"--workdir", workspace, "--entrypoint", entrypoint, image}
 	output, err := d.cli.runForPlatform(ctx, d.platform, append(args, keepAlive...)...)
 	if err != nil {
-		return "", fmt.Errorf("start stage container: %w", err)
+		hint := ""
+		if targetOS, osErr := dockerPlatformOS(d.platform); osErr == nil {
+			if engine, engineErr := d.cli.contextForPlatform(ctx, targetOS); engineErr == nil {
+				hint = d.cli.unknownDistroHint(engine)
+			}
+		}
+		return "", fmt.Errorf("start stage container: %w%s", err, hint)
 	}
 	containerID := strings.TrimSpace(string(output))
 	if containerID == "" {
@@ -247,13 +254,13 @@ func (d dockerPlatform) bindMount(ctx context.Context, source, target string) (s
 	if err != nil {
 		return "", err
 	}
-	if d.cli.servedByWSL(engine) {
+	if distro := d.cli.findDistro(ctx, engine, targetOS); distro != "" {
 		translate := d.cli.wslPath
 		if translate == nil {
 			translate = wslPath
 		}
-		if source, err = translate(ctx, d.cli.WSLDistro, source); err != nil {
-			return "", fmt.Errorf("translate mount source for WSL distro %q: %w", d.cli.WSLDistro, err)
+		if source, err = translate(ctx, distro, source); err != nil {
+			return "", fmt.Errorf("translate mount source for WSL distro %q: %w", distro, err)
 		}
 	}
 	// --mount takes one CSV record, so paths containing commas need quoting.
@@ -365,14 +372,22 @@ func (d *DockerCLI) checkOSReady(ctx context.Context, targetOS string) error {
 	if err != nil {
 		return err
 	}
-	if err := d.keepWSLRunning(engine); err != nil {
+	if err := d.holdDistroOf(engine); err != nil {
 		return err
 	}
 	serverOS, err := d.serverOS(ctx, engine)
+	if err != nil && ctx.Err() == nil && strings.TrimSpace(d.Contexts[targetOS]) == "" {
+		// Nobody asked for this engine, so one that works is better than
+		// starting it again.
+		if other, findErr := d.discover(ctx, targetOS); findErr == nil && other.why != "" {
+			engine, serverOS, err = d.cacheResolvedContext(targetOS, other), targetOS, nil
+		}
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		d.forgetUnknownDistro(engine)
 		started, startErr := d.startEngine(ctx, engine, dockerStartRetryAfter)
 		if startErr != nil {
 			return fmt.Errorf("Docker daemon for %s is unavailable: %w\n%s",
@@ -396,25 +411,29 @@ func (d *DockerCLI) checkOSReady(ctx context.Context, targetOS string) error {
 		return fmt.Errorf("Docker context %q serves %s containers, but this stage requires %s; %s",
 			engine.name, serverOS, targetOS, d.platformInstructions(targetOS, engine.name))
 	}
-	return nil
+	return d.keepWSLRunning(ctx, engine, serverOS)
 }
 
-func (d *DockerCLI) servedByWSL(engine dockerEngineContext) bool {
-	return d.WSLDistro != "" && engine.name != "" && engine.name == d.Contexts["linux"]
+// keepWSLRunning keeps the distro of an engine that answers running, and finds
+// out which one that is when the settings do not say.
+func (d *DockerCLI) keepWSLRunning(ctx context.Context, engine dockerEngineContext, serverOS string) error {
+	d.findDistro(ctx, engine, serverOS)
+	return d.holdDistroOf(engine)
 }
 
-// keepWSLRunning holds one process open in the distro that hosts the engine.
-// WSL stops an idle distro even while Docker is serving it over TCP, which would
-// take the engine away between, or during, builds.
-func (d *DockerCLI) keepWSLRunning(engine dockerEngineContext) error {
-	if !d.servedByWSL(engine) {
+// holdDistroOf holds one process open in the distro that hosts the engine, if it
+// is known. WSL stops an idle distro even while Docker is serving it over TCP,
+// which would take the engine away between, or during, builds.
+func (d *DockerCLI) holdDistroOf(engine dockerEngineContext) error {
+	distro := d.engineDistro(engine)
+	if distro == "" {
 		return nil
 	}
 	d.holdMu.Lock()
 	defer d.holdMu.Unlock()
-	if d.held != nil {
+	if held := d.held[distro]; held != nil {
 		select {
-		case <-d.held:
+		case <-held:
 		default:
 			return nil
 		}
@@ -423,12 +442,49 @@ func (d *DockerCLI) keepWSLRunning(engine dockerEngineContext) error {
 	if hold == nil {
 		hold = holdWSLDistro
 	}
-	held, err := hold(d.WSLDistro)
+	held, err := hold(distro)
 	if err != nil {
-		return fmt.Errorf("keep WSL distro %q running: %w", d.WSLDistro, err)
+		return fmt.Errorf("keep WSL distro %q running: %w", distro, err)
 	}
-	d.held = held
+	if d.held == nil {
+		d.held = make(map[string]<-chan struct{})
+	}
+	d.held[distro] = held
 	return nil
+}
+
+// holdLinuxEngine keeps a discovered Linux engine in WSL up while another engine
+// is what makes an idle worker ready. Otherwise WSL would stop it before a build
+// needs it, and a stopped engine cannot be discovered. It also makes the choice
+// known when the worker starts.
+func (d *DockerCLI) holdLinuxEngine(ctx context.Context) error {
+	if strings.TrimSpace(d.Contexts["linux"]) != "" {
+		return nil
+	}
+	d.contextsMu.Lock()
+	due := d.timeNow().Sub(d.lookedAt) >= dockerStartRetryAfter
+	if due {
+		d.lookedAt = d.timeNow()
+	}
+	d.contextsMu.Unlock()
+	if !due {
+		return nil
+	}
+	engine, err := d.contextForPlatform(ctx, "linux")
+	if err != nil || engine.why == "" {
+		return nil // A build that needs it says what is wrong.
+	}
+	if _, err := d.serverOS(ctx, engine); err != nil {
+		return nil
+	}
+	return d.keepWSLRunning(ctx, engine, "linux")
+}
+
+func (d *DockerCLI) timeNow() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
 }
 
 func holdWSLDistro(distro string) (<-chan struct{}, error) {
@@ -484,7 +540,7 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 		if err := requireLocalEngine(engine); err != nil {
 			return dockerEngineContext{}, err
 		}
-		engine.os = targetOS
+		engine.os, engine.why = targetOS, "configured"
 		return engine, nil
 	}
 
@@ -494,7 +550,18 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 	if ok {
 		return cached, nil
 	}
+	engine, err := d.discover(ctx, targetOS)
+	if err != nil || engine.why == "" {
+		return engine, err
+	}
+	return d.cacheResolvedContext(targetOS, engine), nil
+}
 
+// discover finds an engine for a container OS that the settings leave open: the
+// current context if it works, otherwise the first one by name that does. When
+// none does, it returns the current context if that is stopped, without a reason
+// in why, because starting it may help.
+func (d *DockerCLI) discover(ctx context.Context, targetOS string) (dockerEngineContext, error) {
 	output, err := d.run(ctx, "context", "ls", "--format", "{{.Name}}")
 	if err != nil {
 		if executableMissing(err) {
@@ -515,7 +582,6 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 		names = ordered
 	}
 
-	var matches []dockerEngineContext
 	var currentUnavailable *dockerEngineContext
 	var currentOS string
 	for _, name := range names {
@@ -526,29 +592,21 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 		probeContext, cancel := context.WithTimeout(ctx, dockerContextTimeout)
 		serverOS, probeErr := d.serverOS(probeContext, engine)
 		cancel()
-		if name == current {
+		isCurrent := currentErr == nil && name == current
+		if probeErr == nil && serverOS == targetOS {
+			engine.why = "the first that works, by name"
+			if isCurrent {
+				engine.why = "your current context"
+			}
+			return engine, nil
+		}
+		if isCurrent {
 			if probeErr != nil {
 				currentUnavailable = &engine
 			} else {
 				currentOS = serverOS
 			}
 		}
-		if probeErr == nil && serverOS == targetOS {
-			matches = append(matches, engine)
-		}
-	}
-
-	if len(matches) > 1 {
-		for _, match := range matches {
-			if match.name == current {
-				return d.cacheResolvedContext(targetOS, match), nil
-			}
-		}
-		return dockerEngineContext{}, fmt.Errorf("multiple Docker contexts serve %s containers; set docker.contexts.%s to the context name or use "+product.EnvPrefix+"DOCKER_%s_CONTEXT",
-			targetOS, targetOS, strings.ToUpper(targetOS))
-	}
-	if len(matches) == 1 {
-		return d.cacheResolvedContext(targetOS, matches[0]), nil
 	}
 	if currentUnavailable != nil {
 		return *currentUnavailable, nil
@@ -562,13 +620,20 @@ func (d *DockerCLI) contextForPlatform(ctx context.Context, targetOS string) (do
 }
 
 func (d *DockerCLI) cacheResolvedContext(targetOS string, engine dockerEngineContext) dockerEngineContext {
+	engine.os = targetOS
 	d.contextsMu.Lock()
-	defer d.contextsMu.Unlock()
 	if d.resolved == nil {
 		d.resolved = make(map[string]dockerEngineContext)
+		d.noticed = make(map[string]string)
 	}
-	engine.os = targetOS
 	d.resolved[targetOS] = engine
+	changed := d.noticed[targetOS] != engine.name
+	d.noticed[targetOS] = engine.name
+	d.contextsMu.Unlock()
+	if changed {
+		d.notice(fmt.Sprintf("%s stages use Docker context %q (%s). Set docker.contexts.%s to use another.",
+			hostName(targetOS), engine.name, engine.why, targetOS))
+	}
 	return engine
 }
 
@@ -675,14 +740,16 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 
 	var failures []error
 	for _, engine := range engines {
-		_, err := d.serverOS(ctx, engine)
+		serverOS, err := d.serverOS(ctx, engine)
 		if err == nil {
 			// Workers get here long before a build does, and WSL would stop
 			// an engine that nobody holds while they wait.
-			err = d.keepWSLRunning(engine)
+			err = d.keepWSLRunning(ctx, engine, serverOS)
+		} else {
+			d.forgetUnknownDistro(engine)
 		}
 		if err == nil {
-			return nil
+			return d.holdLinuxEngine(ctx)
 		}
 		failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
 	}
@@ -709,12 +776,12 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("Docker context %q: automatic startup was already attempted", engine.name))
 			continue
 		}
-		if err := d.keepWSLRunning(engine); err != nil {
+		if err := d.holdDistroOf(engine); err != nil {
 			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
 			continue
 		}
-		if _, err := d.waitForEngine(ctx, engine); err == nil {
-			return nil
+		if serverOS, err := d.waitForEngine(ctx, engine); err == nil {
+			return d.keepWSLRunning(ctx, engine, serverOS)
 		} else if ctx.Err() != nil {
 			return ctx.Err()
 		} else {
@@ -788,10 +855,7 @@ func (d *DockerCLI) startEngine(ctx context.Context, engine dockerEngineContext,
 	if d.starts == nil {
 		d.starts = make(map[string]*dockerStartAttempt)
 	}
-	now := time.Now
-	if d.now != nil {
-		now = d.now
-	}
+	now := d.timeNow
 	attempt, ok := d.starts[engine.host]
 	if !ok || (retryAfter > 0 && now().Sub(attempt.at) >= retryAfter) {
 		attempt = &dockerStartAttempt{at: now()}
@@ -818,10 +882,12 @@ func (d *DockerCLI) startLocalEngine(ctx context.Context, engine dockerEngineCon
 	defer cancel()
 	switch d.hostOS() {
 	case "windows":
-		if d.servedByWSL(engine) {
-			return d.startProcess(startContext, "wsl.exe", "-d", d.WSLDistro, "-u", "root", "--", "systemctl", "start", d.serviceFor("linux", "docker"))
+		if distro := d.engineDistro(engine); distro != "" {
+			return d.startProcess(startContext, "wsl.exe", "-d", distro, "-u", "root", "--", "systemctl", "start", d.serviceFor("linux", "docker"))
 		}
-		if d.Engine == config.EngineNative || (engine.os == "windows" && d.Services["windows"] != "") {
+		// A Linux engine outside WSL can only be Docker Desktop's, also when
+		// Windows stages use the native engine.
+		if (d.Engine == config.EngineNative && engine.os != "linux") || (engine.os == "windows" && d.Services["windows"] != "") {
 			// A Windows engine installed as a service is started by name, not launched like an app.
 			name := d.serviceFor("windows", product.DockerService)
 			if err := d.startProcess(startContext, "sc.exe", "start", name); err != nil {

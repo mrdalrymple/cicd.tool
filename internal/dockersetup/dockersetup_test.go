@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"app/internal/config"
+	"app/internal/execution"
 	"app/internal/product"
 )
 
@@ -50,9 +51,11 @@ func healthy(c call) (string, error) {
 		return "", nil
 	case strings.Contains(c.args, "context inspect"):
 		return "", errors.New("no such context")
+	case strings.Contains(c.args, "context ls"):
+		return "default\n", nil
 	case strings.Contains(c.args, "context create"):
 		return "", nil
-	case strings.Contains(c.args, "--context "+product.DockerContext):
+	case strings.Contains(c.args, "--context "+linuxContextName+" "):
 		return "linux\n", nil
 	case strings.Contains(c.args, "--context desktop-windows"):
 		return "windows\n", nil
@@ -79,7 +82,7 @@ func nativeHealthy(c call) (string, error) {
 	if c.name == "sc.exe" && c.args == "query "+product.DockerService {
 		return "SERVICE_NAME: " + product.DockerService + "\n", nil
 	}
-	if strings.Contains(c.args, "--context "+product.DockerWindowsContext) {
+	if strings.Contains(c.args, "--context "+windowsContextName+" ") {
 		return "windows\n", nil
 	}
 	return healthy(c)
@@ -91,13 +94,13 @@ func TestSetupSelectsDefaultWSL2DistroAndCreatesContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Engine != config.EngineDesktop || result.Distro != "Ubuntu-24.04" || result.LinuxContext != product.DockerContext || result.WindowsContext != "desktop-windows" {
+	if result.Engine != config.EngineDesktop || result.Distro != "Ubuntu-24.04" || result.LinuxContext != linuxContextName || result.WindowsContext != "desktop-windows" {
 		t.Fatalf("result = %+v", result)
 	}
 	if !runner.ran("-d Ubuntu-24.04 -u root -- bash -s -- 2375") {
 		t.Error("configure script was not run in the selected distro with the port")
 	}
-	if !runner.ran("context create " + product.DockerContext + " --docker host=tcp://127.0.0.1:2375") {
+	if !runner.ran("context create " + linuxContextName + " --docker host=tcp://127.0.0.1:2375") {
 		t.Error("Linux context was not created")
 	}
 	if runner.ran("-SwitchWindowsEngine") {
@@ -119,10 +122,10 @@ func TestSetupWithoutDockerDesktopUsesTheNativeEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Engine != config.EngineNative || result.WindowsContext != product.DockerWindowsContext || result.Pending != "" {
+	if result.Engine != config.EngineNative || result.WindowsContext != windowsContextName || result.Pending != "" {
 		t.Fatalf("result = %+v, want a ready native engine", result)
 	}
-	if !runner.ran("context create " + product.DockerWindowsContext + " --docker host=" + nativePipe) {
+	if !runner.ran("context create " + windowsContextName + " --docker host=" + nativePipe) {
 		t.Error("the native Windows context was not created on its own pipe")
 	}
 	if runner.ran("-SwitchWindowsEngine") || runner.ran("desktop") {
@@ -233,7 +236,7 @@ func TestSetupNativeFindsDockerWhereTheScriptInstallsIt(t *testing.T) {
 
 func TestSetupNativeKeepsLinuxWorkingWhenWindowsEngineIsNotReady(t *testing.T) {
 	runner := &fakeRunner{responses: func(c call) (string, error) {
-		if strings.Contains(c.args, "--context "+product.DockerWindowsContext) {
+		if strings.Contains(c.args, "--context "+windowsContextName+" ") {
 			return "", errors.New("pipe not found")
 		}
 		return healthy(c)
@@ -242,7 +245,7 @@ func TestSetupNativeKeepsLinuxWorkingWhenWindowsEngineIsNotReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v; a missing Windows engine must not undo the Linux setup", err)
 	}
-	if result.LinuxContext == "" || result.WindowsContext != product.DockerWindowsContext {
+	if result.LinuxContext == "" || result.WindowsContext != windowsContextName {
 		t.Fatalf("result = %+v, want both contexts saved so the script is the only step left", result)
 	}
 	for _, want := range []string{`scripts\setup-docker.ps1`, "Administrator", "--linux-only"} {
@@ -408,7 +411,7 @@ func TestSetupIgnoresADockerCommandThatIsOnlyTheWindowsOne(t *testing.T) {
 
 func TestSetupReportsUnreachableLinuxEngine(t *testing.T) {
 	runner := &fakeRunner{responses: func(c call) (string, error) {
-		if strings.Contains(c.args, "--context "+product.DockerContext) {
+		if strings.Contains(c.args, "--context "+linuxContextName+" ") {
 			return "", errors.New("connection refused")
 		}
 		return healthy(c)
@@ -487,5 +490,169 @@ func TestSetupDoesNotWaitWhenDockerIsNotInstalled(t *testing.T) {
 	}
 	if probes != 1 {
 		t.Fatalf("probes = %d; there is nothing to wait for when Docker is not installed", probes)
+	}
+}
+
+// foundEngines answers like the runner's own engine selection.
+type foundEngines map[string]execution.Resolution
+
+func (foundEngines) ClientVersion(context.Context) (string, error) { return "", nil }
+func (foundEngines) InspectContexts(context.Context) ([]execution.EngineInfo, error) {
+	return nil, nil
+}
+func (f foundEngines) ResolveEngine(_ context.Context, targetOS string) execution.Resolution {
+	if found, ok := f[targetOS]; ok {
+		return found
+	}
+	return execution.Resolution{Err: "no reachable Docker context"}
+}
+
+func works(name, host string) execution.Resolution {
+	return execution.Resolution{Engine: execution.EngineInfo{Name: name, Host: host}, Why: "your current context"}
+}
+
+// withContexts answers like a Docker CLI that has these contexts, by endpoint.
+func withContexts(contexts map[string]string, next func(call) (string, error)) func(call) (string, error) {
+	return func(c call) (string, error) {
+		if c.args == "context ls --format {{.Name}}" {
+			var names []string
+			for name := range contexts {
+				names = append(names, name)
+			}
+			return strings.Join(names, "\n"), nil
+		}
+		if rest, ok := strings.CutPrefix(c.args, "context inspect "); ok {
+			if host, ok := contexts[strings.Fields(rest)[0]]; ok {
+				return host + "\n", nil
+			}
+		}
+		if rest, ok := strings.CutPrefix(c.args, "--context "); ok && contexts[strings.Fields(rest)[0]] != "" {
+			return "linux\n", nil
+		}
+		return next(c)
+	}
+}
+
+func TestSetupUsesEnginesThatWorkAndCreatesNothing(t *testing.T) {
+	linux := works("my-linux", "tcp://127.0.0.1:2375")
+	linux.Distro = "Work"
+	runner := &fakeRunner{responses: healthy}
+	opts := options(runner)
+	opts.Engines = foundEngines{"linux": linux, "windows": works("my-windows", "npipe:////./pipe/mine")}
+	result, err := Setup(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Result{Distro: "Work", LinuxContext: "my-linux", WindowsContext: "my-windows"}); result != want {
+		t.Fatalf("result = %+v, want %+v", result, want)
+	}
+	if runner.ran("context create") || runner.ran("wsl.exe") || runner.ran("-SwitchWindowsEngine") {
+		t.Errorf("setup arranged engines although both work: %v", runner.calls)
+	}
+}
+
+func TestSetupDoesNotSwitchADockerDesktopThatRunsLinux(t *testing.T) {
+	linux := works("desktop-linux", "npipe:////./pipe/dockerDesktopLinuxEngine")
+	linux.Desktop = true
+	runner := &fakeRunner{responses: healthy}
+	opts := options(runner)
+	opts.Engines = foundEngines{"linux": linux}
+	result, err := Setup(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.LinuxContext != "desktop-linux" || result.WindowsContext != "" || !strings.Contains(result.Pending, "second engine") {
+		t.Fatalf("result = %+v, want Linux ready and Windows explained", result)
+	}
+	if runner.ran("-SwitchWindowsEngine") {
+		t.Error("Docker Desktop was switched away from Linux")
+	}
+	opts.LinuxOnly = true
+	if result, err := Setup(context.Background(), opts); err != nil || result.Pending != "" {
+		t.Fatalf("--linux-only: result = %+v, err = %v; want nothing left to do", result, err)
+	}
+}
+
+func TestSetupUsesWSLWhenAskedAlthoughAnotherEngineWorks(t *testing.T) {
+	linux := works("desktop-linux", "npipe:////./pipe/dockerDesktopLinuxEngine")
+	linux.Desktop = true
+	opts := options(&fakeRunner{responses: healthy})
+	opts.Engines = foundEngines{"linux": linux}
+	opts.Distro = "Ubuntu-24.04"
+	result, err := Setup(context.Background(), opts)
+	if err != nil || result.Distro != "Ubuntu-24.04" || result.LinuxContext != linuxContextName || result.WindowsContext != desktopContextName {
+		t.Fatalf("result = %+v, err = %v; want the engine in WSL and Docker Desktop for Windows", result, err)
+	}
+}
+
+func TestSetupKeepsAConfiguredWSLEngineThatIsStopped(t *testing.T) {
+	runner := &fakeRunner{responses: withContexts(map[string]string{"mine": "tcp://localhost:2400"}, healthy)}
+	opts := options(runner)
+	opts.LinuxOnly = true
+	opts.Current = config.DockerConfig{Contexts: map[string]string{"linux": "mine"}, WSLDistro: "Ubuntu-24.04"}
+	opts.Engines = foundEngines{"linux": {Configured: true, Err: "not running"}}
+	result, err := Setup(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Result{Distro: "Ubuntu-24.04", LinuxContext: "mine", KeptLinux: true}); result != want {
+		t.Fatalf("result = %+v, want %+v", result, want)
+	}
+	if !runner.ran("-- bash -s -- 2400") || runner.ran("context create") {
+		t.Errorf("the distro was not checked on the context's own port, or a context was created: %v", runner.calls)
+	}
+}
+
+func TestSetupDoesNotReplaceAConfiguredEngineThatFails(t *testing.T) {
+	runner := &fakeRunner{responses: withContexts(map[string]string{"mine": "npipe:////./pipe/mine"}, healthy)}
+	opts := options(runner)
+	opts.Current = config.DockerConfig{Contexts: map[string]string{"linux": "mine"}}
+	opts.Engines = foundEngines{"linux": {Configured: true, Err: "not running"}}
+	if _, err := Setup(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "docker.contexts.linux") {
+		t.Fatalf("err = %v, want the setting named", err)
+	}
+	// A setting that names no context at all has nothing to keep.
+	opts.Current.Contexts["linux"] = "gone"
+	if result, err := Setup(context.Background(), opts); err != nil || result.LinuxContext != linuxContextName || result.KeptLinux {
+		t.Fatalf("result = %+v, err = %v; want a new context", result, err)
+	}
+
+	opts.Current.Contexts = map[string]string{"windows": "mine"}
+	opts.Engines = foundEngines{"linux": works("a", "tcp://127.0.0.1:2375"), "windows": {Configured: true, Err: "not running"}}
+	result, err := Setup(context.Background(), opts)
+	if err != nil || result.LinuxContext != "a" || result.WindowsContext != "mine" || !result.KeptWindows ||
+		!strings.Contains(result.Pending, "docker.contexts.windows") {
+		t.Fatalf("result = %+v, err = %v; want Linux ready and the Windows setting kept and named", result, err)
+	}
+}
+
+func TestSetupReusesAContextForTheSameEngine(t *testing.T) {
+	runner := &fakeRunner{responses: withContexts(map[string]string{"older-name": "tcp://localhost:2375"}, healthy)}
+	opts := options(runner)
+	opts.LinuxOnly = true
+	result, err := Setup(context.Background(), opts)
+	if err != nil || result.LinuxContext != "older-name" || runner.ran("context create") {
+		t.Fatalf("result = %+v, err = %v; want the existing context", result, err)
+	}
+}
+
+func TestSetupNeverRepointsAContext(t *testing.T) {
+	runner := &fakeRunner{responses: withContexts(map[string]string{"linux": "ssh://build@example.com"}, healthy)}
+	opts := options(runner)
+	opts.LinuxOnly = true
+	_, err := Setup(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), "ssh://build@example.com") {
+		t.Fatalf("err = %v, want the clash explained", err)
+	}
+	if runner.ran("context create") || runner.ran("context update") {
+		t.Errorf("a context was changed: %v", runner.calls)
+	}
+}
+
+func TestSetupOnLinuxHostUsesAnyContextThatWorks(t *testing.T) {
+	opts := linuxOptions(func(call) (string, error) { return "", errors.New("Cannot connect to the Docker daemon") })
+	opts.Engines = foundEngines{"linux": works("rootless", "unix:///run/user/1000/docker.sock")}
+	if result, err := Setup(context.Background(), opts); err != nil || result != (Result{}) {
+		t.Fatalf("result = %+v, err = %v; want nothing to do", result, err)
 	}
 }

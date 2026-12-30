@@ -16,8 +16,8 @@ This script:
 
 It needs no Administrator rights, because it runs as root inside the distro, not on
 Windows. WSL itself must already be installed; scripts\setup-docker.ps1 (Administrator)
-does that. When this finishes, run `cicd setup docker`, which creates the Docker
-context and saves your settings. Safe to re-run.
+does that. When this finishes, run `cicd setup docker`, which creates a Docker
+context if none reaches the engine, and saves your settings. Safe to re-run.
 
 The listening port is unauthenticated: any local process can control the engine. It
 is bound to 127.0.0.1 only.

@@ -48,7 +48,9 @@ A Linux host cannot run Windows containers. Running Windows stages from a Linux 
 **Windows.** Run `cicd setup docker`. It checks your machine, and if something is missing it stops and prints the exact command to run, so you can simply follow it and run `setup docker` again. In order:
 1. *Linux engine, no Administrator needed:* `scripts\setup-docker-wsl.ps1` installs Docker Engine inside a WSL 2 distro and makes it reachable. WSL itself must already be installed.
 2. *Windows engine, only if you build Windows stages:* use Docker Desktop if you have it, or run `scripts\setup-docker.ps1` in an Administrator PowerShell to install a Docker Engine for Windows. Setup prefers that engine when it is installed, then Docker Desktop.
-3. `cicd setup docker` creates the Docker contexts and saves your settings.
+3. `cicd setup docker` creates the Docker contexts that are missing and saves your settings.
+
+If Docker already works on your machine, there is nothing to install: the tool uses a Docker context that works, whatever its name.
 
 If you build no Windows stages, use `cicd setup docker --linux-only`. The setup without Docker Desktop is new and has not been verified end to end on a clean machine.
 
@@ -56,7 +58,7 @@ If you build no Windows stages, use `cicd setup docker --linux-only`. The setup 
 
 **Not sure what is installed or why a build cannot start?** Run `cicd status` (or `cicd status agent` for just this part). It only reads: it lists what was detected (Docker, Docker Desktop, the Windows engine, WSL, your Docker contexts, your saved settings), which engine a Linux or Windows build would use, and the command that fixes anything that is not ready.
 
-**Your own engine.** Already installed Docker yourself, in a different place or with different settings than setup uses? You do not need `cicd setup docker`. Point the tool at your engine with a Docker context, one per container OS:
+**Your own engine.** Already installed Docker yourself, in a different place or with different settings than setup uses? You do not need `cicd setup docker`, and if the engine already has a Docker context, you do not need settings either: run `cicd status agent` to see what would be used. To decide it yourself, point the tool at your engine with a Docker context, one per container OS:
 
 1. The engine must be on this machine (a Unix socket, a Windows named pipe, or `tcp://127.0.0.1`/`localhost`), because stage files are mounted from this machine. Remote engines are rejected.
 2. Create a context for it and check that it reports the OS you expect:
@@ -75,7 +77,7 @@ If you build no Windows stages, use `cicd setup docker --linux-only`. The setup 
        windows: my-windows
    ```
 
-4. If your Linux engine runs inside a WSL distro, also set `docker.wsl_distro: <distro name>`. Without it, Windows paths are not translated for that engine and builds cannot mount their files. It also keeps that distro running while a worker runs, which uses memory even when nothing is building.
+4. If your Linux engine runs inside a WSL distro, also set `docker.wsl_distro: <distro name>`. The tool finds the distro itself while it is running, but needs the name to start it when it is stopped. It keeps that distro running while a worker runs, which uses memory even when nothing is building.
 
 5. Optional: if your engine runs as a service, name it so the tool can start it when it is stopped. Name one per container OS: the Windows service, or the systemd unit (on Linux, or inside the WSL distro):
 
@@ -88,7 +90,7 @@ If you build no Windows stages, use `cicd setup docker --linux-only`. The setup 
 
    A name is only ever used for its own OS. Without one, the tool starts only the services it knows (`docker`, or the one setup installs); otherwise it reports the engine unavailable and tells you what to start. On Windows, starting a service needs an Administrator terminal, so that is where the tool's attempt may fail.
 
-Run `cicd status agent` to confirm the tool sees your engines. Do not run `cicd setup docker` afterwards: it rewrites these settings. With no contexts configured at all, the tool probes your Docker contexts and uses a reachable engine that reports the OS a stage needs, and stops with an error if more than one matches. See [Docker contexts](docs/operations.md#docker-contexts) for details.
+Run `cicd status agent` to confirm the tool sees your engines. `cicd setup docker` keeps contexts that you named here. With no contexts configured at all, the tool probes your Docker contexts and uses one that runs the OS a stage needs: your current context if it does, otherwise the first by name. See [Docker contexts](docs/operations.md#docker-contexts) for details.
 
 If Docker is not ready when the tool runs, the console says which engine is missing and prints the command that fixes it. The worker then waits and claims no builds until Docker is ready.
 

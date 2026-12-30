@@ -102,6 +102,9 @@ func (r Report) Write(w io.Writer) {
 type diagnosis struct {
 	DiagnoseOptions
 	report Report
+	// desktopLinux is true when Linux stages use Docker Desktop, which then
+	// cannot run Windows containers.
+	desktopLinux bool
 }
 
 // Diagnose reports what is installed and what the runner would choose. It only
@@ -435,7 +438,7 @@ func (d *diagnosis) verdicts(ctx context.Context, native nativeState, wsl wslSta
 
 	linux := d.verdict(ctx, "linux", true, native, wsl)
 	windowsExpected := d.GOOS == "windows" && (d.Config.Docker.Contexts["windows"] != "" || native.Installed || d.DesktopExecutable() != "")
-	if d.linuxOnlyByChoice() {
+	if d.linuxOnlyByChoice() || (d.desktopLinux && d.Config.Docker.Contexts["windows"] == "" && !native.Installed) {
 		windowsExpected = false
 	}
 	windows := d.verdict(ctx, "windows", windowsExpected, native, wsl)
@@ -463,12 +466,12 @@ func (d *diagnosis) verdict(ctx context.Context, targetOS string, expected bool,
 	}
 	resolution := d.Engines.ResolveEngine(ctx, targetOS)
 	if resolution.Err == "" {
-		how := "discovered"
-		if resolution.Configured {
-			how = "configured"
-		}
+		d.desktopLinux = d.desktopLinux || resolution.Desktop
 		verdict.Ready = true
-		verdict.Summary = fmt.Sprintf("context %q (%s) at %s serves %s containers", resolution.Engine.Name, how, resolution.Engine.Host, targetOS)
+		verdict.Summary = fmt.Sprintf("context %q (%s) at %s serves %s containers", resolution.Engine.Name, resolution.Why, resolution.Engine.Host, targetOS)
+		if resolution.Distro != "" {
+			verdict.Summary += fmt.Sprintf(", from WSL distro %q", resolution.Distro)
+		}
 		return verdict
 	}
 	verdict.Summary = resolution.Err
@@ -542,6 +545,8 @@ func (d *diagnosis) windowsFix(native nativeState) string {
 	switch {
 	case native.Installed && !native.Running:
 		return "the native engine is installed but stopped: in an Administrator terminal run `sc.exe start " + product.DockerService + "`"
+	case d.desktopLinux:
+		return "Docker Desktop runs your Linux containers and cannot run Windows ones at the same time; `" + product.Name + " setup docker` explains how to add a second engine"
 	case d.DesktopExecutable() != "":
 		return "start Docker Desktop and switch it to Windows containers, or run `" + product.Name + " setup docker`"
 	default:

@@ -129,8 +129,8 @@ func TestDiagnoseWindowsWithNothingInstalledSaysHowToProceedAndStartsNothing(t *
 
 func TestDiagnoseWindowsReadyWithNativeEngineBeatingDockerDesktop(t *testing.T) {
 	engines := fakeEngines{version: "Docker version 29", resolve: map[string]execution.Resolution{
-		"linux":   serving(product.DockerContext, "tcp://127.0.0.1:2375", "linux", true),
-		"windows": serving(product.DockerWindowsContext, nativePipe, "windows", true),
+		"linux":   serving(linuxContextName, "tcp://127.0.0.1:2375", "linux", true),
+		"windows": serving(windowsContextName, nativePipe, "windows", true),
 	}}
 	report, runner := diagnoseWindows(t, scRunning, wslRunning, engines, `C:\Program Files\Docker\Docker\Docker Desktop.exe`)
 	out := text(report)
@@ -155,9 +155,9 @@ func TestDiagnoseWindowsFallsBackToDockerDesktop(t *testing.T) {
 func TestDiagnoseWindowsStoppedNativeEngineSaysHowToStartIt(t *testing.T) {
 	notRunning := "nothing answers at " + nativePipe + " (the engine is not running)"
 	engines := fakeEngines{resolve: map[string]execution.Resolution{
-		"linux": serving(product.DockerContext, "tcp://127.0.0.1:2375", "linux", true),
+		"linux": serving(linuxContextName, "tcp://127.0.0.1:2375", "linux", true),
 		"windows": {TargetOS: "windows", Configured: true,
-			Engine: execution.EngineInfo{Name: product.DockerWindowsContext, Host: nativePipe, Local: true, Err: notRunning},
+			Engine: execution.EngineInfo{Name: windowsContextName, Host: nativePipe, Local: true, Err: notRunning},
 			Err:    notRunning},
 	}}
 	report, _ := diagnoseWindows(t, scStopped, wslRunning, engines, "")
@@ -285,7 +285,7 @@ func TestDiagnoseSaysAStoppedEngineStartsItselfDuringABuild(t *testing.T) {
 			Engine: execution.EngineInfo{Name: name, Host: host, Local: true, Err: reason}}
 	}
 	engines := fakeEngines{resolve: map[string]execution.Resolution{
-		"linux":   stopped(product.DockerContext, "tcp://127.0.0.1:2375", "linux"),
+		"linux":   stopped(linuxContextName, "tcp://127.0.0.1:2375", "linux"),
 		"windows": stopped("desktop-windows", "npipe:////./pipe/dockerDesktopWindowsEngine", "windows"),
 	}}
 	report, _ := diagnoseWindows(t, scMissing, wslStopped, engines, `C:\Program Files\Docker\Docker\Docker Desktop.exe`)
@@ -306,7 +306,7 @@ func TestDiagnoseSaysAStoppedEngineStartsItselfDuringABuild(t *testing.T) {
 func TestDiagnoseDoesNotExpectWindowsAfterALinuxOnlySetup(t *testing.T) {
 	desktop := `C:\Program Files\Docker\Docker\Docker Desktop.exe`
 	engines := fakeEngines{resolve: map[string]execution.Resolution{
-		"linux": serving(product.DockerContext, "tcp://127.0.0.1:2375", "linux", true)}}
+		"linux": serving(linuxContextName, "tcp://127.0.0.1:2375", "linux", true)}}
 	diagnose := func(contexts map[string]string, workspace bool) Report {
 		options := DiagnoseOptions{
 			GOOS: "windows", Engines: engines, Config: config.Config{Docker: config.DockerConfig{Contexts: contexts}},
@@ -328,12 +328,12 @@ func TestDiagnoseDoesNotExpectWindowsAfterALinuxOnlySetup(t *testing.T) {
 	}
 
 	// Saved settings with only a Linux engine: Docker Desktop being installed must not make Windows expected.
-	linuxOnly := diagnose(map[string]string{"linux": product.DockerContext}, true)
+	linuxOnly := diagnose(map[string]string{"linux": linuxContextName}, true)
 	if !linuxOnly.Ready() {
 		t.Fatalf("a --linux-only setup with a working Linux engine reported not ready:\n%s", text(linuxOnly))
 	}
 	// A Windows context in the settings means Windows builds are wanted, so it counts again.
-	both := diagnose(map[string]string{"linux": product.DockerContext, "windows": "desktop-windows"}, true)
+	both := diagnose(map[string]string{"linux": linuxContextName, "windows": "desktop-windows"}, true)
 	if both.Ready() {
 		t.Fatal("a configured but unreachable Windows engine reported ready")
 	}
