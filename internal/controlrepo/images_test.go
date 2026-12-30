@@ -96,6 +96,9 @@ func TestImageArguments(t *testing.T) {
     BASE_REGISTRY: registry.example.com/docker-hub
   build_args:
     PIP_INDEX_URL: https://registry.example.com/pypi/simple
+  proxy:
+    http: http://proxy.example.com:3128
+    no_proxy: [localhost, .example.com]
 repositories: []
 `)
 	settings, err := repo.ImageArguments(context.Background())
@@ -104,6 +107,9 @@ repositories: []
 	}
 	if settings.Registries["BASE_REGISTRY"] != "registry.example.com/docker-hub/" || settings.Args["PIP_INDEX_URL"] != "https://registry.example.com/pypi/simple" {
 		t.Errorf("settings = %+v", settings)
+	}
+	if settings.Proxy["HTTP_PROXY"] != "http://proxy.example.com:3128" || settings.Proxy["no_proxy"] != "localhost,.example.com" {
+		t.Errorf("proxy = %v", settings.Proxy)
 	}
 	var both Registry
 	if err := yaml.Unmarshal([]byte("images: {base_registries: {A: r.example}, build_args: {A: x}}"), &both); err != nil {

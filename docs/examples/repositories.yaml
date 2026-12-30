@@ -17,6 +17,12 @@ images:
   # rebuilds those images. Never put a secret here.
   build_args:
     PIP_INDEX_URL: https://registry.example.com/pypi/simple
+  # Proxy for every image build; Dockerfiles need no ARG for it. It is not given
+  # to running stages. A changed proxy rebuilds no images. No passwords here.
+  proxy:
+    http: http://proxy.example.com:3128
+    https: http://proxy.example.com:3128
+    no_proxy: [localhost, 127.0.0.1, .example.com]
 
 # How a host addresses its web pages. Each one left out is as on GitHub, after
 # the repository's own address. Define those that are different on your host.

@@ -119,6 +119,7 @@ All are optional.
 | Name an image for its purpose, such as `toolchain` | `container.name` | a stage in `.cicd/pipeline.yaml` |
 | Pull base images through your own registry | `images.base_registries` | `repositories.yaml` |
 | Give Dockerfiles other values | `images.build_args` | `repositories.yaml` |
+| Build images behind a proxy | `images.proxy` | `repositories.yaml` |
 
 ```yaml
 # repositories.yaml in the control repo
@@ -218,7 +219,31 @@ FROM ${MCR_BASE_REGISTRY}windows/servercore:ltsc2022
 - **Write `library/` for Docker Hub's official images,** as above. Some caches need it, and Docker Hub accepts it.
 - **Logins:** a registry that needs a login to pull uses the `docker login` of the machine that builds the images. The credential of `images.push` is not used for it.
 - **Signers** built from the control repo get the same values. A signer image pinned by digest has no Dockerfile, so write the full address there.
-- **Proxy settings** such as `HTTP_PROXY` are given only to Dockerfiles that declare them, like any other argument.
+- **For a proxy,** use `images.proxy` below, which needs no `ARG`.
+
+### Build images behind a proxy
+
+Set the proxy in the control repo. Target repos and their Dockerfiles need no change:
+
+```yaml
+# repositories.yaml in the control repo
+images:
+  proxy:
+    http: http://proxy.example.com:3128
+    https: http://proxy.example.com:3128
+    no_proxy: [localhost, 127.0.0.1, .example.com]
+```
+
+Every image build, signers included, then has `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` set in its `RUN` steps, in upper and lower case. All three settings are optional. The container setup log lists them.
+
+- **Only image builds get it.** The containers that run stages do not.
+- **Base images are not covered.** The Docker engine pulls them itself, so give the engine its own proxy, or use `base_registries` with a registry it can reach directly.
+- **Changing it rebuilds nothing.** The next image build uses the new proxy.
+- **No user name or password:** an address that has one is rejected. Proxies that need a login are not supported.
+- **Do not use `localhost` as the proxy's address:** in a build, that is the build container itself.
+- **Do not declare `ARG HTTP_PROXY`** in a Dockerfile: Docker does not need it, and then records the address in the image's history.
+- **Some programs ignore these variables,** such as `Invoke-WebRequest` in Windows PowerShell 5.1. Configure those in the Dockerfile.
+- **The build machine's own Docker configuration** (`proxies` in `~/.docker/config.json`) still applies to variables not set here.
 
 ## Run components
 

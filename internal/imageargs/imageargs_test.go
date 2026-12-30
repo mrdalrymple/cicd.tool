@@ -75,3 +75,52 @@ func TestSettingsAreChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyIsGivenToEveryDockerfileAndIsNotIdentity(t *testing.T) {
+	settings, err := New(nil, map[string]string{"INDEX": "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings, err = settings.WithProxy(Proxy{HTTPS: "http://p.example:3128", NoProxy: []string{"localhost", ".example"}}); err != nil {
+		t.Fatal(err)
+	}
+	undeclared := settings.For([]byte("FROM x\n"))
+	want := map[string]string{
+		"HTTPS_PROXY": "http://p.example:3128", "https_proxy": "http://p.example:3128",
+		"NO_PROXY": "localhost,.example", "no_proxy": "localhost,.example",
+	}
+	if !maps.Equal(undeclared.All(), want) {
+		t.Errorf("arguments = %v, want %v", undeclared.All(), want)
+	}
+	if undeclared.Identity("h") != "h" {
+		t.Error("a proxy changed the identity")
+	}
+	if want := "Proxy HTTPS_PROXY=http://p.example:3128\nProxy NO_PROXY=localhost,.example\n"; undeclared.String() != want {
+		t.Errorf("log = %q, want %q", undeclared.String(), want)
+	}
+	if only := (Settings{Proxy: want}).For([]byte("FROM x\n")); !maps.Equal(only.All(), want) {
+		t.Errorf("a proxy without other settings gave %v", only.All())
+	}
+}
+
+func TestProxyIsChecked(t *testing.T) {
+	for name, test := range map[string]struct {
+		proxy Proxy
+		want  string
+	}{
+		"no scheme":    {Proxy{HTTP: "p.example:3128"}, "images.proxy.http is not a proxy address"},
+		"no host":      {Proxy{HTTPS: "http://:3128"}, "images.proxy.https is not a proxy address"},
+		"password":     {Proxy{HTTP: "http://me:hunter2@p.example"}, "user name or password"},
+		"bad password": {Proxy{HTTP: "http://me:hunter2%zz@p.example"}, "not a proxy address"},
+		"joined hosts": {Proxy{NoProxy: []string{"a,b"}}, "not one host"},
+		"in both":      {Proxy{HTTP: "http://p.example"}, "keep one"},
+	} {
+		settings := Settings{Args: map[string]string{"http_proxy": "x"}}
+		_, err := settings.WithProxy(test.proxy)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, test.want)
+		} else if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: the error shows the password: %v", name, err)
+		}
+	}
+}

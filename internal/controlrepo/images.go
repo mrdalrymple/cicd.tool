@@ -23,6 +23,9 @@ type Images struct {
 	// nothing; a changed build argument rebuilds the images that declare it.
 	BaseRegistries map[string]string `yaml:"base_registries,omitempty"`
 	BuildArgs      map[string]string `yaml:"build_args,omitempty"`
+	// Proxy is given to every image build, without an ARG in the Dockerfile. A
+	// changed proxy rebuilds nothing.
+	Proxy imageargs.Proxy `yaml:"proxy,omitempty"`
 }
 
 // ImagePush configures pushing images.
@@ -62,7 +65,11 @@ func (i Images) resolve() (string, imagename.Layout, error) {
 }
 
 func (i Images) arguments() (imageargs.Settings, error) {
-	return imageargs.New(i.BaseRegistries, i.BuildArgs)
+	settings, err := imageargs.New(i.BaseRegistries, i.BuildArgs)
+	if err != nil {
+		return imageargs.Settings{}, err
+	}
+	return settings.WithProxy(i.Proxy)
 }
 
 // ImageArguments returns the build arguments offered to every image.

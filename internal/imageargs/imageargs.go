@@ -1,6 +1,7 @@
 // Package imageargs decides which Docker build arguments the control repo's
 // settings give to an image. A Dockerfile opts in by declaring an argument with
-// ARG; one that does not declare it is built as before.
+// ARG; one that does not declare it is built as before. Only the proxy is given
+// to every build, because Docker knows its arguments without an ARG.
 package imageargs
 
 import (
@@ -8,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,6 +23,16 @@ type Settings struct {
 	Registries map[string]string
 	// Args may change what is in an image, so they are part of its identity.
 	Args map[string]string
+	// Proxy holds the proxy variables. Like Registries they only say how things
+	// are downloaded, so they are not part of an image's identity.
+	Proxy map[string]string
+}
+
+// Proxy is how image builds reach the network.
+type Proxy struct {
+	HTTP    string   `yaml:"http,omitempty"`
+	HTTPS   string   `yaml:"https,omitempty"`
+	NoProxy []string `yaml:"no_proxy,omitempty"`
 }
 
 var (
@@ -61,10 +73,52 @@ func New(registries, args map[string]string) (Settings, error) {
 	return settings, nil
 }
 
-// For returns the settings that a Dockerfile declares.
+// WithProxy checks a proxy and adds it to the settings. Each variable is set in
+// upper and lower case, because programs differ in which one they read. Errors
+// leave the address out, since it may hold a password.
+func (s Settings) WithProxy(proxy Proxy) (Settings, error) {
+	variables := map[string]string{}
+	set := func(name, value string) {
+		variables[name], variables[strings.ToLower(name)] = value, value
+	}
+	for _, address := range []struct{ key, name, value string }{
+		{"http", "HTTP_PROXY", proxy.HTTP}, {"https", "HTTPS_PROXY", proxy.HTTPS},
+	} {
+		if address.value == "" {
+			continue
+		}
+		parsed, err := url.Parse(address.value)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
+			return Settings{}, fmt.Errorf("images.proxy.%s is not a proxy address such as http://proxy.example.com:3128", address.key)
+		}
+		if parsed.User != nil {
+			return Settings{}, fmt.Errorf("images.proxy.%s has a user name or password; remove it, because the control repo and build logs must not hold secrets", address.key)
+		}
+		set(address.name, address.value)
+	}
+	for _, host := range proxy.NoProxy {
+		if host == "" || strings.ContainsAny(host, ", \t\x00\r\n") {
+			return Settings{}, fmt.Errorf("images.proxy.no_proxy: %q is not one host, domain or address", host)
+		}
+	}
+	if len(proxy.NoProxy) > 0 {
+		set("NO_PROXY", strings.Join(proxy.NoProxy, ","))
+	}
+	for _, name := range slices.Sorted(maps.Keys(variables)) {
+		_, registry := s.Registries[name]
+		if _, arg := s.Args[name]; arg || registry {
+			return Settings{}, fmt.Errorf("%s is set by images.proxy and also in images.build_args or images.base_registries; keep one", name)
+		}
+	}
+	s.Proxy = variables
+	return s, nil
+}
+
+// For returns the settings to build a Dockerfile with: the arguments that it
+// declares, and the proxy.
 func (s Settings) For(dockerfile []byte) Settings {
 	if len(s.Registries) == 0 && len(s.Args) == 0 {
-		return Settings{}
+		return Settings{Proxy: s.Proxy}
 	}
 	global, all := declared(string(dockerfile))
 	pick := func(values map[string]string, names map[string]bool) map[string]string {
@@ -76,7 +130,7 @@ func (s Settings) For(dockerfile []byte) Settings {
 		}
 		return picked
 	}
-	return Settings{Registries: pick(s.Registries, global), Args: pick(s.Args, all)}
+	return Settings{Registries: pick(s.Registries, global), Args: pick(s.Args, all), Proxy: s.Proxy}
 }
 
 // Identity adds the arguments that may change an image to the hash that
@@ -100,6 +154,7 @@ func (s Settings) All() map[string]string {
 		all = map[string]string{}
 	}
 	maps.Copy(all, s.Args)
+	maps.Copy(all, s.Proxy)
 	return all
 }
 
@@ -113,6 +168,9 @@ func (s Settings) String() string {
 	}
 	list("Base registry", s.Registries)
 	list("Build argument", s.Args)
+	proxy := maps.Clone(s.Proxy)
+	maps.DeleteFunc(proxy, func(name, _ string) bool { return name != strings.ToUpper(name) })
+	list("Proxy", proxy)
 	return text.String()
 }
 
