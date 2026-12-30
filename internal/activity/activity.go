@@ -81,7 +81,7 @@ const (
 	// maxWaiting is how many events may wait to be saved.
 	maxWaiting = 4096
 	maxBatch   = 256
-	// saveTimeout bounds one save, and with it how long Close may take.
+	// saveTimeout bounds one save, and everything Close still saves.
 	saveTimeout = 10 * time.Second
 	maxMessage  = 1000
 )
@@ -95,6 +95,9 @@ type Log struct {
 
 	waiting chan Event
 	done    chan struct{}
+	// saving ends when Close has waited long enough.
+	saving context.Context
+	giveUp context.CancelFunc
 
 	mu      sync.Mutex
 	closed  bool
@@ -113,6 +116,7 @@ func New(store Store, out io.Writer, instance string) *Log {
 	l := &Log{store: store, out: out, instance: instance, limited: map[string]*limit{}}
 	if store != nil {
 		l.waiting, l.done = make(chan Event, maxWaiting), make(chan struct{})
+		l.saving, l.giveUp = context.WithCancel(context.Background())
 		go l.save()
 	}
 	return l
@@ -209,9 +213,12 @@ func (l *Log) save() {
 				more = false
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), saveTimeout)
-		err := l.store.SaveActivity(ctx, batch)
-		cancel()
+		err := l.saving.Err()
+		if err == nil {
+			ctx, cancel := context.WithTimeout(l.saving, saveTimeout)
+			err = l.store.SaveActivity(ctx, batch)
+			cancel()
+		}
 		l.mu.Lock()
 		dropped := l.dropped
 		l.dropped = 0
@@ -233,7 +240,8 @@ func (l *Log) save() {
 	}
 }
 
-// Close saves what is waiting. Events recorded afterwards are only printed.
+// Close saves what is waiting, but does not hold up a shutdown for long when
+// the store does not answer. Events recorded afterwards are only printed.
 func (l *Log) Close() {
 	if l == nil || l.store == nil {
 		return
@@ -244,7 +252,10 @@ func (l *Log) Close() {
 		close(l.waiting)
 	}
 	l.mu.Unlock()
+	timer := time.AfterFunc(saveTimeout, l.giveUp)
+	defer timer.Stop()
 	<-l.done
+	l.giveUp()
 }
 
 type causeKey struct{}

@@ -99,6 +99,17 @@ func TestQueueActivity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A waiting release tag keeps asking, which is not worth a line each time.
+	tag := build.TriggerRequest{RepositoryURL: url, Commit: "one", Trigger: "tag", Promotion: "production"}
+	for range 3 {
+		if added, err := queue.EnqueueBuild(ctx, tag, 10); added || err != nil {
+			t.Fatal(added, err)
+		}
+	}
+	tag.Commit = "two"
+	if added, err := queue.EnqueueBuild(ctx, tag, 10); !added || err != nil {
+		t.Fatal(added, err)
+	}
 	job, _, err := store.ClaimBuildJob(ctx, "worker", time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +120,7 @@ func TestQueueActivity(t *testing.T) {
 	if retried, err := queue.RetryBlockedBuild(ctx, url, "one"); !retried || err != nil {
 		t.Fatal(retried, err)
 	}
-	if cancelled, err := queue.CancelBuilds(ctx); cancelled != 1 || err != nil {
+	if cancelled, err := queue.CancelBuilds(ctx); cancelled != 2 || err != nil {
 		t.Fatal(cancelled, err)
 	}
 	log.Close()
@@ -124,8 +135,9 @@ func TestQueueActivity(t *testing.T) {
 	want := []string{
 		"app one 1 Build queued by webhook.",
 		"app one 1 Not queued again: a build of this commit is already queued, running or blocked.",
+		"app two 2 Release (production) queued by tag.",
 		"app one 1 Blocked build queued again.",
-		"  0 All builds cancelled on request: 1.",
+		"  0 All builds cancelled on request: 2.",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("recorded:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

@@ -94,6 +94,24 @@ func TestNobodyWaitsForTheStore(t *testing.T) {
 	})
 }
 
+func TestCloseDoesNotWaitForLong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, out := &fakeStore{blocks: make(chan struct{})}, &output{}
+		log := New(store, out, "web-1")
+		for range 10 * maxBatch {
+			log.Save(context.Background(), Event{Component: Poll, Message: "busy"})
+		}
+		started := time.Now()
+		log.Close()
+		if waited := time.Since(started); waited > saveTimeout {
+			t.Errorf("Close took %s", waited)
+		}
+		if !strings.Contains(out.String(), "Events are missing") {
+			t.Errorf("printed %q", out)
+		}
+	})
+}
+
 func TestAFailingStoreIsReportedOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, out := &fakeStore{err: errors.New("disk full")}, &output{}

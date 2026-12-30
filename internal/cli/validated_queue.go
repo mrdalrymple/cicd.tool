@@ -39,15 +39,19 @@ func (q pipelineValidatingQueue) EnqueueBuild(ctx context.Context, request build
 	if err != nil {
 		return false, err
 	}
+	// A release tag that waits for a build asks again every few seconds.
+	again := request.Trigger == "tag"
 	if active {
-		q.record(ctx, request.RepositoryURL, request.Commit, "Not queued again: a build of this commit is already queued, running or blocked.")
+		if !again {
+			q.record(ctx, request.RepositoryURL, request.Commit, "Not queued again: a build of this commit is already queued, running or blocked.")
+		}
 		return false, nil
 	}
 	if err := q.validator.ValidatePipeline(ctx, request.RepositoryURL, request.Commit); err != nil {
 		return false, err
 	}
 	added, err := q.Store.EnqueueBuild(ctx, request, maxQueued)
-	if err != nil {
+	if err != nil || !added && again {
 		return added, err
 	}
 	message := "Not queued again: this was queued before."
