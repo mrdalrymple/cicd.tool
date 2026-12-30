@@ -335,9 +335,15 @@ func prepareServe(
 			Status:      live.Status,
 			Register:    registered.Register,
 			OnChecked:   releaser.Checked,
+
+			CloneConcurrency: cfg.CloneConcurrency,
 		}
-		fmt.Fprintf(out, "[poll] Checking every repository for changes at the start and then once every %s, up to %d at a time.\n",
-			interval, polling.DefaultConcurrency)
+		clones := cfg.CloneConcurrency
+		if clones == 0 {
+			clones = polling.DefaultCloneConcurrency
+		}
+		fmt.Fprintf(out, "[poll] Checking every repository for changes at the start and then once every %s, up to %d at a time; cloning new ones up to %d at a time (clone_concurrency).\n",
+			interval, polling.DefaultConcurrency, clones)
 		plan.runners = append(plan.runners, poller.Run)
 	} else if releaser != nil {
 		fmt.Fprintln(out, "[poll] Regular checks are off (--poll-interval 0); a change that no webhook reports is not noticed.")

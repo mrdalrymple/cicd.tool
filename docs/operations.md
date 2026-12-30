@@ -332,13 +332,14 @@ If webhooks are inconvenient, name `poll` instead. Both also check every reposit
 `--poll-interval` changes that, for example to `6h` with thousands of repositories. With webhooks, `0` turns the checks off; a lost webhook then goes unnoticed.
 
 - **Cost:** a check is one request for the repository's branches and tags. It is fetched only when they changed. The checks are spread evenly over the interval, at most four at once: 500 repositories in an hour make one every 7 seconds.
-- **After a start:** the server does not wait for the repositories. It checks all of them right away in the background, four at a time, and so finds what was pushed while it was down. New repositories are cloned then, which takes longer.
+- **After a start:** the server does not wait for the repositories. It checks all of them right away in the background, four at a time, and so finds what was pushed while it was down.
+- **New repositories** are cloned in the background, one at a time, without holding up the checks of the others. Filling an empty workspace with many repositories can therefore take hours; until a repository is cloned, only a webhook reports its pushes. The log's round line says how many are still to clone. Set `clone_concurrency` in the workspace `config.yaml` (for example `clone_concurrency: 4`) and restart to clone more at once. There is no maximum, but one clone can already keep several processor cores and the disk busy, so raise it in small steps. A repository that a webhook or a build needs, or that someone opens, is cloned at once, on top of this limit. Finished clones survive a restart.
 - **Changed branches** are built, unless a webhook already queued that push. Newly registered repositories are recorded as a baseline instead of building their existing history.
 - **Queue failures:** a push that cannot be queued is tried again at the next check, with the branch's then-current head. Intermediate commits may be skipped if the branch moved in the meantime.
 - **Unreachable repositories** are reported in the log and tried again in the next round.
 - **"Checks are behind" in the log** means that a round takes longer than the interval. Use a longer one.
 - **Control repo:** it is synced once per interval too. Its SHA is logged, and when it changes, the event log records both commits.
-- **Several processes** on one database share the list, so no repository is checked twice at once. Each keeps its own pace, so give all but one `--poll-interval 0` if that is too often.
+- **Several processes** on one database share the list, so no repository is checked twice at once. Each keeps its own pace and its own `clone_concurrency`, so give all but one `--poll-interval 0` if that is too often.
 - **`ui` alone** checks nothing. It shows what other processes found, and fetches a repository only when it has no branches yet.
 
 ## Build queue and workers

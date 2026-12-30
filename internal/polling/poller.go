@@ -19,6 +19,9 @@ import (
 const (
 	// DefaultConcurrency is how many repositories are checked at once.
 	DefaultConcurrency = 4
+	// DefaultCloneConcurrency is how many repositories are cloned at once.
+	// Cloning can take a lot of processor, disk and network.
+	DefaultCloneConcurrency = 1
 	// lookAgain is the longest the poller waits before it looks at the list of
 	// repositories again. That is a local read, and finds what another process
 	// or the control repo changed.
@@ -43,9 +46,13 @@ type RepositoryStore interface {
 	ClaimRepositoryCheck(ctx context.Context, url string, last, now time.Time) (bool, error)
 	// PushQueued reports whether a push was queued before.
 	PushQueued(ctx context.Context, repositoryURL, ref, commit string) (bool, error)
+	// RegisteredURL returns "" for a repository that is not registered.
+	RegisteredURL(ctx context.Context, repositoryURL string) (string, error)
 }
 
 type RepositoryGit interface {
+	// Cloned reports whether there is a local copy of a repository.
+	Cloned(repositoryURL string) (bool, error)
 	// Update brings the local copy of a repository up to date, cheaply when
 	// nothing changed.
 	Update(context.Context, string) (build.Repository, error)
@@ -59,6 +66,9 @@ type Queue interface {
 // checks evenly: whenever the interval divided by the number of repositories has
 // passed, it checks the one that was last checked the longest ago. Repositories
 // not checked since the poller started, and new ones, do not wait for that.
+//
+// The first check of a repository clones it. Those checks have a limit of their
+// own, so that they neither overload the machine nor hold up the others.
 type Poller struct {
 	ControlRepo ControlRepository
 	Store       RepositoryStore
@@ -66,8 +76,11 @@ type Poller struct {
 	Queue       Queue
 	Interval    time.Duration
 	Concurrency int
-	QueueLimit  int
-	Log         io.Writer
+	// CloneConcurrency is how many repositories are cloned at once. It does not
+	// limit clones that something else asks for, such as a webhook.
+	CloneConcurrency int
+	QueueLimit       int
+	Log              io.Writer
 	// Status shows a line about each finished round.
 	Status func(string)
 	// Register records which repositories the control repo lists, after a sync.
@@ -78,13 +91,17 @@ type Poller struct {
 	mu     sync.Mutex
 	active map[string]bool
 	round  round
+	// uncloned is how many repositories are being cloned or wait for it.
+	uncloned int
 	// lateReported is when the log last said that checks are behind.
 	lateReported time.Time
 }
 
 type round struct {
-	started         time.Time
-	checked, queued int
+	started time.Time
+	// turns counts the repositories whose turn is over. One to be cloned gives
+	// up its turn, so that a round does not last until everything is cloned.
+	turns, checked, queued int
 }
 
 // Run checks repositories until ctx ends.
@@ -96,6 +113,10 @@ func (p *Poller) Run(ctx context.Context) error {
 	if concurrency < 1 {
 		concurrency = DefaultConcurrency
 	}
+	cloneConcurrency := p.CloneConcurrency
+	if cloneConcurrency < 1 {
+		cloneConcurrency = DefaultCloneConcurrency
+	}
 	var group sync.WaitGroup
 	defer group.Wait()
 	group.Add(1)
@@ -105,8 +126,9 @@ func (p *Poller) Run(ctx context.Context) error {
 	}()
 
 	started := time.Now()
-	p.active, p.round = map[string]bool{}, round{started: started}
+	p.active, p.round, p.uncloned = map[string]bool{}, round{started: started}, 0
 	slots := make(chan struct{}, concurrency)
+	cloneSlots := make(chan struct{}, cloneConcurrency)
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	var latest time.Time // when the latest check began
@@ -135,6 +157,19 @@ func (p *Poller) Run(ctx context.Context) error {
 				wait = min(wait, time.Until(latest.Add(p.Interval/time.Duration(count))))
 			}
 			if first || wait <= 0 {
+				// If this cannot be told, the check reports why.
+				if cloned, err := p.Git.Cloned(url); err == nil && !cloned {
+					latest, wait = time.Now(), 0
+					if p.begin(ctx, url, checkedAt, count, first) {
+						p.handOver(count)
+						group.Add(1)
+						go func() {
+							defer group.Done()
+							p.clone(ctx, url, cloneSlots)
+						}()
+					}
+					break
+				}
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -143,7 +178,7 @@ func (p *Poller) Run(ctx context.Context) error {
 				// Checks that were missed, because all slots were taken or the
 				// machine slept, are not made up for.
 				latest, wait = time.Now(), 0
-				if !p.begin(ctx, url, checkedAt, first) {
+				if !p.begin(ctx, url, checkedAt, count, first) {
 					<-slots
 					break
 				}
@@ -160,7 +195,7 @@ func (p *Poller) Run(ctx context.Context) error {
 }
 
 // begin claims the check of a repository, and reports whether to do it.
-func (p *Poller) begin(ctx context.Context, url string, checkedAt time.Time, first bool) bool {
+func (p *Poller) begin(ctx context.Context, url string, checkedAt time.Time, count int, first bool) bool {
 	now := time.Now()
 	claimed, err := p.Store.ClaimRepositoryCheck(ctx, url, checkedAt, now)
 	if err != nil {
@@ -185,10 +220,52 @@ func (p *Poller) begin(ctx context.Context, url string, checkedAt time.Time, fir
 			url, age.Round(time.Second), p.Interval)
 	}
 	if p.active[url] {
-		return false // its last check is still going on
+		// Its last check is still going on, or it waits to be cloned.
+		p.endTurn(count)
+		return false
 	}
 	p.active[url] = true
 	return true
+}
+
+// handOver ends the turn of a repository that is to be cloned.
+func (p *Poller) handOver(count int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.uncloned++
+	p.endTurn(count)
+}
+
+// clone does the first check of a repository once a clone slot is free.
+func (p *Poller) clone(ctx context.Context, url string, slots chan struct{}) {
+	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.active, url)
+		p.uncloned--
+	}()
+	select {
+	case <-ctx.Done():
+		return
+	case slots <- struct{}{}:
+	}
+	defer func() { <-slots }()
+	// The wait can be long enough for the control repo to have dropped it.
+	registered, err := p.Store.RegisteredURL(ctx, url)
+	if err == nil && registered == "" {
+		return
+	}
+	queued := 0
+	if err == nil {
+		queued, err = p.check(ctx, url)
+	}
+	if err != nil && ctx.Err() == nil {
+		p.log("Could not check %s: %v", url, err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.round.checked++
+	p.round.queued += queued
 }
 
 func (p *Poller) finish(ctx context.Context, url string, count int) {
@@ -201,13 +278,26 @@ func (p *Poller) finish(ctx context.Context, url string, count int) {
 	delete(p.active, url)
 	p.round.checked++
 	p.round.queued += queued
-	if p.round.checked < count || ctx.Err() != nil {
+	if ctx.Err() == nil {
+		p.endTurn(count)
+	}
+}
+
+// endTurn counts a turn, and reports the round when it was the last one. The
+// caller holds the lock.
+func (p *Poller) endTurn(count int) {
+	p.round.turns++
+	if p.round.turns < count {
 		return
 	}
 	now := time.Now()
 	if p.Status != nil {
-		p.Status(fmt.Sprintf("[poll] %s Checked %d repositories in %s; queued %d builds.",
-			now.Format("15:04:05"), p.round.checked, now.Sub(p.round.started).Round(time.Second), p.round.queued))
+		line := fmt.Sprintf("[poll] %s Checked %d repositories in %s; queued %d builds.",
+			now.Format("15:04:05"), p.round.checked, now.Sub(p.round.started).Round(time.Second), p.round.queued)
+		if p.uncloned > 0 {
+			line += fmt.Sprintf(" Still to clone: %d.", p.uncloned)
+		}
+		p.Status(line)
 	}
 	p.round = round{started: now}
 }

@@ -40,6 +40,9 @@ type Config struct {
 	PackageStore           string `yaml:"package_store,omitempty"`
 	BuildConcurrency       int    `yaml:"build_concurrency,omitempty"`
 	QueueSize              int    `yaml:"queue_size,omitempty"`
+	// CloneConcurrency is how many repositories the regular checks clone at
+	// once; 0 is the default.
+	CloneConcurrency int `yaml:"clone_concurrency,omitempty"`
 	// ExecutionBackend selects where stages run: "docker" (an engine on this
 	// machine, the default) or "kubernetes" (a pod per stage in a cluster).
 	ExecutionBackend string           `yaml:"execution_backend,omitempty"`
@@ -203,6 +206,9 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	default:
 		return Config{}, fmt.Errorf("execution_backend %q is unsupported; use %q or %q", cfg.ExecutionBackend, ExecutionDocker, ExecutionKubernetes)
 	}
+	if cfg.CloneConcurrency < 0 {
+		return Config{}, fmt.Errorf("clone_concurrency %d must be at least 1", cfg.CloneConcurrency)
+	}
 	if cfg.PackageStorage.MaxConversions < 0 {
 		return Config{}, fmt.Errorf("package_storage.max_conversions %d must be at least 1", cfg.PackageStorage.MaxConversions)
 	}
@@ -354,6 +360,7 @@ func Save(cfg Config) error {
 		PackageStore      string                `yaml:"package_store,omitempty"`
 		BuildConcurrency  int                   `yaml:"build_concurrency,omitempty"`
 		QueueSize         int                   `yaml:"queue_size,omitempty"`
+		CloneConcurrency  int                   `yaml:"clone_concurrency,omitempty"`
 		ExecutionBackend  string                `yaml:"execution_backend,omitempty"`
 		Docker            DockerConfig          `yaml:"docker,omitempty"`
 		Kubernetes        KubernetesConfig      `yaml:"kubernetes,omitempty"`
@@ -368,7 +375,7 @@ func Save(cfg Config) error {
 		AuthTokenRef: cfg.AuthTokenRef,
 		DatabaseURL:  cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
-		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize,
+		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize, CloneConcurrency: cfg.CloneConcurrency,
 		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
 		CredentialAudit: cfg.CredentialAudit,
 		Reliability:     cfg.Reliability, PackageStorage: cfg.PackageStorage,

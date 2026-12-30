@@ -75,6 +75,15 @@ func (g *Git) Refresh(ctx context.Context, repositoryURL string) (build.Reposito
 	return repository, nil
 }
 
+// Cloned reports whether there is a mirror of a repository.
+func (g *Git) Cloned(repositoryURL string) (bool, error) {
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return false, err
+	}
+	return mirrorExists(mirror)
+}
+
 // Update is the cheap form of Refresh, for checking many repositories. It lists
 // the remote's branches and tags in one request, and fetches only when they
 // differ from the local copy. It does not ask for the default branch.
@@ -83,33 +92,24 @@ func (g *Git) Update(ctx context.Context, repositoryURL string) (build.Repositor
 	if err != nil {
 		return build.Repository{}, err
 	}
-	exists, err := mirrorExists(mirror)
+	// Without the lock, so that a slow host does not hold up the pages. Before a
+	// clone, it finds an unreachable host without the clone's long time limit.
+	output, err := g.remote(ctx, repositoryURL, "ls-remote", "--heads", "--tags", "--refs", "--", repositoryURL)
 	if err != nil {
-		return build.Repository{}, err
+		return build.Repository{}, fmt.Errorf("list repository refs: %w: %s", err, strings.TrimSpace(string(output)))
 	}
-	var remote map[string]string
-	if exists {
-		// Without the lock, so that a slow host does not hold up the pages.
-		output, err := g.remote(ctx, repositoryURL, "ls-remote", "--heads", "--tags", "--refs", "--", repositoryURL)
-		if err != nil {
-			return build.Repository{}, fmt.Errorf("list repository refs: %w: %s", err, strings.TrimSpace(string(output)))
-		}
-		remote = parseRefs(string(output))
-	}
+	remote := parseRefs(string(output))
 	unlock := lockMirror(mirror)
 	defer unlock()
-	if !exists {
-		if exists, err = mirrorExists(mirror); err != nil {
-			return build.Repository{}, err
-		}
-	}
-	if !exists {
+	if exists, err := mirrorExists(mirror); err != nil {
+		return build.Repository{}, err
+	} else if !exists {
 		if err := g.cloneMirror(ctx, mirror, repositoryURL); err != nil {
 			return build.Repository{}, err
 		}
 		return g.readMirror(ctx, mirror, repositoryURL)
 	}
-	output, err := g.command(ctx, "--git-dir", mirror, "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads", "refs/tags")
+	output, err = g.command(ctx, "--git-dir", mirror, "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads", "refs/tags")
 	if err != nil {
 		return build.Repository{}, fmt.Errorf("list local refs: %w: %s", err, strings.TrimSpace(string(output)))
 	}

@@ -126,6 +126,79 @@ func TestSlowAndBrokenRepositoriesDoNotHoldUpOthers(t *testing.T) {
 	})
 }
 
+func TestCloningHasItsOwnLimit(t *testing.T) {
+	for _, test := range []struct{ setting, want int }{{0, 1}, {3, 3}} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, stop := context.WithCancel(t.Context())
+			store := &memoryStore{}
+			all := urls(20)
+			store.register(all...)
+			// All but the last two are new, and clone for two hours each.
+			git := &fakeGit{takes: time.Second, slow: map[string]time.Duration{}, uncloned: map[string]bool{}}
+			for _, url := range all[:18] {
+				git.uncloned[url], git.slow[url] = true, 2*time.Hour
+			}
+			var rounds []string
+			poller := newPoller(store, git, &recordingQueue{})
+			poller.CloneConcurrency = test.setting
+			poller.Status = func(line string) { rounds = append(rounds, line) }
+			done := make(chan error)
+			go func() { done <- poller.Run(ctx) }()
+
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+			if len(git.calls) != test.want+2 {
+				t.Errorf("limit %d: %d checks began, want %d clones and the 2 cloned ones", test.setting, len(git.calls), test.want)
+			}
+			if len(rounds) != 1 || !strings.Contains(rounds[0], "Checked 2 repositories in 1s; queued 0 builds. Still to clone: 18.") {
+				t.Errorf("rounds = %q", rounds)
+			}
+			// One that is dropped while it waits is not cloned.
+			store.forget(all[17])
+			time.Sleep(90 * time.Hour)
+			synctest.Wait()
+			counts := map[string]int{}
+			for _, call := range git.clones {
+				counts[call.url]++
+			}
+			if len(counts) != 17 || len(git.clones) != 17 || counts[all[17]] != 0 {
+				t.Errorf("clones = %v, want each remaining repository once", counts)
+			}
+			if git.maxCloning != test.want {
+				t.Errorf("%d clones at once, want %d", git.maxCloning, test.want)
+			}
+			if last := rounds[len(rounds)-1]; !strings.Contains(last, "Checked 19 repositories") || strings.Contains(last, "clone") {
+				t.Errorf("the last round = %q", last)
+			}
+			stop()
+			<-done
+		})
+	}
+}
+
+func TestStoppingDoesNotWaitForClones(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		store := &memoryStore{}
+		all := urls(5)
+		store.register(all...)
+		git := &fakeGit{takes: time.Hour, uncloned: map[string]bool{}}
+		for _, url := range all {
+			git.uncloned[url] = true
+		}
+		poller := newPoller(store, git, &recordingQueue{})
+		done := make(chan error)
+		go func() { done <- poller.Run(ctx) }()
+		time.Sleep(time.Minute)
+		stopped := time.Now()
+		stop()
+		<-done
+		if waited := time.Since(stopped); waited != 0 || len(git.calls) != 1 || len(poller.active) != 0 {
+			t.Errorf("stopped after %s, %d clones, active %v", waited, len(git.calls), poller.active)
+		}
+	})
+}
+
 func TestChecksThatCannotKeepUpSaySo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
@@ -287,6 +360,21 @@ func (s *memoryStore) register(urls ...string) {
 	}
 }
 
+func (s *memoryStore) forget(url string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.checks, url)
+}
+
+func (s *memoryStore) RegisteredURL(_ context.Context, url string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, found := s.checks[url]; !found {
+		return "", nil
+	}
+	return url, nil
+}
+
 func (s *memoryStore) NextRepositoryCheck(context.Context) (string, time.Time, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -360,6 +448,16 @@ type fakeGit struct {
 	broken            map[string]bool
 	calls             []gitCall
 	active, maxActive int
+	uncloned          map[string]bool
+	clones            []gitCall
+
+	cloning, maxCloning int
+}
+
+func (g *fakeGit) Cloned(url string) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return !g.uncloned[url], nil
 }
 
 func (g *fakeGit) Update(ctx context.Context, url string) (build.Repository, error) {
@@ -368,10 +466,21 @@ func (g *fakeGit) Update(ctx context.Context, url string) (build.Repository, err
 	g.active++
 	g.maxActive = max(g.maxActive, g.active)
 	repo, takes := g.repos[url], max(g.takes, g.slow[url])
+	cloning := g.uncloned[url]
+	if cloning {
+		g.clones = append(g.clones, gitCall{url, time.Now()})
+		g.cloning++
+		g.maxCloning = max(g.maxCloning, g.cloning)
+	}
 	g.mu.Unlock()
 	defer func() {
 		g.mu.Lock()
 		g.active--
+		if cloning {
+			g.cloning--
+			delete(g.uncloned, url)
+			delete(g.slow, url)
+		}
 		g.mu.Unlock()
 	}()
 	select {

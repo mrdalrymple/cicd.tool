@@ -59,7 +59,7 @@ func TestLoadUsesCLIThenEnvironmentThenWorkspaceConfig(t *testing.T) {
 func TestSaveKeepsConfigurationInsideWorkspaceAndPersistsNoOtherFields(t *testing.T) {
 	workspace := t.TempDir()
 	if err := Save(Config{
-		Workspace: workspace, ControlRepo: "C:\\repos\\control", QueueSize: 2500,
+		Workspace: workspace, ControlRepo: "C:\\repos\\control", QueueSize: 2500, CloneConcurrency: 3,
 		Docker: DockerConfig{Contexts: map[string]string{"linux": "linux-engine"}},
 	}); err != nil {
 		t.Fatal(err)
@@ -83,8 +83,21 @@ func TestSaveKeepsConfigurationInsideWorkspaceAndPersistsNoOtherFields(t *testin
 	if cfg.QueueSize != 2500 {
 		t.Fatalf("QueueSize = %d, want 2500", cfg.QueueSize)
 	}
+	if cfg.CloneConcurrency != 3 {
+		t.Fatalf("CloneConcurrency = %d, want 3", cfg.CloneConcurrency)
+	}
 	if cfg.Docker.Contexts["linux"] != "linux-engine" {
 		t.Fatalf("Docker.Contexts = %#v, want persisted Linux context", cfg.Docker.Contexts)
+	}
+}
+
+func TestLoadRejectsANegativeCloneConcurrency(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("clone_concurrency: -1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(workspace, "", nil); err == nil || !strings.Contains(err.Error(), "clone_concurrency -1 must be at least 1") {
+		t.Fatalf("Load = %v", err)
 	}
 }
 
