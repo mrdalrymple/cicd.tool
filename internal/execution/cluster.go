@@ -75,8 +75,8 @@ func (c *Cluster) ImageExists(ctx context.Context, image string) (bool, error) {
 	return c.ForPlatform("").ImageExists(ctx, image)
 }
 
-func (c *Cluster) Build(ctx context.Context, contextDir, dockerfile, image string, labels map[string]string) (string, error) {
-	return c.ForPlatform("").Build(ctx, contextDir, dockerfile, image, labels)
+func (c *Cluster) Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string) (string, error) {
+	return c.ForPlatform("").Build(ctx, contextDir, dockerfile, image, labels, args)
 }
 
 func (c *Cluster) Tag(ctx context.Context, image, reference string) error {

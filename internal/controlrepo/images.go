@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"app/internal/imageargs"
 	"app/internal/imagename"
 )
 
@@ -17,6 +18,11 @@ type Images struct {
 	// Push turns on pushing built images to the registry the prefix names. It
 	// is absent by default, and nothing is pushed without it.
 	Push *ImagePush `yaml:"push,omitempty"`
+	// BaseRegistries and BuildArgs are build arguments, by name, for the
+	// Dockerfiles that declare them. A changed registry address rebuilds
+	// nothing; a changed build argument rebuilds the images that declare it.
+	BaseRegistries map[string]string `yaml:"base_registries,omitempty"`
+	BuildArgs      map[string]string `yaml:"build_args,omitempty"`
 }
 
 // ImagePush configures pushing images.
@@ -53,6 +59,19 @@ func (i Images) resolve() (string, imagename.Layout, error) {
 	}
 	layout, err := imagename.ResolveLayout(prefix, i.Layout)
 	return prefix, layout, err
+}
+
+func (i Images) arguments() (imageargs.Settings, error) {
+	return imageargs.New(i.BaseRegistries, i.BuildArgs)
+}
+
+// ImageArguments returns the build arguments offered to every image.
+func (r *Repository) ImageArguments(context.Context) (imageargs.Settings, error) {
+	registry, _, err := r.cachedRegistry()
+	if err != nil {
+		return imageargs.Settings{}, err
+	}
+	return registry.Images.arguments()
 }
 
 // ImageLocation returns where a repository's images are named: under the
@@ -112,6 +131,9 @@ func registrationPath(registration Registration) (string, error) {
 func validateImageConfig(registry Registry) error {
 	_, layout, err := registry.Images.resolve()
 	if err != nil {
+		return err
+	}
+	if _, err := registry.Images.arguments(); err != nil {
 		return err
 	}
 	for _, registration := range registry.Repositories {

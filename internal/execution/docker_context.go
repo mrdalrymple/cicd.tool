@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -88,25 +90,28 @@ func (d dockerPlatform) ImageExists(ctx context.Context, image string) (bool, er
 	return strings.TrimSpace(string(output)) != "", nil
 }
 
-func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string, labels map[string]string) (string, error) {
+func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string) (string, error) {
 	if err := d.CheckBuildReadiness(ctx); err != nil {
 		return "", err
 	}
-	args := []string{"build"}
+	command := []string{"build"}
 	if d.platform != "" {
-		args = append(args, "--platform", d.platform)
+		command = append(command, "--platform", d.platform)
 	}
-	args = append(args, "--tag", image)
+	command = append(command, "--tag", image)
 	keys := make([]string, 0, len(labels))
 	for key := range labels {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		args = append(args, "--label", key+"="+labels[key])
+		command = append(command, "--label", key+"="+labels[key])
 	}
-	args = append(args, "--file", dockerfile, contextDir)
-	output, err := d.cli.runForPlatform(ctx, d.platform, args...)
+	for _, name := range slices.Sorted(maps.Keys(args)) {
+		command = append(command, "--build-arg", name+"="+args[name])
+	}
+	command = append(command, "--file", dockerfile, contextDir)
+	output, err := d.cli.runForPlatform(ctx, d.platform, command...)
 	if err != nil {
 		return string(output), fmt.Errorf("docker build: %w", err)
 	}

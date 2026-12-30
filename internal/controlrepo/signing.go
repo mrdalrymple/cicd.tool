@@ -64,9 +64,13 @@ func (r *Repository) ResolveSigning(_ context.Context, repositoryURL string, ids
 		return nil, err
 	}
 	own := registry.signingOf(repositoryURL)
+	args, err := registry.Images.arguments()
+	if err != nil {
+		return nil, err
+	}
 	resolved := make(map[string]signing.Resolved, len(ids))
 	for _, id := range ids {
-		if resolved[id], err = registry.Signing.Resolve(own, id, profile, r.path, workspace); err != nil {
+		if resolved[id], err = registry.Signing.Resolve(own, id, profile, r.path, workspace, args); err != nil {
 			return nil, err
 		}
 	}

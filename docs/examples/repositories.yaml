@@ -8,6 +8,15 @@ images:
   prefix: ghcr.io/acme/ci
   # nested (default; flat for Docker Hub), flat, or single.
   layout: nested
+  # Where Dockerfiles pull base images from, by the name of the ARG that they
+  # declare before FROM. A changed address rebuilds no images.
+  base_registries:
+    BASE_REGISTRY: registry.example.com/docker-hub
+    MCR_BASE_REGISTRY: registry.example.com/mcr
+  # Other build arguments for the Dockerfiles that declare them. A changed value
+  # rebuilds those images. Never put a secret here.
+  build_args:
+    PIP_INDEX_URL: https://registry.example.com/pypi/simple
 
 # How a host addresses its web pages. Each one left out is as on GitHub, after
 # the repository's own address. Define those that are different on your host.

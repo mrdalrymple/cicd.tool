@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"os"
 	"path"
 	"strings"
 
+	"app/internal/imageargs"
 	"app/internal/imagename"
 	"app/internal/pipeline"
 )
@@ -30,6 +32,11 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 	if err != nil {
 		return "", "", fmt.Errorf("hash Dockerfile: %w", err)
 	}
+	args, err := s.imageArguments(ctx, dockerfile)
+	if err != nil {
+		return "", "", err
+	}
+	hash = args.Identity(hash)
 	location, err := s.Images.ImageLocation(ctx, repo.URL)
 	if err != nil {
 		return "", "", fmt.Errorf("name container image: %w", err)
@@ -55,12 +62,13 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 	}
 	detail := "Image already exists; reusing " + image + "."
 	if !exists {
+		stageRun.appendLog("container_setup", args.String())
 		output, err := docker.Build(ctx, contextDir, dockerfile, image, map[string]string{
 			ImageHashLabel:       hash,
 			ImageDockerfileLabel: path.Clean(stage.Dockerfile),
 			imageSourceLabel:     sourceURL(repo.URL),
 			imageRevisionLabel:   commit,
-		})
+		}, args.All())
 		stageRun.appendLog("container_setup", output)
 		if err != nil {
 			return "", "Image not found; building " + image + ".", fmt.Errorf("build container image: %w", err)
@@ -88,6 +96,24 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 		return "", detail, err
 	}
 	return image, detail, nil
+}
+
+// imageArguments returns the build arguments the control repo gives to a
+// Dockerfile, which are those it declares.
+func (s *Service) imageArguments(ctx context.Context, dockerfile string) (imageargs.Settings, error) {
+	arguments, ok := s.Images.(ImageArguments)
+	if !ok {
+		return imageargs.Settings{}, nil
+	}
+	settings, err := arguments.ImageArguments(ctx)
+	if err != nil {
+		return imageargs.Settings{}, fmt.Errorf("read image build arguments: %w", err)
+	}
+	content, err := os.ReadFile(dockerfile)
+	if err != nil {
+		return imageargs.Settings{}, fmt.Errorf("read Dockerfile: %w", err)
+	}
+	return settings.For(content), nil
 }
 
 func (s *Service) recordImageUse(ctx context.Context, reference, platform string) error {

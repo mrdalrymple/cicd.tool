@@ -105,7 +105,7 @@ cicd/owner/repo/linux:latest-linux-amd64          what the default branch uses n
 
 The last part of the path is the Dockerfile's path without the word "Dockerfile" (`docker/gcc/Dockerfile` is `docker-gcc`; a plain `Dockerfile` is `dockerfile`). Without a `platform`, the tags are the hash alone and `latest`.
 
-**What goes in the image:** the Dockerfile describes what a build needs, such as compilers and tools, not the source being built. The checked-out commit is mounted into the container when the stage runs, so source changes need no new image. An image is rebuilt only when the Dockerfile's contents or the platform change, and repositories never share images.
+**What goes in the image:** the Dockerfile describes what a build needs, such as compilers and tools, not the source being built. The checked-out commit is mounted into the container when the stage runs, so source changes need no new image. An image is rebuilt only when the Dockerfile's contents, the platform or one of its [build arguments](#registries-and-build-arguments) change, and repositories never share images.
 
 ### Settings
 
@@ -117,6 +117,8 @@ All are optional.
 | Fit a registry that limits path depth or repository count | `images.layout` | `repositories.yaml` |
 | Rename one repository's part, for a clearer name or to separate two with the same `owner/repo` | `image_path` | its entry in `repositories.yaml` |
 | Name an image for its purpose, such as `toolchain` | `container.name` | a stage in `.cicd/pipeline.yaml` |
+| Pull base images through your own registry | `images.base_registries` | `repositories.yaml` |
+| Give Dockerfiles other values | `images.build_args` | `repositories.yaml` |
 
 ```yaml
 # repositories.yaml in the control repo
@@ -172,6 +174,51 @@ Together these give `ghcr.io/acme/ci/tools/greet/toolchain:linux-amd64-6f02c1e39
 Without `images.push`, a host in `prefix` only affects the name, and images stay in the local Docker engine. Before pushing any to Docker Hub, check your account's default repository privacy.
 
 `cicd run` and the build worker need the control repo configured in order to name images.
+
+### Registries and build arguments
+
+The control repo can give values to Dockerfiles, for example the address of an internal registry that caches public images. A Dockerfile opts in by declaring an `ARG` with the same name. One that does not is built as before.
+
+```yaml
+# repositories.yaml in the control repo
+images:
+  base_registries:
+    BASE_REGISTRY: registry.example.com/docker-hub
+    MCR_BASE_REGISTRY: registry.example.com/mcr
+  build_args:
+    PIP_INDEX_URL: https://registry.example.com/pypi/simple
+```
+
+```dockerfile
+# In a target repo. Docker Hub images: empty by default.
+ARG BASE_REGISTRY=
+FROM ${BASE_REGISTRY}library/python:3.13
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --index-url "$PIP_INDEX_URL" build
+```
+
+```dockerfile
+# Images from another registry: that registry is the default, with the slash.
+ARG MCR_BASE_REGISTRY=mcr.microsoft.com/
+FROM ${MCR_BASE_REGISTRY}windows/servercore:ltsc2022
+```
+
+`BASE_REGISTRY` and `MCR_BASE_REGISTRY` are the names we suggest; you may use any others. Without a value from the control repo, or in a plain `docker build`, the default in the Dockerfile applies.
+
+| | `base_registries` | `build_args` |
+| --- | --- | --- |
+| For | where base images come from | anything else a Dockerfile needs |
+| Given to an `ARG` | before the first `FROM` | anywhere in the Dockerfile |
+| The value | a registry address without `https://`; a slash is added at the end | passed exactly as written |
+| When it changes | nothing is rebuilt; the next image build uses the new address | images whose Dockerfile declares it are rebuilt the next time a build needs them, and a signer that declares it signs again |
+
+- **A registry in `build_args` works too,** if you want images to be rebuilt when it changes. Write the slash at the end yourself. One name cannot be in both sections.
+- **Never put a secret here.** Build arguments are in Git, in the build log and in the image's history.
+- **Check that they are used:** the container setup log of a stage that builds its image lists each value it was given. A Dockerfile that does not declare the argument still pulls from the public registry, without a warning.
+- **Write `library/` for Docker Hub's official images,** as above. Some caches need it, and Docker Hub accepts it.
+- **Logins:** a registry that needs a login to pull uses the `docker login` of the machine that builds the images. The credential of `images.push` is not used for it.
+- **Signers** built from the control repo get the same values. A signer image pinned by digest has no Dockerfile, so write the full address there.
+- **Proxy settings** such as `HTTP_PROXY` are given only to Dockerfiles that declare them, like any other argument.
 
 ## Run components
 

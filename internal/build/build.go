@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"app/internal/credentials"
+	"app/internal/imageargs"
 	"app/internal/imagename"
 	"app/internal/packagestore"
 	"app/internal/pipeline"
@@ -341,8 +342,9 @@ type RepositoryGit interface {
 type ImageBuilder interface {
 	// ImageExists reports whether the engine's image store has this reference.
 	ImageExists(ctx context.Context, image string) (bool, error)
-	// Build returns the combined command output, also when it fails.
-	Build(ctx context.Context, contextDir, dockerfile, image string, labels map[string]string) (string, error)
+	// Build returns the combined command output, also when it fails. The build
+	// arguments are not secret: the image's history may show them.
+	Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string) (string, error)
 	// Tag adds another reference to an image, moving it if it already exists.
 	Tag(ctx context.Context, image, reference string) error
 	// Push sends an image to the registry its reference names, logging in with
@@ -429,6 +431,12 @@ type PlatformDocker interface {
 // ImageNamer says where a repository's stage images are named.
 type ImageNamer interface {
 	ImageLocation(ctx context.Context, repositoryURL string) (imagename.Location, error)
+}
+
+// ImageArguments says which build arguments images are offered. An ImageNamer
+// that does not implement it offers none.
+type ImageArguments interface {
+	ImageArguments(ctx context.Context) (imageargs.Settings, error)
 }
 
 // PackagePolicies says how a package is to be stored.

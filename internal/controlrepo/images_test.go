@@ -89,3 +89,27 @@ func TestImageConfigIsValidatedAndOmittedWhenUnset(t *testing.T) {
 		t.Fatalf("unset image settings were written: %s, %v", data, err)
 	}
 }
+
+func TestImageArguments(t *testing.T) {
+	repo := imageRepository(t, `images:
+  base_registries:
+    BASE_REGISTRY: registry.example.com/docker-hub
+  build_args:
+    PIP_INDEX_URL: https://registry.example.com/pypi/simple
+repositories: []
+`)
+	settings, err := repo.ImageArguments(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Registries["BASE_REGISTRY"] != "registry.example.com/docker-hub/" || settings.Args["PIP_INDEX_URL"] != "https://registry.example.com/pypi/simple" {
+		t.Errorf("settings = %+v", settings)
+	}
+	var both Registry
+	if err := yaml.Unmarshal([]byte("images: {base_registries: {A: r.example}, build_args: {A: x}}"), &both); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateImageConfig(both); err == nil || !strings.Contains(err.Error(), "in both") {
+		t.Errorf("err = %v, want the name that is in both", err)
+	}
+}

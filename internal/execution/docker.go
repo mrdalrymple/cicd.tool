@@ -188,8 +188,8 @@ func (d *DockerCLI) ImageExists(ctx context.Context, image string) (bool, error)
 	return d.ForPlatform("").ImageExists(ctx, image)
 }
 
-func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string, labels map[string]string) (string, error) {
-	return d.ForPlatform("").Build(ctx, contextDir, dockerfile, image, labels)
+func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string) (string, error) {
+	return d.ForPlatform("").Build(ctx, contextDir, dockerfile, image, labels, args)
 }
 
 func (d *DockerCLI) Tag(ctx context.Context, image, reference string) error {

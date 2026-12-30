@@ -1,10 +1,12 @@
 package build
 
 import (
+	"app/internal/imageargs"
 	"app/internal/imagename"
 	"app/internal/pipeline"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -452,6 +454,49 @@ func TestEnsureImageNamesReusesAndMovesLatest(t *testing.T) {
 	}
 }
 
+type argumentImages struct {
+	fakeImages
+	settings imageargs.Settings
+}
+
+func (a argumentImages) ImageArguments(context.Context) (imageargs.Settings, error) {
+	return a.settings, nil
+}
+
+func TestImagesAreBuiltWithTheArgumentsTheyDeclare(t *testing.T) {
+	dockerfile := filepath.Join(t.TempDir(), "Dockerfile")
+	if err := os.WriteFile(dockerfile, []byte("ARG BASE=\nFROM ${BASE}debian\nARG INDEX\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ensure := func(registry, index string) (string, *fakeDocker, string) {
+		t.Helper()
+		settings, err := imageargs.New(map[string]string{"BASE": registry}, map[string]string{"INDEX": index, "UNDECLARED": "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		service, docker := Service{Images: argumentImages{settings: settings}}, &fakeDocker{}
+		stageRun := &StageRun{Phases: newStagePhases("pending")}
+		image, _, err := service.ensureImage(context.Background(), docker, Repository{}, "", pipeline.Stage{Dockerfile: "Dockerfile"}, ".", dockerfile, stageRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return image, docker, fmt.Sprintf("%+v", *stageRun)
+	}
+	first, docker, record := ensure("a.example", "1")
+	if want := map[string]string{"BASE": "a.example/", "INDEX": "1"}; !reflect.DeepEqual(docker.args, want) {
+		t.Fatalf("arguments = %v, want %v", docker.args, want)
+	}
+	if !strings.Contains(record, "Base registry BASE=a.example/") {
+		t.Errorf("the stage's record does not say where the base image came from: %s", record)
+	}
+	if moved, _, _ := ensure("b.example", "1"); moved != first {
+		t.Errorf("another registry gives another image: %s and %s", first, moved)
+	}
+	if changed, _, _ := ensure("a.example", "2"); changed == first {
+		t.Error("another build argument reuses the image")
+	}
+}
+
 func TestEnsureImageRequiresImageNaming(t *testing.T) {
 	service := Service{}
 	_, _, err := service.ensureImage(context.Background(), &fakeDocker{}, Repository{}, "", pipeline.Stage{}, ".", "Dockerfile", &StageRun{})
@@ -598,6 +643,7 @@ type fakeDocker struct {
 	existingImage bool
 	image         string
 	labels        map[string]string
+	args          map[string]string
 	tags          []string
 	pushed        []string
 	logins        []*RegistryLogin
@@ -637,7 +683,8 @@ func (d *fakeDocker) Push(_ context.Context, image string, login *RegistryLogin)
 	return d.pushOutput, d.pushErr
 }
 
-func (d *fakeDocker) Build(_ context.Context, _, _, _ string, labels map[string]string) (string, error) {
+func (d *fakeDocker) Build(_ context.Context, _, _, _ string, labels, args map[string]string) (string, error) {
+	d.args = args
 	d.events = append(d.events, "image-build")
 	d.labels = labels
 	d.builds++

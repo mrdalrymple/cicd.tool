@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"app/internal/credentials"
+	"app/internal/imageargs"
 )
 
 const example = `
@@ -98,11 +99,12 @@ func TestResolveKeepsRepositoriesApart(t *testing.T) {
 			Signer: "windows", Profiles: map[string]ProfileCertificate{"preprod": {Name: name}},
 		}}}
 	}
+	var args imageargs.Settings
 	resolve := func(repository RepositorySettings, id string) (Resolved, error) {
 		if err := settings.ValidateRepository(repository, anyCredential); err != nil {
 			t.Fatal(err)
 		}
-		return settings.Resolve(repository, id, "", root, t.TempDir())
+		return settings.Resolve(repository, id, "", root, t.TempDir(), args)
 	}
 	first, err := resolve(own("Acme One"), "release")
 	if err != nil {
@@ -136,6 +138,32 @@ func TestResolveKeepsRepositoriesApart(t *testing.T) {
 	clash.Use, clash.Certificates["shared"] = []string{"shared"}, clash.Certificates["release"]
 	if err := settings.ValidateRepository(clash, anyCredential); err == nil || !strings.Contains(err.Error(), "remove one") {
 		t.Errorf("one ID used and defined: %v", err)
+	}
+
+	// So does a build argument that its Dockerfile declares, but not the address
+	// of a base registry.
+	write(t, root, "signers/windows/Dockerfile", "ARG BASE=\nFROM ${BASE}x\nARG TOOL\n")
+	withArgs := func(registry, tool string) Resolved {
+		var err error
+		if args, err = imageargs.New(map[string]string{"BASE": registry}, map[string]string{"TOOL": tool}); err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := resolve(own("Acme One"), "release")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resolved
+	}
+	one := withArgs("a.example", "1")
+	if moved := withArgs("b.example", "1"); moved.Hash != one.Hash || moved.Args.All()["BASE"] != "b.example/" {
+		t.Errorf("another base registry: %+v", moved)
+	}
+	if withArgs("a.example", "2").Hash == one.Hash {
+		t.Error("another build argument did not change the signer")
+	}
+	args = imageargs.Settings{}
+	if first, err = resolve(own("Acme One"), "release"); err != nil {
+		t.Fatal(err)
 	}
 
 	// Any file of the signer's folder makes another signer; the rest does not.

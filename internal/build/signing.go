@@ -315,10 +315,11 @@ func (s *Service) ensureSignerImage(ctx context.Context, docker ImageBuilder, re
 		pushed, err := s.pushImages(ctx, docker, []string{image}, stageRun)
 		return image, detail + pushed, err
 	}
+	stageRun.appendLog("container_setup", resolved.Args.String())
 	output, err := docker.Build(ctx, resolved.Context, resolved.Dockerfile, image, map[string]string{
 		ImageHashLabel:       resolved.Hash,
 		ImageDockerfileLabel: path.Clean(resolved.Signer.Container.Dockerfile),
-	})
+	}, resolved.Args.All())
 	stageRun.appendLog("container_setup", output)
 	if err != nil {
 		return "", " Image not found; building " + image + ".", fmt.Errorf("build signer image: %w", err)

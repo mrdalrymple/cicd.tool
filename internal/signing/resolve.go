@@ -11,6 +11,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"app/internal/imageargs"
 )
 
 // Resolved is everything needed to sign with one certificate ID in one profile.
@@ -27,18 +29,20 @@ type Resolved struct {
 	Signer     Signer
 	// Image is a pinned image. Otherwise Context holds a private copy of the
 	// signer's build context on this host, Dockerfile its Dockerfile, and Hash
-	// identifies the content of all of it together with the platform.
+	// identifies the content of all of it together with the platform and the
+	// build arguments that may change the image.
 	Image      string
 	Context    string
 	Dockerfile string
 	Hash       string
+	Args       imageargs.Settings // the build arguments the Dockerfile declares
 }
 
 // Resolve looks up a certificate ID for a repository, under a profile or,
 // when it is empty, the default one. root is the control repo's checkout; the
 // signer's build context is copied to workspace, so later changes to the
-// checkout do not reach the build.
-func (s Settings) Resolve(repository RepositorySettings, id, profile, root, workspace string) (Resolved, error) {
+// checkout do not reach the build. args are those offered to every image.
+func (s Settings) Resolve(repository RepositorySettings, id, profile, root, workspace string, args imageargs.Settings) (Resolved, error) {
 	certificate, found := repository.Certificates[id]
 	if !found {
 		shared, exists := s.Certificates[id]
@@ -91,7 +95,12 @@ func (s Settings) Resolve(repository RepositorySettings, id, profile, root, work
 	}
 	// Two signers may share a context and differ in their Dockerfile.
 	sum := sha256.Sum256([]byte(resolved.Hash + "\x00" + inside))
-	resolved.Hash = hex.EncodeToString(sum[:])
+	content, err := os.ReadFile(resolved.Dockerfile)
+	if err != nil {
+		return Resolved{}, fmt.Errorf("signer %q: %w", certificate.Signer, err)
+	}
+	resolved.Args = args.For(content)
+	resolved.Hash = resolved.Args.Identity(hex.EncodeToString(sum[:]))
 	return resolved, nil
 }
 

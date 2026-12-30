@@ -469,7 +469,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	if err := windowsDocker.CheckBuildReadiness(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image", map[string]string{"b": "2", "a": "1"}); err != nil {
+	if _, err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image", map[string]string{"b": "2", "a": "1"}, map[string]string{"Y": "2", "X": "r.example/"}); err != nil {
 		t.Fatal(err)
 	}
 	source, inbox := t.TempDir(), t.TempDir()
@@ -482,7 +482,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	}
 
 	for _, want := range []string{
-		"--context windows-engine build --platform windows/amd64 --tag image --label a=1 --label b=2",
+		"--context windows-engine build --platform windows/amd64 --tag image --label a=1 --label b=2 --build-arg X=r.example/ --build-arg Y=2 --file",
 		"--context windows-engine run --detach --rm --mount type=bind,source=" + source + `,target=C:\workspace` +
 			" --mount type=bind,source=" + inbox + `,target=C:\inbox,readonly`,
 		"--context windows-engine exec -i --workdir C:\\workspace windows-container powershell.exe -NoProfile -NonInteractive -Command",
