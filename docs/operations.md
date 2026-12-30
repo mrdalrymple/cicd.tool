@@ -459,8 +459,16 @@ This applies to a Windows host whose Linux engine runs in a WSL distro (`docker.
 **Other ways to do this,** if that cost becomes a problem. None of them is built or tested here:
 
 - Stop holding the distro after some idle time and start it when a build arrives. This saves the memory, but the first build waits for WSL and Docker to start, and a worker would have to count an engine it can start as ready.
-- Turn off WSL's idle stop in `%UserProfile%\.wslconfig` (`instanceIdleTimeout` and `vmIdleTimeout`). This needs no process, but it changes every distro on the machine, depends on the WSL version, and uses the same memory. Check Microsoft's documentation for the names and values first.
+- Turn off WSL's idle stop in `%UserProfile%\.wslconfig`: `instanceIdleTimeout=-1` under `[general]` for the distro, and `vmIdleTimeout=-1` under `[wsl2]` for the virtual machine. The second alone does not keep a distro running. This needs no process, but it changes every distro on the machine, needs a WSL version that has the first setting, takes effect only after `wsl --shutdown`, and uses the same memory.
 - Run the Linux engine somewhere that has no idle stop, such as Docker Desktop or a Linux host.
+
+**References** (read on 2026-12-30):
+
+- [Microsoft: advanced settings configuration in WSL](https://learn.microsoft.com/windows/wsl/wsl-config): both settings and their defaults, 15 seconds for a distro and 60 seconds for the virtual machine.
+- [WSL issue 13291](https://github.com/microsoft/WSL/issues/13291): services stop although `vmIdleTimeout=-1` is set; a WSL maintainer points to `instanceIdleTimeout`.
+- [WSL issue 40363](https://github.com/microsoft/WSL/issues/40363): Docker Engine in an idle distro, as here. The reporter found that a long-running `wsl.exe` process, which is what the runner uses, keeps it stable.
+- [WSL discussion 8659](https://github.com/microsoft/WSL/discussions/8659): explains the two separate timers. Its accepted answer is from 2022, before the distro's timer could be changed.
+- [.wslconfig reference](https://greengorych-io.pages.dev/reference/wslconfig) (not from Microsoft): what the values `-1` and `0` mean for each setting.
 
 ### Status: `status`
 
