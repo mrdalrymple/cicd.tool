@@ -89,7 +89,15 @@ if [ -n "$listen_port" ]; then
     die "Docker Desktop's WSL integration provides its own docker command in this distro. Turn it off under Docker Desktop > Settings > Resources > WSL integration, or choose another distro."
   fi
   if grep -qs '"hosts"' /etc/docker/daemon.json; then
-    die "/etc/docker/daemon.json sets \"hosts\", which conflicts with the listener this adds. Remove that key, then run this again."
+    # A listener made by hand is fine if it works. Stop here either way: the
+    # drop-in below passes -H, and dockerd does not start with both.
+    if [ -n "$docker_bin" ] && ss -ltn 2>/dev/null | grep -q "127.0.0.1:$listen_port " \
+      && "$docker_bin" -H "tcp://127.0.0.1:$listen_port" info >/dev/null 2>&1; then
+      say "Docker Engine already listens on 127.0.0.1:$listen_port through your own configuration. Nothing to do."
+      say "Next, from Windows: cicd setup docker"
+      exit 0
+    fi
+    die "/etc/docker/daemon.json sets \"hosts\", but Docker does not answer on 127.0.0.1:$listen_port. Make \"hosts\" include \"tcp://127.0.0.1:$listen_port\" and restart Docker, or remove that key and run this again to add the listener."
   fi
 fi
 

@@ -339,11 +339,15 @@ func (d *diagnosis) wslEngine(ctx context.Context) wslState {
 		return state
 	}
 	state.Facts = facts
+	hosts := facts["daemon_hosts"]
+	if facts.hostsConflict() {
+		hosts += " (conflict: the engine is not listening where setup needs it)"
+	}
 	lines = append(lines,
 		"systemd running: "+facts["systemd"],
 		"docker command: "+facts["docker"],
 		"Docker Desktop integration on this distro: "+facts["desktop_integration"],
-		"daemon.json sets \"hosts\" (conflicts with setup): "+facts["daemon_hosts"],
+		"daemon.json sets \"hosts\": "+hosts,
 		fmt.Sprintf("engine listening on 127.0.0.1:%d: %s", d.Port, facts["listening"]),
 	)
 	d.add("WSL (Linux engine)", lines...)
@@ -534,7 +538,7 @@ func (d *diagnosis) linuxFix(wsl wslState) string {
 		return "WSL is missing: run `wsl --install` in an Administrator terminal, then `" + product.Name + " setup docker`"
 	case wsl.Distro == "":
 		return "install a WSL 2 distro with `wsl --install -d Ubuntu`, then run `" + product.Name + " setup docker`"
-	case wsl.Facts != nil && (wsl.Facts["desktop_integration"] == "yes" || wsl.Facts["daemon_hosts"] == "yes"):
+	case wsl.Facts != nil && (wsl.Facts["desktop_integration"] == "yes" || wsl.Facts.hostsConflict()):
 		return "the distro has a configuration conflict (see the WSL section); `" + product.Name + " setup docker` explains how to resolve it"
 	default:
 		return "run `" + product.Name + " setup docker`"

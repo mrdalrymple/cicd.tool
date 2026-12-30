@@ -145,6 +145,30 @@ func TestDiagnoseWindowsReadyWithNativeEngineBeatingDockerDesktop(t *testing.T) 
 	readOnly(t, runner)
 }
 
+func TestDiagnoseCallsDaemonHostsAConflictOnlyWithoutTheListener(t *testing.T) {
+	for listening, conflict := range map[string]bool{"yes": false, "no": true} {
+		runner := &fakeRunner{responses: func(c call) (string, error) {
+			switch {
+			case c.name == "sc.exe":
+				return "", errors.New(scMissing)
+			case strings.HasPrefix(c.args, "--list"):
+				return wslRunning, nil
+			}
+			return probeFacts(map[string]string{"daemon_hosts": "yes", "listening": listening})(c)
+		}}
+		out := text(Diagnose(context.Background(), DiagnoseOptions{
+			GOOS: "windows", Runner: runner, Engines: fakeEngines{},
+			LookPath:          func(string) (string, error) { return "", errNotFound() },
+			Stat:              func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
+			Getenv:            func(string) string { return "" },
+			DesktopExecutable: func() string { return "" },
+		}))
+		if !strings.Contains(out, `daemon.json sets "hosts": yes`) || strings.Contains(out, "conflict") != conflict {
+			t.Errorf("listening=%s: want conflict %v in:\n%s", listening, conflict, out)
+		}
+	}
+}
+
 func TestDiagnoseWindowsFallsBackToDockerDesktop(t *testing.T) {
 	report, _ := diagnoseWindows(t, scMissing, wslStopped, fakeEngines{}, `C:\Program Files\Docker\Docker\Docker Desktop.exe`)
 	if out := text(report); !strings.Contains(out, "Docker Desktop (installed; the native engine is not)") {

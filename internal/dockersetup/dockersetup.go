@@ -552,6 +552,13 @@ printf 'listening=%s\n' "$(ss -ltn 2>/dev/null | grep -q "127.0.0.1:$1 " && echo
 
 type probe map[string]string
 
+// hostsConflict says that daemon.json sets "hosts" without giving the engine the
+// listener it needs. The setup script cannot add one beside that key. A listener
+// that is already there, however it was made, is no conflict.
+func (p probe) hostsConflict() bool {
+	return p["daemon_hosts"] == "yes" && p["listening"] != "yes"
+}
+
 // inDistro runs a script as root in a WSL distro, starting the distro if it is stopped.
 func inDistro(ctx context.Context, runner Runner, distro, script string, args ...string) ([]byte, error) {
 	command := append([]string{"-d", distro, "-u", "root", "--", "bash", "-s", "--"}, args...)
@@ -591,11 +598,18 @@ func (s *setup) checkWSLEngine(ctx context.Context, distro string) error {
 		return fmt.Errorf("Docker Desktop WSL integration is enabled for %q and provides its own docker command there; "+
 			"turn it off under Docker Desktop > Settings > Resources > WSL integration, or choose another distro with --distro", distro)
 	}
-	if facts["daemon_hosts"] == "yes" {
-		return fmt.Errorf("/etc/docker/daemon.json in %q sets \"hosts\", which conflicts with the listener the engine needs; remove that key, then retry", distro)
-	}
 	if facts["listening"] != "yes" && facts["systemd"] == "yes" && facts["docker"] != "none" {
 		facts = s.waitForListener(ctx, distro, facts)
+	}
+	// Only after the wait: the listener may be the one that "hosts" itself makes.
+	if facts.hostsConflict() {
+		return fmt.Errorf("/etc/docker/daemon.json in WSL distro %q sets \"hosts\", but Docker Engine is not listening on 127.0.0.1:%d. Either:\n\n"+
+			"  - make your own configuration work: \"hosts\" must include \"tcp://127.0.0.1:%d\", and Docker must be running "+
+			"(it does not start when its systemd unit also passes -H); or\n"+
+			"  - remove \"hosts\" and let the script add the listener, from the source checkout:\n\n"+
+			"        powershell -ExecutionPolicy Bypass -File %s -Distro %q -Port %d\n\n"+
+			"then run `%s setup docker` again",
+			distro, s.Port, s.Port, wslScript, distro, s.Port, product.Name)
 	}
 	var missing []string
 	if facts["systemd"] != "yes" {

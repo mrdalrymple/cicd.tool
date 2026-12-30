@@ -477,6 +477,50 @@ func TestSetupWaitsForTheEngineToStartListeningAfterABoot(t *testing.T) {
 	}
 }
 
+// A "hosts" key in daemon.json is one way to make the listener by hand. It is
+// only a conflict when the engine does not end up listening.
+func TestSetupAcceptsAHandmadeListenerThatWorks(t *testing.T) {
+	for name, listensAtProbe := range map[string]int{"already listening": 1, "listening shortly after a boot": 3} {
+		t.Run(name, func(t *testing.T) {
+			probes := 0
+			runner := &fakeRunner{responses: func(c call) (string, error) {
+				listening := "no"
+				if strings.Contains(c.stdin, "systemd=") {
+					if probes++; probes >= listensAtProbe {
+						listening = "yes"
+					}
+				}
+				return probeFacts(map[string]string{"daemon_hosts": "yes", "listening": listening})(c)
+			}}
+			opts := options(runner)
+			opts.ReadyWait = 5 * time.Second // ends as soon as the listener appears
+			result, err := Setup(context.Background(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.LinuxContext != linuxContextName {
+				t.Fatalf("result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestSetupExplainsDaemonHostsWithoutTheListener(t *testing.T) {
+	runner := &fakeRunner{responses: probeFacts(map[string]string{"daemon_hosts": "yes", "listening": "no"})}
+	_, err := Setup(context.Background(), options(runner))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{"daemon.json", `"tcp://127.0.0.1:2375"`, `remove "hosts"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to mention %s", err, want)
+		}
+	}
+	if runner.ran("context create") {
+		t.Error("context was created although nothing listens")
+	}
+}
+
 func TestSetupDoesNotWaitWhenDockerIsNotInstalled(t *testing.T) {
 	runner := &fakeRunner{responses: probeFacts(map[string]string{"docker": "none", "listening": "no"})}
 	if _, err := Setup(context.Background(), options(runner)); err == nil {
