@@ -50,9 +50,9 @@ h2 span{font-weight:400;font-size:.85rem;color:#57606a}
 <button type="button" id="pause" aria-pressed="false">Pause</button>
 </form>
 <div id="feed" tabindex="0" role="log" aria-live="off" aria-label="Activity">
-<button type="button" id="older" hidden>Load older</button>
 <div id="lines"></div>
 <div id="empty" hidden></div>
+<button type="button" id="older" hidden>Load older</button>
 </div>
 <p id="link-error" hidden></p>
 <div id="follow"><span id="state"></span><button type="button" id="latest" hidden></button></div>
@@ -69,7 +69,7 @@ const running = byId('running'), nowState = byId('now-state');
 let authToken = '';
 let next = 0;        // what to ask for new events after
 let paused = false;
-let missed = 0;      // new lines below the visible part
+let missed = 0;      // new lines above the visible part
 let timer;
 let generation = 0;  // outdates answers to earlier filters
 
@@ -79,12 +79,12 @@ function element(tag, className, text) {
   if (text) node.textContent = text;
   return node;
 }
-function atEnd() { return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40; }
-function toEnd() { feed.scrollTop = feed.scrollHeight; missed = 0; showState(); }
+function atTop() { return feed.scrollTop < 40; }
+function toTop() { feed.scrollTop = 0; missed = 0; showState(); }
 function showState() {
   byId('state').textContent = paused ? 'Paused.' : document.hidden ? '' : 'Live. Times are in your time zone.';
   latest.hidden = !missed;
-  latest.textContent = missed + ' new, go to the end';
+  latest.textContent = missed + ' new, go to the top';
 }
 function chosen() {
   const values = new URLSearchParams();
@@ -230,7 +230,8 @@ function schedule(wait) {
   clearTimeout(timer);
   if (!paused && !document.hidden) timer = setTimeout(refresh, wait * (0.9 + Math.random() * 0.2));
 }
-// Shows the newest events that match, from the start.
+// Shows the newest events that match, from the start. Answers have the oldest
+// event first, the page the newest.
 async function load() {
   clearTimeout(timer);
   const mine = ++generation;
@@ -241,13 +242,13 @@ async function load() {
     for (const value of page.instances || []) addChoice('instance', value);
     byId('error').textContent = '';
     showNow(page.now);
-    lines.replaceChildren(...page.events.map(eventLine));
+    lines.replaceChildren(...page.events.map(eventLine).reverse());
     markDays();
     next = page.next;
     older.hidden = !page.more;
     byId('empty').hidden = page.events.length > 0;
     byId('empty').textContent = [...chosen()].length ? 'Nothing recorded matches.' : 'Nothing recorded yet.';
-    toEnd();
+    toTop();
     schedule(pace);
   } catch (cause) {
     if (mine !== generation) return;
@@ -269,22 +270,28 @@ async function refresh() {
     next = page.next;
     showNow(page.now);
     if (page.events.length) {
-      const following = atEnd();
+      const following = atTop(), fromEnd = feed.scrollHeight - feed.scrollTop;
       byId('empty').hidden = true;
       for (const event of page.events) {
         addChoice('component', event.component);
         addChoice('instance', event.instance);
-        lines.append(eventLine(event));
+        lines.prepend(eventLine(event));
       }
       if (following) {
         const events = lines.querySelectorAll('.event');
-        for (let index = 0; index < events.length - maxLines; index++) {
+        for (let index = maxLines; index < events.length; index++) {
           events[index].remove();
           older.hidden = false;
         }
       }
       markDays();
-      if (following) toEnd(); else { missed += page.events.length; showState(); }
+      if (following) toTop();
+      else {
+        // What is being read stays where it is.
+        feed.scrollTop = feed.scrollHeight - fromEnd;
+        missed += page.events.length;
+        showState();
+      }
       // Nobody reads that far back while new lines pile up.
       if (lines.children.length > 5 * maxLines) return byId('pause').click();
     }
@@ -299,13 +306,11 @@ older.addEventListener('click', async () => {
   const mine = generation;
   older.disabled = true;
   try {
-    const page = await ask({before: lines.querySelector('.event').dataset.id});
+    const page = await ask({before: lines.lastElementChild.dataset.id});
     if (mine !== generation) return;
-    const fromEnd = feed.scrollHeight - feed.scrollTop;
-    lines.prepend(...page.events.map(eventLine));
+    lines.append(...page.events.map(eventLine).reverse());
     markDays();
     older.hidden = !page.more;
-    feed.scrollTop = feed.scrollHeight - fromEnd;
   } catch (cause) {
     byId('error').textContent = cause.message;
   } finally {
@@ -335,8 +340,8 @@ byId('pause').addEventListener('click', () => {
   tick();
   if (paused) clearTimeout(timer); else refresh();
 });
-latest.addEventListener('click', toEnd);
-feed.addEventListener('scroll', () => { if (missed && atEnd()) { missed = 0; showState(); } });
+latest.addEventListener('click', toTop);
+feed.addEventListener('scroll', () => { if (missed && atTop()) { missed = 0; showState(); } });
 document.addEventListener('visibilitychange', () => {
   showState();
   if (document.hidden) clearTimeout(timer); else if (!paused) refresh();

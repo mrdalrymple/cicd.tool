@@ -278,6 +278,7 @@ Working name; storage policies are a separate concept from signing profiles.
   - **Events, not console text:** Each part of the system records an event with its time, component, instance, repository, commit, build job, run and message. The same event is printed on the console and saved in the shared database, so one page shows every process. The console itself is not copied, because it also shows things that do not belong on a page, such as the first-time setup code.
   - **For administrators:** The page sits beside Status and belongs to the `status` component. There are no roles yet, so everyone who can open the Status page can open it too.
   - **How long:** Events are kept for 6 hours by default, which is enough to watch things flow. The deployment can keep them for a week or more, because the page may later help to find out why a build did not happen.
+  - **Newest first (confirmed 2026-12-30):** The most recent events are at the top of "What happened", and new ones appear there.
   - **Quiet about routine:** A check that finds nothing new is not an event. Each round of checks is one line.
   - **Links (confirmed 2026-12-30):** A commit links to its page on the hosting service, a repository's name to its definition in the control repo, an update of the control repo to its changes, and a failed build, job or step to the build page with the logs.
   - **Never in the way:** An event that cannot be saved is still printed, and neither a build nor a webhook waits for it or fails because of it.
