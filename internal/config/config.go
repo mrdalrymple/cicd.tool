@@ -43,6 +43,8 @@ type Config struct {
 	// CloneConcurrency is how many repositories the regular checks clone at
 	// once; 0 is the default.
 	CloneConcurrency int `yaml:"clone_concurrency,omitempty"`
+	// ActivityRetention is how long the events on the Activity page are kept.
+	ActivityRetention Period `yaml:"activity_retention,omitempty"`
 	// ExecutionBackend selects where stages run: "docker" (an engine on this
 	// machine, the default) or "kubernetes" (a pod per stage in a cluster).
 	ExecutionBackend string           `yaml:"execution_backend,omitempty"`
@@ -361,6 +363,7 @@ func Save(cfg Config) error {
 		BuildConcurrency  int                   `yaml:"build_concurrency,omitempty"`
 		QueueSize         int                   `yaml:"queue_size,omitempty"`
 		CloneConcurrency  int                   `yaml:"clone_concurrency,omitempty"`
+		ActivityRetention Period                `yaml:"activity_retention,omitempty"`
 		ExecutionBackend  string                `yaml:"execution_backend,omitempty"`
 		Docker            DockerConfig          `yaml:"docker,omitempty"`
 		Kubernetes        KubernetesConfig      `yaml:"kubernetes,omitempty"`
@@ -376,7 +379,8 @@ func Save(cfg Config) error {
 		DatabaseURL:  cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
 		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize, CloneConcurrency: cfg.CloneConcurrency,
-		ExecutionBackend: cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
+		ActivityRetention: cfg.ActivityRetention,
+		ExecutionBackend:  cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
 		CredentialAudit: cfg.CredentialAudit,
 		Reliability:     cfg.Reliability, PackageStorage: cfg.PackageStorage,
 		IgnoreControlRepo: cfg.IgnoreControlRepo, Maintenance: cfg.Maintenance,

@@ -72,6 +72,15 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, message TEXT NOT NULL,
 			current_sha TEXT NOT NULL, updated_sha TEXT NOT NULL, occurred_at TEXT NOT NULL
 		)`,
+		// What the system did, for the Activity page. The events table above
+		// holds only the control repo's updates, for longer.
+		`CREATE TABLE IF NOT EXISTS activity (
+			id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL,
+			component TEXT NOT NULL, instance TEXT NOT NULL, problem INTEGER NOT NULL,
+			repository_url TEXT NOT NULL, repository_key TEXT NOT NULL, commit_sha TEXT NOT NULL,
+			job_id INTEGER NOT NULL, run_id TEXT NOT NULL, message TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS activity_occurred_at ON activity(occurred_at)`,
 		`CREATE TABLE IF NOT EXISTS worker_health (
 			worker_id TEXT PRIMARY KEY, status TEXT NOT NULL, detail TEXT NOT NULL,
 			last_seen_at TEXT NOT NULL

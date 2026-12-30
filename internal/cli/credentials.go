@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 
+	"app/internal/activity"
 	"app/internal/config"
 	"app/internal/controlrepo"
 	"app/internal/credentials"
@@ -153,12 +154,13 @@ func gitAuthorization(live credentials.Live, settings credentialDefiner) func(st
 }
 
 // newGit builds the Git adapter with the control repo's Git read credential,
-// if any. settings may be nil.
-func newGit(workspace string, settings credentialDefiner, lookup config.LookupEnv, store *localdata.Store, out io.Writer) *source.Git {
+// if any. settings may be nil, and so may log.
+func newGit(workspace string, settings credentialDefiner, lookup config.LookupEnv, store *localdata.Store, out io.Writer, log *activity.Log) *source.Git {
 	live := liveCredentials(workspace, settings, lookup, auditRecorder(store, out))
 	return &source.Git{
 		Root:          filepath.Join(workspace, "repositories"),
 		Authorization: gitAuthorization(live, settings),
+		Activity:      log,
 	}
 }
 

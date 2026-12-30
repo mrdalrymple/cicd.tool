@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"app/internal/activity"
 	"app/internal/build"
 	"app/internal/release"
 )
@@ -107,7 +108,7 @@ func (h Handler) refreshRepository(writer http.ResponseWriter, request *http.Req
 		http.Error(writer, "repository history is not configured", http.StatusNotImplemented)
 		return
 	}
-	if repository, err = h.Git.Refresh(request.Context(), repository.URL); err == nil {
+	if repository, err = h.Git.Refresh(activity.NeededBy(request.Context(), "the web UI", 0), repository.URL); err == nil {
 		err = h.Store.SaveRepository(request.Context(), repository)
 	}
 	h.Cache.forget()

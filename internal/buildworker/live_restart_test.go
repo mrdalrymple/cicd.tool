@@ -146,7 +146,11 @@ func TestLiveServerProcess(t *testing.T) {
 		}
 	}()
 	err := buildworker.Worker{ID: "live", Queue: store, Executor: service, LeaseDuration: liveLease, PollInterval: 200 * time.Millisecond,
-		OnBuildFailure: func(_ localdata.BuildJob, err error) { fmt.Println("build failed:", err) }}.Run(ctx)
+		OnBuildEnd: func(_ localdata.BuildJob, end buildworker.BuildEnd, _ build.Run, err error) {
+			if end == buildworker.BuildFailed {
+				fmt.Println("build failed:", err)
+			}
+		}}.Run(ctx)
 	fmt.Println("server stopped:", err)
 }
 

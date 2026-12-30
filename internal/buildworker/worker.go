@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"app/internal/activity"
 	"app/internal/build"
 	"app/internal/localdata"
 )
@@ -31,15 +32,31 @@ type Executor interface {
 }
 
 type Worker struct {
-	ID             string
-	Queue          Queue
-	Executor       Executor
-	LeaseDuration  time.Duration
-	PollInterval   time.Duration
-	OnReadiness    func(error)
-	OnBuildFailure func(localdata.BuildJob, error)
-	OnBuildBlocked func(localdata.BuildJob, error)
+	ID            string
+	Queue         Queue
+	Executor      Executor
+	LeaseDuration time.Duration
+	PollInterval  time.Duration
+	OnReadiness   func(error)
+	OnBuildStart  func(localdata.BuildJob)
+	// OnBuildEnd is told how a job ended for this worker. The run has no ID
+	// when the build did not get that far, and err is nil after a success.
+	OnBuildEnd func(job localdata.BuildJob, end BuildEnd, run build.Run, err error)
 }
+
+// BuildEnd is how a job ended for the worker that had it.
+type BuildEnd string
+
+const (
+	BuildSucceeded BuildEnd = "succeeded"
+	BuildFailed    BuildEnd = "failed"
+	BuildCancelled BuildEnd = "cancelled"
+	BuildBlocked   BuildEnd = "blocked"
+	// BuildReturned is a job given back to the queue by a worker that stops.
+	BuildReturned BuildEnd = "returned"
+	// BuildLost is a job that the worker no longer holds.
+	BuildLost BuildEnd = "lost"
+)
 
 type readinessState struct {
 	known bool
@@ -117,14 +134,27 @@ func (w Worker) waitForReadiness(ctx context.Context, interval time.Duration, st
 }
 
 func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDuration time.Duration) error {
+	var run build.Run
 	var buildErr error
+	cancelled := false
+	end := func(how BuildEnd, err error) {
+		if w.OnBuildEnd != nil {
+			w.OnBuildEnd(job, how, run, err)
+		}
+	}
+	if w.OnBuildStart != nil {
+		w.OnBuildStart(job)
+	}
 	request := job.Request
 	// A stopped worker gives the job back, so a stage may go on without it.
 	request.Returns = true
 	heartbeatErr := Hold(ctx, w.Queue, job, leaseDuration, func(buildContext context.Context) {
-		_, buildErr = w.Executor.TriggerRequest(buildContext, request)
+		needed := activity.NeededBy(buildContext, fmt.Sprintf("job %d", job.ID), job.ID)
+		run, buildErr = w.Executor.TriggerRequest(needed, request)
+		cancelled = errors.Is(context.Cause(buildContext), build.ErrCancelled)
 	})
 	if heartbeatErr != nil {
+		end(BuildLost, heartbeatErr)
 		if errors.Is(heartbeatErr, ErrLeaseLost) {
 			return nil
 		}
@@ -136,6 +166,7 @@ func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDurati
 		if err := w.Queue.ReleaseBuildJob(releaseContext, job); err != nil {
 			return errors.Join(ctx.Err(), err)
 		}
+		end(BuildReturned, nil)
 		return ctx.Err()
 	}
 	completeContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -144,16 +175,19 @@ func (w Worker) execute(ctx context.Context, job localdata.BuildJob, leaseDurati
 		if err := w.Queue.BlockBuildJob(completeContext, job, buildErr); err != nil {
 			return err
 		}
-		if w.OnBuildBlocked != nil {
-			w.OnBuildBlocked(job, buildErr)
-		}
+		end(BuildBlocked, buildErr)
 		return nil
 	}
 	if err := w.Queue.CompleteBuildJob(completeContext, job, buildErr); err != nil {
 		return err
 	}
-	if buildErr != nil && w.OnBuildFailure != nil {
-		w.OnBuildFailure(job, buildErr)
+	switch {
+	case cancelled:
+		end(BuildCancelled, buildErr)
+	case buildErr != nil:
+		end(BuildFailed, buildErr)
+	default:
+		end(BuildSucceeded, nil)
 	}
 	return nil
 }

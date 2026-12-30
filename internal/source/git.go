@@ -1,6 +1,7 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"app/internal/activity"
 	"app/internal/build"
 	"app/internal/release"
 )
@@ -30,6 +32,8 @@ type Git struct {
 	// ok=false when none are configured, in which case Git uses whatever the
 	// host gives it. It is only asked for commands that talk to the remote.
 	Authorization func(repositoryURL string) (username, password string, ok bool, err error)
+	// Activity is told of clones and fetches; nil is not.
+	Activity *activity.Log
 }
 
 var mirrorLocks sync.Map
@@ -162,6 +166,9 @@ func (g *Git) cloneMirror(ctx context.Context, mirror, repositoryURL string) (re
 		}
 	}()
 	clone := filepath.Join(partial, "mirror")
+	started := time.Now()
+	g.record(ctx, repositoryURL, "Cloning"+activity.For(ctx)+".", nil)
+	defer func() { g.record(ctx, repositoryURL, "Cloned in "+took(started)+".", returnErr) }()
 	if output, err := g.remote(ctx, repositoryURL, "clone", "--mirror", "--quiet", repositoryURL, clone); err != nil {
 		return fmt.Errorf("clone repository: %w: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -175,7 +182,28 @@ func (g *Git) cloneMirror(ctx context.Context, mirror, repositoryURL string) (re
 	return nil
 }
 
-func (g *Git) fetchMirror(ctx context.Context, mirror, repositoryURL string) error {
+// record tells what was done, or that it failed. A stopped server is no
+// failure.
+func (g *Git) record(ctx context.Context, repositoryURL, done string, err error) {
+	event := activity.Event{Component: activity.Git, Repository: repositoryURL, Message: done}
+	if err != nil {
+		event.Problem = !errors.Is(ctx.Err(), context.Canceled)
+		event.Message = "Failed: " + err.Error()
+	}
+	g.Activity.Record(ctx, event)
+}
+
+func took(started time.Time) string {
+	elapsed := time.Since(started)
+	if elapsed < 10*time.Second {
+		return elapsed.Round(100 * time.Millisecond).String()
+	}
+	return elapsed.Round(time.Second).String()
+}
+
+func (g *Git) fetchMirror(ctx context.Context, mirror, repositoryURL string) (returnErr error) {
+	started := time.Now()
+	defer func() { g.record(ctx, repositoryURL, "Fetched in "+took(started)+activity.For(ctx)+".", returnErr) }()
 	remote, err := g.command(ctx, "--git-dir", mirror, "remote", "get-url", "origin")
 	if err != nil {
 		return fmt.Errorf("inspect Git mirror origin: %w: %s", err, strings.TrimSpace(string(remote)))
@@ -272,8 +300,14 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 	if _, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err == nil {
 		return nil
 	}
-	if output, err := g.remote(ctx, repositoryURL, "--git-dir", mirror, "fetch", "--no-tags", "origin", commit); err != nil {
-		return fmt.Errorf("fetch event commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
+	started := time.Now()
+	output, err := g.remote(ctx, repositoryURL, "--git-dir", mirror, "fetch", "--no-tags", "origin", commit)
+	if err != nil {
+		err = fmt.Errorf("fetch event commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
+	}
+	g.record(ctx, repositoryURL, fmt.Sprintf("Fetched commit %.12s in %s%s.", commit, took(started), activity.For(ctx)), err)
+	if err != nil {
+		return err
 	}
 	if output, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err != nil {
 		return fmt.Errorf("event commit %q is unavailable after fetch: %w: %s", commit, err, strings.TrimSpace(string(output)))
@@ -538,7 +572,12 @@ func (g *Git) remote(ctx context.Context, repositoryURL string, args ...string) 
 	if !applied {
 		return g.run(ctx, nil, args...)
 	}
-	return g.run(ctx, env, args...)
+	output, err := g.run(ctx, env, args...)
+	if err != nil {
+		// The output becomes part of an error that is logged and shown.
+		output = bytes.ReplaceAll(output, []byte(password), []byte("***"))
+	}
+	return output, err
 }
 
 // authorizedEnvironment adds an Authorization header for the repository's host

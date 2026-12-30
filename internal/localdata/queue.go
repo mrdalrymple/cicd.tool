@@ -172,6 +172,7 @@ func (s *Store) recoverExpiredLeases(ctx context.Context, now time.Time) error {
 
 // ActiveBuild describes the job holding a commit's slot.
 type ActiveBuild struct {
+	ID      int64
 	Status  string
 	Trigger string
 	// Inline is true for a build a run command is performing itself.
@@ -246,9 +247,9 @@ func (s *Store) StartInlineBuild(ctx context.Context, request build.TriggerReque
 func (s *Store) ActiveBuild(ctx context.Context, repositoryURL, commit string) (ActiveBuild, bool, error) {
 	var active ActiveBuild
 	var inline int
-	err := s.db.QueryRowContext(ctx, `SELECT status,trigger_source,inline FROM build_queue
+	err := s.db.QueryRowContext(ctx, `SELECT id,status,trigger_source,inline FROM build_queue
 		WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked')
-		ORDER BY id LIMIT 1`, repositoryKey(repositoryURL), commit).Scan(&active.Status, &active.Trigger, &inline)
+		ORDER BY id LIMIT 1`, repositoryKey(repositoryURL), commit).Scan(&active.ID, &active.Status, &active.Trigger, &inline)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ActiveBuild{}, false, nil
 	}

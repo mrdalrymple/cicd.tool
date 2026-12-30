@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"app/internal/activity"
 	"app/internal/build"
 )
 
@@ -39,7 +40,12 @@ type WebhookHandler struct {
 	// OnTag is told of tags pushed to and deleted from target repositories. A
 	// tag builds nothing by itself, but may release a build.
 	OnTag func(ctx context.Context, repositoryURL, tag string, deleted bool) error
+	// Activity is told of each push and of what went wrong with it; nil is not.
+	Activity *activity.Log
 }
+
+// strangerEvents is how often requests are recorded that anyone can send.
+const strangerEvents = time.Minute
 
 // handlingTimeout is long, because the first push to a repository may have to
 // clone it.
@@ -68,10 +74,14 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	if !validSignature(h.Secret, request.Header.Get("X-Hub-Signature-256"), body) {
+		h.Activity.RecordAtMost(request.Context(), "webhook signature", strangerEvents, activity.Event{Component: activity.Webhook, Problem: true,
+			Message: "Refused a request with a missing or wrong signature. If it came from GitHub, the webhook's secret there differs from the one configured here."})
 		http.Error(writer, "invalid webhook signature", http.StatusUnauthorized)
 		return
 	}
-	if request.Header.Get("X-GitHub-Event") != "push" {
+	if event := request.Header.Get("X-GitHub-Event"); event != "push" {
+		h.Activity.RecordAtMost(request.Context(), "webhook event", strangerEvents, activity.Event{Component: activity.Webhook,
+			Message: fmt.Sprintf("Ignored a %.40q event: only pushes are used.", event)})
 		http.Error(writer, "unsupported GitHub event", http.StatusBadRequest)
 		return
 	}
@@ -94,23 +104,45 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		http.Error(writer, "incomplete or unsupported push payload", http.StatusBadRequest)
 		return
 	}
+	what := "Push to " + strings.TrimPrefix(payload.Ref, "refs/heads/")
+	if isTag {
+		what = "Push of tag " + tag
+		if payload.Deleted {
+			what = "Deletion of tag " + tag
+		}
+	}
+	event := activity.Event{Component: activity.Webhook, Repository: payload.Repo.CloneURL, Commit: payload.After, Message: what + "."}
+	if payload.Deleted {
+		event.Commit = "" // all zeros
+	}
+	// The push itself is recorded before it is handled, which can take long.
+	h.Activity.Record(request.Context(), event)
+	refused := func(err error) {
+		event.Problem, event.Message = true, fmt.Sprintf("%s was not handled: %v", what, err)
+		h.Activity.Record(request.Context(), event)
+	}
 	if h.ControlRepo != nil {
 		isControlRepo, err := h.ControlRepo.MatchesRemote(request.Context(), payload.Repo.CloneURL)
 		if err != nil {
+			refused(err)
 			http.Error(writer, "identify control-repo webhook", http.StatusInternalServerError)
 			return
 		}
 		if isControlRepo {
 			if err := h.ControlRepo.Sync(request.Context()); err != nil {
+				refused(err)
 				http.Error(writer, "sync control repo", http.StatusInternalServerError)
 				return
 			}
 			if h.OnControlRepoSync != nil {
 				if err := h.OnControlRepoSync(request.Context()); err != nil {
+					refused(err)
 					http.Error(writer, "refresh repositories from control repo", http.StatusInternalServerError)
 					return
 				}
 			}
+			event.Message = "This is the control repo; its settings are up to date here."
+			h.Activity.Record(request.Context(), event)
 			claimed, err := h.Store.ClaimDelivery(request.Context(), deliveryID)
 			if err != nil {
 				http.Error(writer, "record webhook delivery", http.StatusInternalServerError)
@@ -127,10 +159,12 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	// GitHub stops waiting after ten seconds, which must not lose the push.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), handlingTimeout)
 	defer cancel()
+	ctx = activity.NeededBy(ctx, "a webhook", 0)
 	if isTag {
 		// Handling a tag again changes nothing, so deliveries need no record.
 		if h.OnTag != nil {
 			if err := h.OnTag(ctx, payload.Repo.CloneURL, tag, payload.Deleted); err != nil {
+				refused(err)
 				status := http.StatusInternalServerError
 				if errors.Is(err, build.ErrNotRegistered) {
 					status = http.StatusUnprocessableEntity
@@ -155,6 +189,7 @@ func (h WebhookHandler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		Trigger:       "webhook",
 	}, h.QueueLimit)
 	if err != nil {
+		refused(err)
 		if errors.Is(err, build.ErrQueueFull) {
 			http.Error(writer, err.Error(), http.StatusServiceUnavailable)
 		} else {

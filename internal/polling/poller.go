@@ -8,11 +8,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"sync"
 	"time"
 
+	"app/internal/activity"
 	"app/internal/build"
 )
 
@@ -80,7 +80,7 @@ type Poller struct {
 	// limit clones that something else asks for, such as a webhook.
 	CloneConcurrency int
 	QueueLimit       int
-	Log              io.Writer
+	Activity         *activity.Log
 	// Status shows a line about each finished round.
 	Status func(string)
 	// Register records which repositories the control repo lists, after a sync.
@@ -147,7 +147,7 @@ func (p *Poller) Run(ctx context.Context) error {
 		case err != nil:
 			// Repeating the same error every few seconds would hide the others.
 			if reported != err.Error() {
-				p.log("Could not look for repositories to check: %v", err)
+				p.problem(ctx, "", "Could not look for repositories to check: %v", err)
 			}
 			reported = err.Error()
 		case url != "":
@@ -161,7 +161,7 @@ func (p *Poller) Run(ctx context.Context) error {
 				if cloned, err := p.Git.Cloned(url); err == nil && !cloned {
 					latest, wait = time.Now(), 0
 					if p.begin(ctx, url, checkedAt, count, first) {
-						p.handOver(count)
+						p.handOver(ctx, count)
 						group.Add(1)
 						go func() {
 							defer group.Done()
@@ -200,7 +200,7 @@ func (p *Poller) begin(ctx context.Context, url string, checkedAt time.Time, cou
 	claimed, err := p.Store.ClaimRepositoryCheck(ctx, url, checkedAt, now)
 	if err != nil {
 		if ctx.Err() == nil {
-			p.log("%v", err)
+			p.problem(ctx, url, "%v", err)
 			// Do not try again at once.
 			select {
 			case <-ctx.Done():
@@ -216,12 +216,12 @@ func (p *Poller) begin(ctx context.Context, url string, checkedAt time.Time, cou
 	defer p.mu.Unlock()
 	if age := now.Sub(checkedAt); !first && age > p.Interval*3/2 && now.Sub(p.lateReported) > p.Interval {
 		p.lateReported = now
-		p.log("Checks are behind: the last check of %s was %s ago, and the interval is %s. If this stays, use a longer --poll-interval.",
-			url, age.Round(time.Second), p.Interval)
+		p.problem(ctx, url, "Checks are behind: the last check was %s ago, and the interval is %s. If this stays, use a longer --poll-interval.",
+			age.Round(time.Second), p.Interval)
 	}
 	if p.active[url] {
 		// Its last check is still going on, or it waits to be cloned.
-		p.endTurn(count)
+		p.endTurn(ctx, count)
 		return false
 	}
 	p.active[url] = true
@@ -229,11 +229,11 @@ func (p *Poller) begin(ctx context.Context, url string, checkedAt time.Time, cou
 }
 
 // handOver ends the turn of a repository that is to be cloned.
-func (p *Poller) handOver(count int) {
+func (p *Poller) handOver(ctx context.Context, count int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.uncloned++
-	p.endTurn(count)
+	p.endTurn(ctx, count)
 }
 
 // clone does the first check of a repository once a clone slot is free.
@@ -260,7 +260,7 @@ func (p *Poller) clone(ctx context.Context, url string, slots chan struct{}) {
 		queued, err = p.check(ctx, url)
 	}
 	if err != nil && ctx.Err() == nil {
-		p.log("Could not check %s: %v", url, err)
+		p.problem(ctx, url, "Could not check: %v", err)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -271,7 +271,7 @@ func (p *Poller) clone(ctx context.Context, url string, slots chan struct{}) {
 func (p *Poller) finish(ctx context.Context, url string, count int) {
 	queued, err := p.check(ctx, url)
 	if err != nil && ctx.Err() == nil {
-		p.log("Could not check %s: %v", url, err)
+		p.problem(ctx, url, "Could not check: %v", err)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -279,42 +279,45 @@ func (p *Poller) finish(ctx context.Context, url string, count int) {
 	p.round.checked++
 	p.round.queued += queued
 	if ctx.Err() == nil {
-		p.endTurn(count)
+		p.endTurn(ctx, count)
 	}
 }
 
 // endTurn counts a turn, and reports the round when it was the last one. The
 // caller holds the lock.
-func (p *Poller) endTurn(count int) {
+func (p *Poller) endTurn(ctx context.Context, count int) {
 	p.round.turns++
 	if p.round.turns < count {
 		return
 	}
 	now := time.Now()
-	if p.Status != nil {
-		line := fmt.Sprintf("[poll] %s Checked %d repositories in %s; queued %d builds.",
-			now.Format("15:04:05"), p.round.checked, now.Sub(p.round.started).Round(time.Second), p.round.queued)
-		if p.uncloned > 0 {
-			line += fmt.Sprintf(" Still to clone: %d.", p.uncloned)
-		}
-		p.Status(line)
+	line := fmt.Sprintf("Checked %d repositories in %s; queued %d builds.",
+		p.round.checked, now.Sub(p.round.started).Round(time.Second), p.round.queued)
+	if p.uncloned > 0 {
+		line += fmt.Sprintf(" Still to clone: %d.", p.uncloned)
 	}
+	if p.Status != nil {
+		p.Status("[poll] " + now.Format("15:04:05") + " " + line)
+	}
+	p.Activity.Save(ctx, activity.Event{Component: activity.Poll, Message: line})
 	p.round = round{started: now}
 }
 
-func (p *Poller) log(format string, args ...any) {
-	if p.Log != nil {
-		fmt.Fprintf(p.Log, "[poll] "+format+"\n", args...)
-	}
+func (p *Poller) problem(ctx context.Context, repositoryURL, format string, args ...any) {
+	p.Activity.Record(ctx, activity.Event{Component: activity.Poll, Problem: true, Repository: repositoryURL, Message: fmt.Sprintf(format, args...)})
+}
+
+func (p *Poller) note(ctx context.Context, format string, args ...any) {
+	p.Activity.Record(ctx, activity.Event{Component: activity.Poll, Message: fmt.Sprintf(format, args...)})
 }
 
 // followControlRepo syncs the control repo once per interval. The server has
 // synced it when it started.
 func (p *Poller) followControlRepo(ctx context.Context) {
 	if head, err := p.ControlRepo.Head(ctx); err == nil {
-		p.log("Control repo SHA: %s.", head)
+		p.note(ctx, "Control repo SHA: %s.", head)
 	} else if ctx.Err() == nil {
-		p.log("Read control repo SHA: %v", err)
+		p.problem(ctx, "", "Read control repo SHA: %v", err)
 	}
 	ticker := time.NewTicker(p.Interval)
 	defer ticker.Stop()
@@ -325,7 +328,7 @@ func (p *Poller) followControlRepo(ctx context.Context) {
 		case <-ticker.C:
 		}
 		if err := p.SyncControlRepo(ctx); err != nil && ctx.Err() == nil {
-			p.log("%v", err)
+			p.problem(ctx, "", "%v", err)
 		}
 	}
 }
@@ -345,7 +348,7 @@ func (p *Poller) SyncControlRepo(ctx context.Context) error {
 		return fmt.Errorf("read refreshed control repo SHA: %w", err)
 	}
 	if before != after {
-		p.log("Control repo updated: %s -> %s.", before, after)
+		p.note(ctx, "Control repo updated: %s -> %s.", before, after)
 		if err := p.Store.RecordEvent(ctx, build.Event{
 			Kind:       "control_repo_updated",
 			Message:    fmt.Sprintf("Control repository updated from %s to %s", before, after),
@@ -364,6 +367,7 @@ func (p *Poller) SyncControlRepo(ctx context.Context) error {
 // check updates the local copy of a repository, queues builds of the branch
 // heads that changed, and returns how many.
 func (p *Poller) check(ctx context.Context, repositoryURL string) (int, error) {
+	ctx = activity.NeededBy(ctx, "a regular check", 0)
 	current, err := p.Git.Update(ctx, repositoryURL)
 	if err != nil {
 		return 0, err

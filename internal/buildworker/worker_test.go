@@ -35,7 +35,11 @@ func TestWorkerBlocksJobWhenInfrastructureIsUnavailable(t *testing.T) {
 	failures := 0
 	worker := Worker{
 		ID: "worker-1", Queue: queue, Executor: executor,
-		OnBuildFailure: func(localdata.BuildJob, error) { failures++ },
+		OnBuildEnd: func(_ localdata.BuildJob, end BuildEnd, _ build.Run, _ error) {
+			if end != BuildBlocked {
+				failures++
+			}
+		},
 	}
 	if err := worker.execute(context.Background(), localdata.BuildJob{ID: 1}, time.Minute); err != nil {
 		t.Fatal(err)
@@ -51,7 +55,11 @@ func TestWorkerBlocksJobWhenDependencyIsUnavailable(t *testing.T) {
 	failures := 0
 	worker := Worker{
 		ID: "worker-1", Queue: queue, Executor: executor,
-		OnBuildFailure: func(localdata.BuildJob, error) { failures++ },
+		OnBuildEnd: func(_ localdata.BuildJob, end BuildEnd, _ build.Run, _ error) {
+			if end != BuildBlocked {
+				failures++
+			}
+		},
 	}
 	if err := worker.execute(context.Background(), localdata.BuildJob{ID: 1}, time.Minute); err != nil {
 		t.Fatal(err)
@@ -237,5 +245,35 @@ func TestHoldTellsARequestedCancellationFromAShutdown(t *testing.T) {
 	stop()
 	if got := cause(stopping, &fakeQueue{}); errors.Is(got, build.ErrCancelled) {
 		t.Errorf("a shutdown has cause %v", got)
+	}
+}
+
+func TestWorkerTellsHowJobsEnd(t *testing.T) {
+	broken := errors.New("broken")
+	for _, test := range []struct {
+		want     BuildEnd
+		queue    Queue
+		executor *fakeExecutor
+	}{
+		{BuildSucceeded, &fakeQueue{}, &fakeExecutor{}},
+		{BuildFailed, &fakeQueue{}, &fakeExecutor{buildErr: broken}},
+		{BuildBlocked, &fakeQueue{}, &fakeExecutor{buildErr: build.ErrInfrastructureUnavailable}},
+		{BuildCancelled, &cancellingQueue{}, &fakeExecutor{started: make(chan struct{})}},
+	} {
+		var told []string
+		worker := Worker{ID: "worker", Queue: test.queue, Executor: test.executor,
+			OnBuildStart: func(job localdata.BuildJob) { told = append(told, "start") },
+			OnBuildEnd: func(_ localdata.BuildJob, end BuildEnd, _ build.Run, err error) {
+				if (err == nil) != (end == BuildSucceeded) {
+					t.Errorf("%s with error %v", end, err)
+				}
+				told = append(told, string(end))
+			}}
+		if err := worker.execute(context.Background(), localdata.BuildJob{ID: 1}, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if len(told) != 2 || told[0] != "start" || told[1] != string(test.want) {
+			t.Errorf("told %q, want start and %s", told, test.want)
+		}
 	}
 }

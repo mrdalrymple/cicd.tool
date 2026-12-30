@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"app/internal/activity"
 	"app/internal/artifact"
 	"app/internal/build"
 	"app/internal/buildworker"
@@ -248,7 +249,7 @@ func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.Lo
 		}
 		service := build.Service{
 			Store: store,
-			Git:   newGit(workspace, settings, lookup, store, out),
+			Git:   newGit(workspace, settings, lookup, store, out, nil),
 		}
 		repo, err := service.RefreshRepository(context.Background(), repositoryURL)
 		if err != nil {
@@ -317,9 +318,9 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 		return err
 	}
 	defer store.Close()
-	service := newBuildService(cfg, workspace, store, images, lookup, out, "[run]")
+	service := newBuildService(cfg, workspace, store, images, lookup, out, "[run]", nil)
 	if !isFullCommitSHA(commit) {
-		resolved, err := newGit(workspace, images, lookup, store, out).ResolveRef(context.Background(), repositoryURL, commit)
+		resolved, err := newGit(workspace, images, lookup, store, out, nil).ResolveRef(context.Background(), repositoryURL, commit)
 		if err != nil {
 			return err
 		}
@@ -348,11 +349,11 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 
 // newBuildService returns the service that builds and promotes in this process.
 // prefix starts the lines it writes about what it does by itself.
-func newBuildService(cfg config.Config, workspace string, store *localdata.Store, control controlSettings, lookup config.LookupEnv, out io.Writer, prefix string) *build.Service {
+func newBuildService(cfg config.Config, workspace string, store *localdata.Store, control controlSettings, lookup config.LookupEnv, out io.Writer, prefix string, log *activity.Log) *build.Service {
 	return &build.Service{
 		Workspace: workspace,
 		Store:     store,
-		Git:       newGit(workspace, control, lookup, store, out),
+		Git:       newGit(workspace, control, lookup, store, out, log),
 		Docker: newExecutionBackend(cfg, func() {
 			fmt.Fprintln(out, prefix+" Docker daemon is unavailable; attempting to start it.")
 		}),

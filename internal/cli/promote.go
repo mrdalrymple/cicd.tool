@@ -54,7 +54,7 @@ func runPromote(args []string, workspaceArg string, out io.Writer, lookup config
 		return err
 	}
 	defer store.Close()
-	service := newBuildService(cfg, workspace, store, control, lookup, out, "[promote]")
+	service := newBuildService(cfg, workspace, store, control, lookup, out, "[promote]", nil)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	request, err := service.CheckPromotion(ctx, args[0], args[1])

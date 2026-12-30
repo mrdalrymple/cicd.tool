@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"app/internal/activity"
 	"app/internal/build"
 	"app/internal/localdata"
 )
@@ -17,6 +18,7 @@ type pipelineValidator interface {
 type pipelineValidatingQueue struct {
 	*localdata.Store
 	validator pipelineValidator
+	activity  *activity.Log
 }
 
 func (q pipelineValidatingQueue) EnqueueBuild(ctx context.Context, request build.TriggerRequest, maxQueued int) (bool, error) {
@@ -38,10 +40,59 @@ func (q pipelineValidatingQueue) EnqueueBuild(ctx context.Context, request build
 		return false, err
 	}
 	if active {
+		q.record(ctx, request.RepositoryURL, request.Commit, "Not queued again: a build of this commit is already queued, running or blocked.")
 		return false, nil
 	}
 	if err := q.validator.ValidatePipeline(ctx, request.RepositoryURL, request.Commit); err != nil {
 		return false, err
 	}
-	return q.Store.EnqueueBuild(ctx, request, maxQueued)
+	added, err := q.Store.EnqueueBuild(ctx, request, maxQueued)
+	if err != nil {
+		return added, err
+	}
+	message := "Not queued again: this was queued before."
+	if added {
+		message = "Build queued by " + request.Trigger + "."
+		if request.Promotion != "" {
+			message = "Release (" + request.Promotion + ") queued by " + request.Trigger + "."
+		}
+	}
+	q.record(ctx, request.RepositoryURL, request.Commit, message)
+	return added, nil
+}
+
+func (q pipelineValidatingQueue) RetryBlockedBuild(ctx context.Context, repositoryURL, commit string) (bool, error) {
+	retried, err := q.Store.RetryBlockedBuild(ctx, repositoryURL, commit)
+	if retried {
+		q.record(ctx, repositoryURL, commit, "Blocked build queued again.")
+	}
+	return retried, err
+}
+
+func (q pipelineValidatingQueue) DismissBlockedBuild(ctx context.Context, repositoryURL, commit string) (bool, error) {
+	dismissed, err := q.Store.DismissBlockedBuild(ctx, repositoryURL, commit)
+	if dismissed {
+		q.record(ctx, repositoryURL, commit, "Blocked build dismissed.")
+	}
+	return dismissed, err
+}
+
+func (q pipelineValidatingQueue) CancelBuilds(ctx context.Context) (int, error) {
+	cancelled, err := q.Store.CancelBuilds(ctx)
+	if cancelled > 0 {
+		q.activity.Record(ctx, activity.Event{Component: activity.Queue, Message: fmt.Sprintf("All builds cancelled on request: %d.", cancelled)})
+	}
+	return cancelled, err
+}
+
+func (q pipelineValidatingQueue) record(ctx context.Context, repositoryURL, commit, message string) {
+	if q.activity == nil {
+		return
+	}
+	event := activity.Event{Component: activity.Queue, Repository: repositoryURL, Commit: commit, Message: message}
+	// Only the job's number is missing when this fails or it has ended already.
+	if job, found, err := q.Store.ActiveBuild(ctx, repositoryURL, commit); err == nil && found {
+		event.Job = job.ID
+	}
+	q.activity.Record(ctx, event)
 }

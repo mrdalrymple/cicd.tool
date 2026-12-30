@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"time"
 
+	"app/internal/activity"
 	"app/internal/build"
 	"app/internal/config"
 	"app/internal/execution"
@@ -83,7 +83,7 @@ func (c componentCheck) run(ctx context.Context, reporter string) build.Componen
 			if result.State == "" {
 				result.State = build.ComponentOffline
 			}
-			result.Detail = withoutURLCredentials(err.Error())
+			result.Detail = activity.WithoutCredentials(err.Error())
 		}
 	}
 	result.CheckedAt = time.Now()
@@ -143,7 +143,7 @@ func controlRepoReporter(store componentStore, repository syncedRepository, stal
 			State: build.ComponentOnline, CheckedAt: time.Now(), StaleAfter: staleAfter()}
 		if syncErr != nil {
 			health.State = build.ComponentOffline
-			health.Detail = "The last sync failed, so the version shown here stays in use: " + withoutURLCredentials(syncErr.Error())
+			health.Detail = "The last sync failed, so the version shown here stays in use: " + activity.WithoutCredentials(syncErr.Error())
 		}
 		if remote, err := repository.RemoteURL(ctx); err == nil {
 			health.Summary, health.URL = sourcelink.Repository(remote)
@@ -169,10 +169,4 @@ func controlRepoStaleAfter(options *serveOptions) time.Duration {
 		return 0
 	}
 	return 2*interval + time.Minute
-}
-
-var urlCredentials = regexp.MustCompile(`://[^/@\s]+@`)
-
-func withoutURLCredentials(text string) string {
-	return urlCredentials.ReplaceAllString(text, "://")
 }

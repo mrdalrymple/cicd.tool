@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"app/internal/activity"
 	"app/internal/build"
 )
 
@@ -101,7 +102,7 @@ func TestSlowAndBrokenRepositoriesDoNotHoldUpOthers(t *testing.T) {
 		git := &fakeGit{slow: map[string]time.Duration{all[0]: 150 * time.Minute}, broken: map[string]bool{all[1]: true}}
 		var log lockedLog
 		poller := newPoller(store, git, &recordingQueue{})
-		poller.Log = &log
+		poller.Activity = activity.New(nil, &log, "test")
 		done := make(chan error)
 		go func() { done <- poller.Run(ctx) }()
 		time.Sleep(2*time.Hour + time.Minute)
@@ -118,7 +119,7 @@ func TestSlowAndBrokenRepositoriesDoNotHoldUpOthers(t *testing.T) {
 				t.Errorf("%s was checked %d times, want once at the start and once an hour", url, counts[url])
 			}
 		}
-		if got := strings.Count(log.String(), "Could not check "+all[1]+": unreachable"); got != 3 {
+		if got := strings.Count(log.String(), all[1]+": Could not check: unreachable"); got != 3 {
 			t.Errorf("the failure was reported %d times: %s", got, &log)
 		}
 		stop()
@@ -207,7 +208,7 @@ func TestChecksThatCannotKeepUpSaySo(t *testing.T) {
 		var log lockedLog
 		git := &fakeGit{takes: 30 * time.Second} // 5 minutes for a round
 		poller := newPoller(store, git, &recordingQueue{})
-		poller.Interval, poller.Log = time.Minute, &log
+		poller.Interval, poller.Activity = time.Minute, activity.New(nil, &log, "test")
 		done := make(chan error)
 		go func() { done <- poller.Run(ctx) }()
 		time.Sleep(20 * time.Minute)
@@ -249,7 +250,7 @@ func TestTheControlRepoIsSyncedOncePerInterval(t *testing.T) {
 		registered := 0
 		poller := newPoller(store, &fakeGit{}, &recordingQueue{})
 		poller.ControlRepo = &fakeControlRepo{head: "before-sha", syncHead: "after-sha"}
-		poller.Log, poller.Register = &log, func(context.Context) error { registered++; return nil }
+		poller.Activity, poller.Register = activity.New(nil, &log, "test"), func(context.Context) error { registered++; return nil }
 		done := make(chan error)
 		go func() { done <- poller.Run(ctx) }()
 		time.Sleep(2*time.Hour + time.Minute)

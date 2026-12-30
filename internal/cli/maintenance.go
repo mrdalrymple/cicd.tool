@@ -51,6 +51,7 @@ func (m maintenance) tasks() []cleanupTask {
 		{config.CleanupCredentialAudit, m.credentialAudit},
 		{config.CleanupReliability, m.reliabilitySummary},
 		{config.CleanupOperational, m.operational},
+		{config.CleanupActivity, m.activity},
 		{config.CleanupStageImages, m.stageImages},
 	}
 }
@@ -132,6 +133,33 @@ func (m maintenance) operational(ctx context.Context, now time.Time) (string, er
 		pruned.Events, pruned.Workers, pruned.QueueJobs, pruned.Deliveries), nil
 }
 
+func (m maintenance) activity(ctx context.Context, now time.Time) (string, error) {
+	kept := m.cfg.ActivityKept()
+	if kept == 0 {
+		return "kept forever (activity_retention is never).", nil
+	}
+	removed, err := m.store.PruneActivity(ctx, now.Add(-kept))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("removed %d events older than %d hours.", removed, int(kept.Hours())), nil
+}
+
+// activityCleanupInterval is how often old activity is removed. It is kept for
+// hours by default, so once a day would be too rare.
+const activityCleanupInterval = time.Hour
+
+// cleanUpActivity removes old activity between the regular cleanups. Only a
+// failure is reported.
+func (m maintenance) cleanUpActivity(ctx context.Context) {
+	if m.cfg.Maintenance.IsExternal(config.CleanupActivity) {
+		return
+	}
+	if _, err := m.activity(ctx, m.now()); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(m.out, "[maintenance] %s: cleanup failed: %v\n", config.CleanupActivity, err)
+	}
+}
+
 // stageImages removes the images no build has used for a while. It only touches
 // references this workspace's builds recorded, because on a PC the engine also
 // holds the user's own images; labels would not do, since an image built FROM a
@@ -196,12 +224,17 @@ func runMaintenanceService(ctx context.Context, m maintenance) error {
 	fmt.Fprintf(m.out, "[maintenance] Cleaning up data past its retention now and every %s.\n", every)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
+	activity := time.NewTicker(activityCleanupInterval)
+	defer activity.Stop()
+	_ = m.runOnce(ctx) // each failure is already reported, and retried next time
 	for {
-		_ = m.runOnce(ctx) // each failure is already reported, and retried next time
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-activity.C:
+			m.cleanUpActivity(ctx)
 		case <-ticker.C:
+			_ = m.runOnce(ctx)
 		}
 	}
 }
@@ -213,7 +246,7 @@ func printMaintenanceUsage(out io.Writer) {
 Clean up data past its retention once, then exit: build history
 (artifact_retention_days), the credential audit (credential_audit), the
 reliability summary (reliability.retention_days), operational records
-(operational) and stage images in the local Docker engine that no build has
+(operational), the Activity page's events (activity_retention) and stage images in the local Docker engine that no build has
 used for a while (docker.unused_image_days). Kinds listed in maintenance.external in config.yaml are skipped, for organizations
 that clean them up themselves. The exit status is non-zero if any kind failed.
 

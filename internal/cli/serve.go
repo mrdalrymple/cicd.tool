@@ -7,17 +7,20 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"app/internal/activity"
 	"app/internal/artifact"
 	"app/internal/build"
 	"app/internal/buildworker"
@@ -106,6 +109,18 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 		defer store.Close()
 	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("read the host name: %w", err)
+	}
+	// A nil store in the interface would not compare equal to nil.
+	var activityStore activity.Store
+	if store != nil {
+		activityStore = store
+	}
+	// It is closed before the store.
+	log := activity.New(activityStore, out, hostname)
+	defer log.Close()
 
 	needsControlRepo := options.components["ui"] || options.components["packages"] ||
 		options.components["webhook"] || options.components["poll"] || options.components["worker"]
@@ -114,7 +129,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return fmt.Errorf("control repo is not configured; set "+product.EnvControlRepoURL+" or --control-repo-url (or "+
 				product.EnvControlRepo+" for an existing checkout), or include the ui component to set it up in the browser at %s", options.addr)
 		}
-		return serveSetupThenAll(ctx, options, cfg, store, lookup, authToken, out, live)
+		return serveSetupThenAll(ctx, options, cfg, store, lookup, authToken, out, live, log)
 	}
 	switch {
 	case cfg.ControlRepoURL != "" && needsControlRepo:
@@ -131,7 +146,7 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return err
 		}
 	}
-	plan, err := prepareServe(options, cfg, store, workspacePath, lookup, authToken, out, live)
+	plan, err := prepareServe(options, cfg, store, workspacePath, lookup, authToken, out, live, log)
 	if err != nil {
 		return err
 	}
@@ -141,7 +156,19 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 			return runHTTPServer(ctx, options.addr, web.StripBasePath(options.basePath, plan.mux))
 		}}, runners...)
 	}
+	defer recordRunning(log, options)()
 	return runServeRunners(ctx, runners)
+}
+
+// recordRunning records that this server started, and returns what records
+// that it stopped.
+func recordRunning(log *activity.Log, options *serveOptions) (stopped func()) {
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(options.components)), func(name string) bool { return !options.components[name] })
+	record := func(message string) {
+		log.Record(context.Background(), activity.Event{Component: activity.Server, Message: message})
+	}
+	record(fmt.Sprintf("Started version %s with %s.", product.BuildDescription(), strings.Join(names, ", ")))
+	return func() { record("Stopped.") }
 }
 
 // serveSetupThenAll serves the setup page until a control repo is set, then
@@ -155,6 +182,7 @@ func serveSetupThenAll(
 	authToken string,
 	out io.Writer,
 	live *liveLine,
+	log *activity.Log,
 ) error {
 	workspace := unconfigured.Workspace
 	setup, err := newControlRepoSetup(workspace, authToken, out)
@@ -185,11 +213,12 @@ func serveSetupThenAll(
 				return err
 			}
 			cfg.OverrideControlRepoURL(options.controlRepoURL)
-			plan, err := prepareServe(options, cfg, store, workspace, lookup, authToken, out, live)
+			plan, err := prepareServe(options, cfg, store, workspace, lookup, authToken, out, live, log)
 			if err != nil {
 				return err
 			}
 			handler.set(plan.mux)
+			defer recordRunning(log, options)()
 			return runServeRunners(ctx, plan.runners)
 		},
 	})
@@ -225,6 +254,7 @@ func prepareServe(
 	authToken string,
 	out io.Writer,
 	live *liveLine,
+	log *activity.Log,
 ) (servePlan, error) {
 	var err error
 	needsControlRepo := options.components["ui"] || options.components["packages"] ||
@@ -267,8 +297,8 @@ func prepareServe(
 	var repositoryGit *source.Git
 	var queue *pipelineValidatingQueue
 	if store != nil {
-		repositoryGit = newGit(workspace, credentialSettings, lookup, store, out)
-		queue = &pipelineValidatingQueue{Store: store, validator: repositoryGit}
+		repositoryGit = newGit(workspace, credentialSettings, lookup, store, out, log)
+		queue = &pipelineValidatingQueue{Store: store, validator: repositoryGit, activity: log}
 	}
 	registered := &registrar{control: controlRepository, store: store, out: out}
 	if store != nil && needsControlRepo {
@@ -295,7 +325,7 @@ func prepareServe(
 			},
 		}
 	}
-	plan := servePlan{mux: serveMux(options, cfg, store, queue, repositoryGit, controlRepository, releaser, workspace, lookup, authToken, registered, out)}
+	plan := servePlan{mux: serveMux(options, cfg, store, queue, repositoryGit, controlRepository, releaser, workspace, lookup, authToken, registered, out, log)}
 	if releaser != nil {
 		plan.runners = append(plan.runners, releaser.Run)
 	}
@@ -331,7 +361,7 @@ func prepareServe(
 			Queue:       queue,
 			Interval:    interval,
 			QueueLimit:  queueLimit(cfg),
-			Log:         out,
+			Activity:    log,
 			Status:      live.Status,
 			Register:    registered.Register,
 			OnChecked:   releaser.Checked,
@@ -365,7 +395,7 @@ func prepareServe(
 			return servePlan{}, err
 		}
 		plan.runners = append(plan.runners, func(ctx context.Context) error {
-			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg, images, lookup, out)
+			return runWorkerService(ctx, store, workspace, hostname, concurrency, cfg, images, lookup, out, log)
 		})
 	}
 	if options.components["maintenance"] {
@@ -540,6 +570,7 @@ func serveMux(
 	authToken string,
 	registered *registrar,
 	out io.Writer,
+	log *activity.Log,
 ) http.Handler {
 	var control reliabilitySource
 	if controlRepository != nil {
@@ -611,6 +642,7 @@ func serveMux(
 			Secret: options.webhookSecret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
 			ControlRepo: controlRepository, OnTag: releaser.Pushed,
 			OnControlRepoSync: registered.Register,
+			Activity:          log,
 		}
 	}
 	return composeServeMux(options, uiHandler, packagesHandler, status, webhookHandler)
@@ -754,8 +786,9 @@ func runWorkerService(
 	images controlSettings,
 	lookup config.LookupEnv,
 	out io.Writer,
+	log *activity.Log,
 ) error {
-	service := newBuildService(cfg, workspace, store, images, lookup, out, "[worker]")
+	service := newBuildService(cfg, workspace, store, images, lookup, out, "[worker]", log)
 	fmt.Fprintf(out, "[worker] Build worker started with concurrency %d; waiting for database queue jobs.\n", concurrency)
 	var workers sync.WaitGroup
 	workers.Add(1)
@@ -794,17 +827,22 @@ func runWorkerService(
 				Executor: service,
 				OnReadiness: func(err error) {
 					logWorkerReadiness(out, workerID, err)
+					ready := activity.Event{Component: activity.Worker, Message: "Worker " + workerID + " can run builds."}
+					if err != nil {
+						ready.Problem, ready.Message = true, "Worker "+workerID+" cannot run builds: "+err.Error()
+					}
+					log.Save(ctx, ready)
 					if err != nil {
 						health.set(build.WorkerStateUnavailable, err.Error())
 					} else {
 						health.set(build.WorkerStateReady, "")
 					}
 				},
-				OnBuildFailure: func(job localdata.BuildJob, err error) {
-					fmt.Fprintf(out, "[worker] Build queue job %d failed: %v\n", job.ID, err)
+				OnBuildStart: func(job localdata.BuildJob) {
+					log.Record(ctx, buildEvent(job, build.Run{}, fmt.Sprintf("Worker %s started job %d.", workerID, job.ID)))
 				},
-				OnBuildBlocked: func(job localdata.BuildJob, err error) {
-					fmt.Fprintf(out, "[worker] Build queue job %d is blocked; retry it from the Builds page.\n[worker]   %v\n", job.ID, err)
+				OnBuildEnd: func(job localdata.BuildJob, end buildworker.BuildEnd, run build.Run, err error) {
+					log.Record(ctx, buildEndEvent(job, end, run, err))
 				},
 			}
 			for ctx.Err() == nil {
@@ -824,6 +862,42 @@ func runWorkerService(
 	workers.Wait()
 	fmt.Fprintln(out, "[worker] Build worker stopped.")
 	return ctx.Err()
+}
+
+func buildEvent(job localdata.BuildJob, run build.Run, message string) activity.Event {
+	return activity.Event{Component: activity.Worker, Repository: job.Request.RepositoryURL, Commit: job.Request.Commit,
+		Job: job.ID, Run: run.ID, Message: message}
+}
+
+// buildEndEvent says how a job ended. Why the steps of a build failed is only
+// summarized, because their output may hold anything; the build page has it.
+func buildEndEvent(job localdata.BuildJob, end buildworker.BuildEnd, run build.Run, err error) activity.Event {
+	message := fmt.Sprintf("Job %d ", job.ID)
+	why := ""
+	if run.Failure != nil {
+		why = run.Failure.Summary()
+	} else if err != nil {
+		why = err.Error()
+	}
+	problem := false
+	switch end {
+	case buildworker.BuildReturned:
+		message += "went back to the queue, because this server stops."
+	case buildworker.BuildLost:
+		problem = true
+		message += "is no longer held by this worker: " + why
+	case buildworker.BuildBlocked:
+		problem = true
+		message += "is blocked; retry it from the Builds page: " + why
+	case buildworker.BuildFailed:
+		problem = true
+		message += "failed: " + why
+	default:
+		message += string(end) + "."
+	}
+	event := buildEvent(job, run, message)
+	event.Problem = problem
+	return event
 }
 
 // detachedCleanupInterval is how often a server looks for stages that were left
