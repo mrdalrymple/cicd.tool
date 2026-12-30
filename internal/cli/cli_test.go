@@ -183,6 +183,8 @@ func TestServeMuxMountsStatusAndWebhookAlongsideUI(t *testing.T) {
 		"/api/repositories": "ui:/api/repositories",
 		"/status":           "status:/status",
 		"/api/status":       "status:/api/status",
+		"/activity":         "status:/activity",
+		"/api/activity":     "status:/api/activity",
 		"/healthz":          "ui:/healthz",
 		"/info/":            "ui:/info/",
 		"/github/webhook":   "webhook",

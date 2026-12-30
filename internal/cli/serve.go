@@ -659,16 +659,17 @@ func statusHandler(
 	showReliability func() bool,
 ) http.Handler {
 	var reporter web.OperationalReporter
+	var events web.ActivityReader
 	// A nil store in the interface would not compare equal to nil.
 	if options.statusSurface != web.StatusPage && store != nil {
-		reporter = store
+		reporter, events = store, store
 	}
 	apiToken := ""
 	if options.statusAPITokenEnv != "" {
 		apiToken = env(lookup, options.statusAPITokenEnv)
 	}
 	return web.StatusHandler{
-		Surface: options.statusSurface, Operations: reporter, QueueLimit: queueLimit(cfg),
+		Surface: options.statusSurface, Operations: reporter, Activity: events, Cache: web.NewResponseCache(time.Second), QueueLimit: queueLimit(cfg),
 		AuthToken: authToken, BasePath: options.basePath, UpstreamURL: options.statusAPIURL, UpstreamToken: apiToken,
 		ShowNavigation:  options.components["ui"] && options.statusSurface != web.StatusAPI,
 		ShowCredentials: credentialsShown,
@@ -685,8 +686,9 @@ func composeServeMux(
 ) http.Handler {
 	mux := http.NewServeMux()
 	if statusHandler != nil {
-		mux.Handle(web.StatusPath, statusHandler)
-		mux.Handle(web.StatusAPIPath, statusHandler)
+		for _, path := range []string{web.StatusPath, web.StatusAPIPath, web.ActivityPath, web.ActivityAPIPath} {
+			mux.Handle(path, statusHandler)
+		}
 		// On its own, the status component also answers the health check.
 		if uiHandler == nil && packagesHandler == nil {
 			mux.Handle("/healthz", statusHandler)

@@ -29,6 +29,9 @@ var packagesTemplate string
 //go:embed assets/credentials.html
 var credentialsTemplate string
 
+//go:embed assets/activity.html
+var activityTemplate string
+
 //go:embed assets/app.js
 var scriptTemplate string
 
@@ -55,6 +58,7 @@ var (
 	runPage         = productPlaceholders.Replace(runTemplate)
 	packagesPage    = productPlaceholders.Replace(packagesTemplate)
 	credentialsPage = productPlaceholders.Replace(credentialsTemplate)
+	activityPage    = productPlaceholders.Replace(activityTemplate)
 	sharedScript    = productPlaceholders.Replace(scriptTemplate)
 	sharedStyle     = productPlaceholders.Replace(styleTemplate)
 )
@@ -115,11 +119,19 @@ func (h Handler) serveRepository(writer http.ResponseWriter, request *http.Reque
 }
 
 func (h Handler) servePage(writer http.ResponseWriter, page, active string) {
-	head, tail, _ := strings.Cut(withBasePath(page, h.BasePath), navigationMarker)
+	writePage(writer, page, active, navigationTabs{
+		status: h.ShowStatus, credentials: h.Credentials != nil || h.ShowCredentials,
+		reliability: h.reliabilityShown(), basePath: h.BasePath,
+	})
+}
+
+// writePage writes a page with the tab bar in its place.
+func writePage(writer http.ResponseWriter, page, active string, tabs navigationTabs) {
+	head, tail, _ := strings.Cut(withBasePath(page, tabs.basePath), navigationMarker)
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(head))
-	h.writeNavigation(writer, active)
+	writeNavigation(writer, active, tabs)
 	_, _ = writer.Write([]byte(tail))
 }
 
@@ -131,17 +143,13 @@ func navigationLink(writer http.ResponseWriter, href, label string, current bool
 	_, _ = writer.Write([]byte(">" + label + "</a>\n"))
 }
 
-func (h Handler) writeNavigation(writer http.ResponseWriter, active string) {
-	writeNavigation(writer, active, navigationTabs{
-		status: h.ShowStatus, credentials: h.Credentials != nil || h.ShowCredentials,
-		reliability: h.reliabilityShown(), basePath: h.BasePath,
-	})
-}
-
 // navigationTabs says which optional tabs a server shows: only those of pages
 // it serves.
 type navigationTabs struct {
 	status, credentials, reliability bool
+	// statusOnly leaves out all but the status component's own tabs, on a
+	// server without the other pages.
+	statusOnly bool
 	// basePath precedes every link.
 	basePath string
 }
@@ -150,21 +158,26 @@ type navigationTabs struct {
 func writeNavigation(writer http.ResponseWriter, active string, tabs navigationTabs) {
 	_, _ = writer.Write([]byte(`<nav class="serve-tabs" aria-label="Primary navigation">
 `))
-	navigationLink(writer, tabs.basePath+"/", "Builds", active == "builds")
-	navigationLink(writer, tabs.basePath+"/packages", "Packages", active == "packages")
-	if tabs.reliability {
+	if !tabs.statusOnly {
+		navigationLink(writer, tabs.basePath+"/", "Builds", active == "builds")
+		navigationLink(writer, tabs.basePath+"/packages", "Packages", active == "packages")
+	}
+	if tabs.reliability && !tabs.statusOnly {
 		navigationLink(writer, tabs.basePath+"/reliability", "Reliability", active == "reliability")
 	}
-	if tabs.credentials {
+	if tabs.credentials && !tabs.statusOnly {
 		navigationLink(writer, tabs.basePath+"/credentials", "Credentials", active == "credentials")
 	}
-	navigationLink(writer, tabs.basePath+"/api/docs", "API", active == "api")
+	if !tabs.statusOnly {
+		navigationLink(writer, tabs.basePath+"/api/docs", "API", active == "api")
+	}
 	if tabs.status {
+		navigationLink(writer, tabs.basePath+ActivityPath, "Activity", active == "activity")
 		navigationLink(writer, tabs.basePath+StatusPath, "Status", active == "status")
 	}
 	_, _ = writer.Write([]byte(`<style>
 html{overflow-y:scroll}body{max-width:1250px;margin:2rem auto;padding:0 1rem}
-.serve-tabs{display:flex;gap:1rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}
+.serve-tabs{display:flex;flex-wrap:wrap;gap:0 1rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}
 .serve-tabs a{padding:.5rem .25rem;color:inherit;text-decoration:none}
 .serve-tabs a[aria-current=page]{border-bottom:3px solid #2463a6;font-weight:600}
 </style></nav>`))

@@ -33,6 +33,28 @@
         }
       }
     },
+    "/api/activity": {
+      "get": {
+        "tags": ["Status"], "summary": "What the system did, oldest event first", "operationId": "listActivity",
+        "description": "Served by the status component. Without after or before, the newest events are returned. To follow, ask again with after set to the next value of the last answer. A page-only status server (--status-surface page) proxies this from another server's API.",
+        "x-used-by-ui": true,
+        "parameters": [
+          {"name": "after", "in": "query", "description": "Only events after this ID.", "schema": {"type": "integer", "minimum": 1}},
+          {"name": "before", "in": "query", "description": "Only events before this ID.", "schema": {"type": "integer", "minimum": 1}},
+          {"name": "component", "in": "query", "schema": {"type": "string"}},
+          {"name": "instance", "in": "query", "schema": {"type": "string"}},
+          {"name": "repository", "in": "query", "description": "A part of the repository's URL.", "schema": {"type": "string"}},
+          {"name": "problems", "in": "query", "description": "1 returns only problems.", "schema": {"type": "string", "enum": ["1"]}},
+          {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 500}}
+        ],
+        "responses": {
+          "200": {"description": "The events.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Activity"}}}},
+          "400": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "501": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/api/reliability/settings": {
       "get": {
         "tags": ["Reliability"], "summary": "Effective reliability summary settings and the oldest day held", "operationId": "getReliabilitySettings",
@@ -374,6 +396,19 @@
       "Error": {"description": "Error; the body is a plain-text message.", "content": {"text/plain": {"schema": {"type": "string"}}}}
     },
     "schemas": {
+      "Activity": {
+        "type": "object",
+        "properties": {
+          "events": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "integer"}, "at": {"type": "string", "format": "date-time"}, "component": {"type": "string"},
+            "instance": {"type": "string"}, "problem": {"type": "boolean"}, "repository": {"type": "string"}, "repository_id": {"type": "string"},
+            "commit": {"type": "string"}, "job": {"type": "integer"}, "run": {"type": "string"}, "message": {"type": "string"}}}},
+          "more": {"type": "boolean", "description": "Further events match: newer ones with after, older ones otherwise."},
+          "next": {"type": "integer", "description": "The value of after for the events that follow."},
+          "components": {"type": "array", "items": {"type": "string"}},
+          "instances": {"type": "array", "items": {"type": "string"}}
+        }
+      },
       "Status": {"type": "object", "properties": {
         "window_start": {"type": "string", "format": "date-time"}, "queue": {"$ref": "#/components/schemas/QueueStats"},
         "queue_limit": {"type": "integer"},

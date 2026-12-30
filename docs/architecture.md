@@ -35,6 +35,8 @@ Keep destructive build-history cleanup in the administrator CLI rather than the 
 
 ## Live page updates
 
+**Activity.** `internal/activity` records what the system does as events. `activity.Log` prints an event and hands it to one background writer, so no caller waits for the database; when its buffer is full or a save fails, events are dropped and the console says so. `serve` creates one Log per process and closes it, saving what is left, before the database. Packages take a `*activity.Log`, and a nil one records nothing. What a clone or fetch is for travels in the context (`activity.NeededBy`), so the Git adapter needs no knowledge of its callers. The events are in the shared `activity` table; the page follows it by ID (`after`), and an answer's `next` is read before the events, so that nothing added meanwhile is skipped. That relies on IDs becoming visible in order, which SQLite's single writer gives; a PostgreSQL store will need its own answer to it. The older `events` table still holds only the control repo's updates, for the Status page.
+
 Pages poll; the server does not push. The UI and the workers may be separate processes that share only the database, so a push channel would have to poll it too. `web.ResponseCache` answers every watcher of an address from one copy for a second, with an ETag so that an unchanged copy costs a 304. Database reads therefore grow with the number of builds being watched, not with the number of watchers. Live log streaming is deferred; it should fetch appended output rather than rewrite or resend whole logs.
 
 ## Package pages

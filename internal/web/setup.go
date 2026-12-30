@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"app/internal/product"
@@ -47,7 +48,7 @@ type SetupHandler struct {
 
 func (h SetupHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	path := request.URL.Path
-	if h.Status != nil && (path == StatusPath || path == StatusAPIPath) {
+	if h.Status != nil && slices.Contains(statusPaths, path) {
 		h.Status.ServeHTTP(writer, request)
 		return
 	}

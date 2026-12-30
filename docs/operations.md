@@ -179,7 +179,7 @@ Without `images.push`, a host in `prefix` only affects the name, and images stay
 | --- | --- |
 | `ui` | The Builds web UI and its API. |
 | `packages` | The Packages pages, their API, and downloads. |
-| `status` | The Status page (`/status`) and its API (`/api/status`): how the server is doing. |
+| `status` | The Status page (`/status`): how the server is doing. The Activity page (`/activity`): what it is doing. And their APIs (`/api/status`, `/api/activity`). |
 | `webhook` | GitHub push webhook listener. |
 | `poll` | Checks the registered repositories for changes regularly. `webhook` does so too, less often. |
 | `worker` | Claims queued jobs and runs pipelines. |
@@ -187,10 +187,10 @@ Without `images.push`, a host in `prefix` only affects the name, and images stay
 
 With no component names, `serve` starts everything available. Naming one or more starts exactly those, for example `.\dev.ps1 serve ui packages status`. Run `cicd serve --help` for every option.
 
-- **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, packages at `/packages` and `/api/packages`, the Status page at `/status` (its API at `/api/status`), the Reliability tab at `/reliability` (served by `ui`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
+- **Addresses:** all HTTP components share `--addr` (default `127.0.0.1:8080`). The UI is at `/`, packages at `/packages` and `/api/packages`, the Status page at `/status` (its API at `/api/status`), the Activity page at `/activity` (its API at `/api/activity`), the Reliability tab at `/reliability` (served by `ui`), and the webhook at `/github/webhook`. When both UIs run, each page has tabs linking to the other.
 - **Packages on its own:** the other components' pages link to `/packages`, so name `packages` along with `ui` (`serve ui packages`) unless a proxy sends `/packages` and `/api/packages` to another process. `ui` alone answers 404 there.
 - **A separate packages pod:** run `serve packages --addr 0.0.0.0:8080`, with `CICD_CONTROL_REPO` and the same workspace as the other processes, and probe `/healthz`. Listening beyond loopback publishes every package to whoever can reach it, so put it behind a proxy that provides TLS and authentication; if `CICD_AUTH_TOKEN` is set, the proxy and the probe must send it as a bearer token. It currently has to be on the same machine or node, sharing the workspace volume: the database is SQLite, which must not be shared over a network. It reads the control repo when it starts, so restart it after changing `package_storage` unless it shares the checkout. Set `package_storage.max_conversions` in its `config.yaml` for a pod with its own CPU limit if a quarter of it is too few.
-- **Status variants:** `status` serves its page and API by default. `--status-surface api` serves only the API. `--status-surface page --status-api-url https://host/api/status` serves only the page and proxies its API requests to that server. On its own, `status` also answers `/healthz`.
+- **Status variants:** `status` serves its page and API by default. `--status-surface api` serves only the API. `--status-surface page --status-api-url https://host/api/status` serves only the pages and proxies their API requests to that server. On its own, `status` also answers `/healthz`.
 - **Protected upstream:** give `--status-api-token-env ENV_NAME`; the named environment variable supplies the server-side bearer token. The upstream must use HTTPS, and `CICD_AUTH_TOKEN` must be set to protect the proxy.
 - **Webhook secret:** name the secret under `internal_credentials.webhook_secret` in the control repo (see Credentials) to enable webhooks in the default mode. Without it the default mode warns and skips the webhook while everything else continues. Naming `webhook` explicitly without a secret is an error.
 - **Workspace:** pass `--workspace C:\cicd-data` to use a workspace other than `CICD_WORKSPACE`.
@@ -202,7 +202,7 @@ The **standalone image** runs the whole server in one container: every `serve` c
 - **It must run privileged.** The engine inside the container needs it (`--privileged`, or `securityContext.privileged: true`). Everything in the container runs as root, so a privileged container is as powerful as root on the host: run it only on a host or node you trust with the builds it runs.
 - **Linux stages only.** A pipeline with a Windows stage fails with a message saying so.
 - **Two volumes:** `/workspace` holds the database, packages, artifacts, credentials and the control repo checkout; `/var/lib/docker` holds the inner engine's images and build cache. Without the second one, every restart pulls and builds stage images again.
-- **Port 8080, no login.** The server listens on `0.0.0.0:8080` and has no login of its own. Without `CICD_AUTH_TOKEN`, anyone who reaches the port can use it. With the token set, every request except the Status page (pages, the setup page, assets and `/healthz` included) needs an `Authorization: Bearer` header, which a browser does not send by itself. Either way, put the container behind a proxy that provides TLS and authentication (and, with the token, adds the header) before exposing it. The image's health check calls `/healthz` and sends the token when one is set.
+- **Port 8080, no login.** The server listens on `0.0.0.0:8080` and has no login of its own. Without `CICD_AUTH_TOKEN`, anyone who reaches the port can use it. With the token set, every request except the Status and Activity pages (pages, the setup page, assets and `/healthz` included) needs an `Authorization: Bearer` header, which a browser does not send by itself. Either way, put the container behind a proxy that provides TLS and authentication (and, with the token, adds the header) before exposing it. The image's health check calls `/healthz` and sends the token when one is set.
 - **The control repo:** set `CICD_CONTROL_REPO_URL`, or start without it and open the server in a browser: the setup page asks for the URL and the setup code printed in the log (`docker logs` or `kubectl logs`). See [Control repo](#control-repo). Only public repositories work without further setup; for private ones, mount Git credentials (for example a `.git-credentials` file and a `.gitconfig` that names the `store` helper, under `/root`; not yet tried).
 - **Stopping:** `docker stop` and pod termination stop the server cleanly; see [Stopping and upgrading](#stopping-and-upgrading) for what happens to running builds. If the server or the engine exits, the container exits (non-zero if the engine died), so the restart policy brings both back.
 
@@ -830,7 +830,7 @@ cicd -w <workspace> promote <run-id> production
 
 ## Data cleanup
 
-Data past its retention is cleaned up only by the `maintenance` component, which `cicd serve` with no component names includes, so a single-user setup needs nothing more. It cleans up when it starts and then every `maintenance.interval` (default `24h`), and logs one `[maintenance]` line per kind of data. A failed kind is logged and tried again next time. Other commands, including startup, never clean up.
+Data past its retention is cleaned up only by the `maintenance` component, which `cicd serve` with no component names includes, so a single-user setup needs nothing more. It cleans up when it starts and then every `maintenance.interval` (default `24h`), and logs one `[maintenance]` line per kind of data. Activity is also cleaned up every hour in between, without a line. A failed kind is logged and tried again next time. Other commands, including startup, never clean up.
 
 | Kind | Retention setting | Default |
 | --- | --- | --- |
@@ -838,6 +838,7 @@ Data past its retention is cleaned up only by the `maintenance` component, which
 | `credential_audit`: change events, routine resolves and their daily rollups | `credential_audit` (see [Credentials](#credentials)) | 365 / 30 days |
 | `reliability`: the daily counts of the [reliability summary](#reliability-summary) | `reliability.retention_days` | 180 days |
 | `operational`: control-repo update events; health rows of workers and components that are no longer checked; finished queue jobs and webhook delivery IDs | `operational.events_days`, `worker_days`, `queue_days` | 90 / 7 / 30 days |
+| `activity`: the events on the [Activity page](#activity) | `activity_retention` | 6 hours |
 | `stage_images`: stage images in the local Docker engine that no build has used for a while | `docker.unused_image_days` | 30 days |
 
 **Stage images.** Every build records the images it uses, and cleanup removes the names no build has used for `docker.unused_image_days`; a build that needs one again builds it again. Only names recorded in this workspace are ever removed, so your other images are safe, and so are stage images from before this was recorded: remove those yourself with `docker image rm`. Cleanup never starts Docker and never forces a removal. Images whose engine is not running, or that a container still uses, are tried again next time. Copies in a registry are not touched; set retention there. Run maintenance on the machine whose engine builds the images: elsewhere there is nothing for it to remove.
@@ -852,11 +853,12 @@ An organization that cleans up data with its own tooling can turn off any kind h
 # config.yaml
 maintenance:
   interval: 24h                     # a Go duration, at least 1m
-  external: [build_history]         # build_history, credential_audit, reliability, operational, stage_images
+  external: [build_history]         # build_history, credential_audit, reliability, operational, activity, stage_images
 operational:                        # each a positive number of days, or never
   events_days: 90
   worker_days: 7
   queue_days: 30
+activity_retention: 6h              # hours or days, such as 12h or 7d, or never
 docker:
   unused_image_days: 30             # a positive number of days, or never
 ```
@@ -870,6 +872,7 @@ A kind listed in `external` is never deleted by this application; each run logs 
 | `reliability` | `reliability_daily` | `day` (`YYYY-MM-DD`) |
 | `build_history` (files) | `<workspace>/artifacts/<run-id>/`, each run's stored stage outputs | the `runs` row's `started_at`; delete the directory with its run |
 | `operational` | `events`; `worker_health`; `build_queue` rows with status `succeeded`, `failed` or `cancelled`; `webhook_deliveries` | `occurred_at`; `last_seen_at`; `finished_at`; `received_at` (RFC 3339 text) |
+| `activity` | `activity` | `occurred_at` (RFC 3339 text) |
 
 Tooling that deletes `runs` rows should delete the run's artifacts directory too, or it stays on disk. Never delete a `runs` row without a `finished_at`, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them; the reliability summary keeps its counts. Published packages live in the package store, not the database, and are not part of any kind.
 
@@ -906,6 +909,28 @@ The Status tab (`serve status`, at `/status`) gives an out-of-the-box view of th
 **Offline** is a fault, with the error beside it. **Not available** is something this installation does not have, such as Windows containers on a Linux server; builds that need it are blocked. **No recent check** means that whatever checks the component has stopped. The checks never start or change anything. The registry that stage images are pushed to is not checked.
 
 The checks are shared through the workspace database, so separately running worker and status components report the same thing. When several machines run workers, each one's checks are shown. A worker counts as gone after 45 seconds without a check-in. `/api/status` also lists the individual workers.
+
+### Activity
+
+The Activity tab (`/activity`, part of the `status` component) shows what the system is doing as it happens:
+
+| Component | Events |
+| --- | --- |
+| `server` | An instance started, with its version and components, or stopped |
+| `webhook` | Each push that arrived, and why one was not handled |
+| `queue` | Builds and releases that were queued, or already were; blocked builds retried or dismissed; builds cancelled |
+| `git` | Clones and fetches: what for, how long they took, and failures |
+| `poll` | One line per round of checks, repositories that could not be checked, and control-repo updates |
+| `worker` | Builds started and how they ended, with a link to the build; workers that can or cannot run builds |
+
+- **Live:** the page asks for new events every two seconds while its tab is visible. It follows the end unless you scroll up, and **Pause** holds it still.
+- **Filters:** component, instance (the host name; on Kubernetes, the pod), a part of the repository's address, and only problems. The page's address keeps them, so a filtered view can be bookmarked. **Load older** goes back in time.
+- **Who can see it:** everyone who can open the Status page. There are no roles yet, and it shows every repository. To restrict it, run `status` as its own process and limit who can reach that address, or set `CICD_AUTH_TOKEN`.
+- **How long:** events are kept for `activity_retention` in `config.yaml`, 6 hours by default. Raise it before you need it (for example `activity_retention: 7d`): what was removed does not come back. The `maintenance` component removes older events every hour, so without that component they stay.
+- **Same as the console:** each event is also a line of the server's log, except that the log shows the rounds of checks and the workers' readiness in its own form. Other log lines, such as releases and cleanup, are not on the page yet.
+- **If saving fails,** builds and webhooks go on, and the log says that events are missing on the page.
+- **No secrets:** credentials are removed from error texts. A failed build shows only its stage, step and exit status; its page has the output. Requests with a wrong webhook signature are recorded at most once a minute, with a count.
+- **From the command line:** builds and refreshes started with commands such as `cicd run` are not recorded.
 
 The design favors useful built-in views with clean reporting boundaries. Future integrations, such as exporting operational data to Splunk, can build on these without delaying current features or requiring users to assemble a monitoring stack.
 

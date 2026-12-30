@@ -6,6 +6,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"app/internal/build"
@@ -32,11 +33,17 @@ const (
 	StatusAPIPath = "/api/status"
 )
 
-// StatusHandler serves the Status tab: how this server is doing (what is online,
+var statusPaths = []string{StatusPath, StatusAPIPath, ActivityPath, ActivityAPIPath}
+
+// StatusHandler serves the Activity tab and the Status tab: how this server is doing (what is online,
 // the queue, control-repo updates and build start patterns) and its API.
 type StatusHandler struct {
 	Surface    StatusSurface
 	Operations OperationalReporter
+	// Activity is nil on a page-only server, like Operations.
+	Activity ActivityReader
+	// Cache is optional; it is used for the activity, which pages poll.
+	Cache      *ResponseCache
 	QueueLimit int
 	AuthToken  string
 	// BasePath is as in Handler.
@@ -62,7 +69,8 @@ func (h StatusHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 		return
 	}
 	servesUI := surface != StatusAPI
-	if !(request.URL.Path == StatusPath && request.Method == http.MethodGet && servesUI) &&
+	isPage := request.URL.Path == StatusPath || request.URL.Path == ActivityPath
+	if !(isPage && request.Method == http.MethodGet && servesUI) &&
 		!authorized(request, h.AuthToken) {
 		writer.Header().Set("WWW-Authenticate", `Bearer`)
 		http.Error(writer, "authentication required", http.StatusUnauthorized)
@@ -72,13 +80,21 @@ func (h StatusHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 	case request.URL.Path == "/healthz" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 	case request.URL.Path == StatusPath && request.Method == http.MethodGet && servesUI:
-		serveStatusPage(writer, h.ShowNavigation, navigationTabs{status: true, credentials: h.ShowCredentials,
-			reliability: h.ShowReliability != nil && h.ShowReliability(), basePath: h.BasePath})
+		serveStatusPage(writer, h.tabs())
+	case request.URL.Path == ActivityPath && request.Method == http.MethodGet && servesUI:
+		h.serveActivityPage(writer)
+	case request.URL.Path == ActivityAPIPath && request.Method == http.MethodGet:
+		h.activity(writer, request)
 	case request.URL.Path == StatusAPIPath && request.Method == http.MethodGet:
 		h.status(writer, request)
 	default:
 		http.NotFound(writer, request)
 	}
+}
+
+func (h StatusHandler) tabs() navigationTabs {
+	return navigationTabs{status: true, statusOnly: !h.ShowNavigation, credentials: h.ShowCredentials,
+		reliability: h.ShowReliability != nil && h.ShowReliability(), basePath: h.BasePath}
 }
 
 func (h StatusHandler) status(writer http.ResponseWriter, request *http.Request) {
@@ -92,11 +108,22 @@ func (h StatusHandler) status(writer http.ResponseWriter, request *http.Request)
 		writeJSON(writer, http.StatusOK, stats)
 		return
 	}
+	h.proxy(writer, request, StatusAPIPath)
+}
+
+// proxy answers a page-only server's API request with the answer of the server
+// whose API it reads.
+func (h StatusHandler) proxy(writer http.ResponseWriter, request *http.Request, path string) {
 	if h.Surface != StatusPage || h.UpstreamURL == "" {
 		http.Error(writer, "operational reporting is not configured", http.StatusNotImplemented)
 		return
 	}
-	proxyRequest, err := http.NewRequestWithContext(request.Context(), http.MethodGet, h.UpstreamURL, nil)
+	// UpstreamURL names the status API; the other one is beside it.
+	upstream := strings.TrimSuffix(h.UpstreamURL, StatusAPIPath) + path
+	if request.URL.RawQuery != "" {
+		upstream += "?" + request.URL.RawQuery
+	}
+	proxyRequest, err := http.NewRequestWithContext(request.Context(), http.MethodGet, upstream, nil)
 	if err != nil {
 		http.Error(writer, fmt.Sprintf("create status API request: %v", err), http.StatusInternalServerError)
 		return
@@ -121,7 +148,7 @@ func (h StatusHandler) status(writer http.ResponseWriter, request *http.Request)
 	}
 }
 
-func serveStatusPage(writer http.ResponseWriter, showNavigation bool, tabs navigationTabs) {
+func serveStatusPage(writer http.ResponseWriter, tabs navigationTabs) {
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(`<!doctype html>
@@ -144,11 +171,9 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 .state-offline{color:#a00}
 </style></head>
 <body>`))
-	if showNavigation {
-		writeNavigation(writer, "status", tabs)
-	}
+	writeNavigation(writer, "status", tabs)
 	_, _ = fmt.Fprintf(writer, `<main><h1>Status</h1>
-<p>What is online, the build queue and recent control-repo updates. Times are in UTC.</p>
+<p>What is online, the build queue and recent control-repo updates. Times are in UTC. What is happening right now is on the <a href="`+tabs.basePath+ActivityPath+`">Activity</a> page.</p>
 <p id="version">Version: `+html.EscapeString(product.BuildDescription())+`</p>
 <p id="error" role="status"></p>
 <form id="auth-form" hidden>

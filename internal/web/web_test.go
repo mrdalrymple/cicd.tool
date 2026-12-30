@@ -557,6 +557,7 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 		"/api/builds":                     "post",
 		"/api/release-tags":               "get",
 		"/api/status":                     "get",
+		"/api/activity":                   "get",
 		"/api/scheduler/cancel":           "post",
 		"/api/reliability/settings":       "get",
 		"/api/reliability/build-failures": "get",
@@ -587,7 +588,7 @@ func TestHandlerServesOpenAPIAndAPIDocs(t *testing.T) {
 func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 	for name, page := range map[string]string{
 		"builds": indexPage, "repository": repositoryPage, "api": apiDocsPage, "run": runPage, "packages": packagesPage,
-		"credentials": credentialsPage, "setup": setupPage,
+		"credentials": credentialsPage, "setup": setupPage, "activity": activityPage,
 	} {
 		if strings.Contains(page, "max-width:1") || strings.Contains(page, "margin:2rem auto") {
 			t.Errorf("%s page sets its own body width; use the shared layout in writeNavigation", name)
@@ -603,7 +604,7 @@ func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 		}
 	}
 	response := httptest.NewRecorder()
-	serveStatusPage(response, true, navigationTabs{status: true})
+	serveStatusPage(response, navigationTabs{status: true})
 	body := response.Body.String()
 	if strings.Count(body, "max-width:1250px") != 1 {
 		t.Error("status page should get its width only from the shared layout")

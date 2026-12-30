@@ -125,7 +125,11 @@ func encodeResponse(ctx context.Context, produce func(context.Context) (any, err
 
 // writeShared answers a polled request from the shared copy of its response.
 func (h Handler) writeShared(writer http.ResponseWriter, request *http.Request, produce func(context.Context) (any, error)) {
-	body, etag, err := h.Cache.load(request.Context(), request.URL.RequestURI(), produce)
+	h.Cache.serve(writer, request, produce)
+}
+
+func (c *ResponseCache) serve(writer http.ResponseWriter, request *http.Request, produce func(context.Context) (any, error)) {
+	body, etag, err := c.load(request.Context(), request.URL.RequestURI(), produce)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if reported, ok := errors.AsType[httpError](err); ok {
