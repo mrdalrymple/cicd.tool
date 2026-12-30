@@ -81,6 +81,9 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			job_id INTEGER NOT NULL, run_id TEXT NOT NULL, message TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS activity_occurred_at ON activity(occurred_at)`,
+		`CREATE TABLE IF NOT EXISTS activity_running (
+			process TEXT PRIMARY KEY, seen_at_ms INTEGER NOT NULL, running_json TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS worker_health (
 			worker_id TEXT PRIMARY KEY, status TEXT NOT NULL, detail TEXT NOT NULL,
 			last_seen_at TEXT NOT NULL

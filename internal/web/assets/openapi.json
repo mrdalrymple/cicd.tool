@@ -35,7 +35,7 @@
     },
     "/api/activity": {
       "get": {
-        "tags": ["Status"], "summary": "What the system did, oldest event first", "operationId": "listActivity",
+        "tags": ["Status"], "summary": "What the system did, oldest event first, and what it is doing", "operationId": "listActivity",
         "description": "Served by the status component. Without after or before, the newest events are returned. To follow, ask again with after set to the next value of the last answer. A page-only status server (--status-surface page) proxies this from another server's API.",
         "x-used-by-ui": true,
         "parameters": [
@@ -406,6 +406,10 @@
             "commit": {"type": "string"}, "commit_url": {"type": "string"}, "job": {"type": "integer"}, "run": {"type": "string"}, "message": {"type": "string"}}}},
           "more": {"type": "boolean", "description": "Further events match: newer ones with after, older ones otherwise."},
           "next": {"type": "integer", "description": "The value of after for the events that follow."},
+          "now": {"type": "object", "description": "What all servers are doing, whatever the query selects. Left out with before.", "properties": {
+            "at": {"type": "string", "format": "date-time", "description": "The server's time, to tell durations by."},
+            "queued": {"type": "integer", "description": "Builds that wait for a worker."},
+            "running": {"type": "array", "description": "Builds, clones and fetches, the oldest first. They look like events, with at as the start.", "items": {"type": "object"}}}},
           "link_error": {"type": "string", "description": "Why links are missing."},
           "components": {"type": "array", "items": {"type": "string"}},
           "instances": {"type": "array", "items": {"type": "string"}}

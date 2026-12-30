@@ -10,18 +10,22 @@ a{color:#2463a6}
 #link-error{color:#57606a;font-size:.85rem;margin:.5rem 0 0}
 .filters{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;margin:0 0 .75rem}
 .filters label{display:inline-flex;gap:.35rem;align-items:center}
-#feed{height:calc(100vh - 19rem);min-height:18rem;overflow:auto;overflow-anchor:none;border:1px solid #ddd;border-radius:.35rem;background:#f6f8fa;font:.85rem/1.5 ui-monospace,Consolas,monospace}
+#now{height:7rem;overflow:auto;border:1px solid #ddd;border-radius:.35rem;font:.85rem/1.5 ui-monospace,Consolas,monospace;margin:0 0 1rem}
+#now.old{opacity:.6}
+h2{font-size:1.1rem;margin:0 0 .35rem}
+h2 span{font-weight:400;font-size:.85rem;color:#57606a}
+#feed{height:calc(100vh - 29rem);min-height:18rem;overflow:auto;overflow-anchor:none;border:1px solid #ddd;border-radius:.35rem;background:#f6f8fa;font:.85rem/1.5 ui-monospace,Consolas,monospace}
 #older{display:block;margin:.5rem auto}
 #older[hidden]{display:none}
 .event{display:grid;grid-template-columns:5.5rem 6rem 9rem minmax(0,1fr);gap:.75rem;padding:.1rem .75rem;overflow-wrap:anywhere}
 .event:hover{background:#eaf0f7}
-.event time,.instance{color:#57606a}
+.event time,.event .elapsed,.instance{color:#57606a}
 .instance{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .component{font-weight:600}
 .problem{background:#fff1f0}
 .problem:hover{background:#ffe3e0}
 .problem .text{color:#a00}
-.day,#empty{padding:.35rem .75rem;color:#57606a;text-align:center}
+.day,#empty,#idle{padding:.35rem .75rem;color:#57606a;text-align:center}
 #follow{display:flex;justify-content:space-between;gap:1rem;min-height:2.2rem;align-items:center;color:#57606a;font-size:.85rem}
 @media(max-width:850px){.event{grid-template-columns:auto auto minmax(0,1fr);gap:0 .5rem}.event .text{grid-column:1/-1}}
 </style></head><body><!--nav--><main>
@@ -32,6 +36,12 @@ a{color:#2463a6}
 <input id="auth-token" type="password" autocomplete="off">
 <button type="submit">Authenticate</button>
 </form>
+<h2>Right now <span id="now-state"></span></h2>
+<div id="now" tabindex="0" role="region" aria-label="Right now">
+<div id="running"></div>
+<div id="idle" hidden>Nothing is running.</div>
+</div>
+<h2>What happened</h2>
 <form class="filters" id="filters">
 <label>Component <select name="component"><option value="">All</option></select></label>
 <label>Instance <select name="instance"><option value="">All</option></select></label>
@@ -55,6 +65,7 @@ const pace = 2000, errorPace = 10000;
 const maxLines = 2000;
 const byId = id => document.getElementById(id);
 const feed = byId('feed'), lines = byId('lines'), older = byId('older'), latest = byId('latest'), filters = byId('filters');
+const running = byId('running'), nowState = byId('now-state');
 let authToken = '';
 let next = 0;        // what to ask for new events after
 let paused = false;
@@ -110,12 +121,22 @@ function withCommits(event) {
     return sourceLink(part, event.commit_url.replace(event.commit, part.length === 40 ? part : event.commit));
   });
 }
+function clock(time) {
+  return time.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
+}
 function eventLine(event) {
-  const line = element('div', 'event' + (event.problem ? ' problem' : ''));
   const at = new Date(event.at);
-  const time = element('time', '', at.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'}));
+  const time = element('time', '', clock(at));
   time.dateTime = event.at;
   time.title = event.at;
+  const line = lineOf(event, time);
+  line.dataset.id = event.id;
+  line.dataset.day = dayOf(at);
+  return line;
+}
+// A line that starts with the given time or duration.
+function lineOf(event, first) {
+  const line = element('div', 'event' + (event.problem ? ' problem' : ''));
   const instance = element('span', 'instance', event.instance);
   instance.title = event.instance;
   const text = element('span', 'text');
@@ -135,11 +156,50 @@ function eventLine(event) {
   if (linked && event.run) text.append(link(event.message, '__BASE_PATH__/runs/' + encodeURIComponent(event.run)));
   else text.append(...withCommits(event));
   if (event.job && !new RegExp('\\bjob ' + event.job + '\\b', 'i').test(event.message)) text.append(' (job ' + event.job + ')');
-  line.append(time, element('span', 'component', event.component), instance, text);
-  line.dataset.id = event.id;
-  line.dataset.day = dayOf(at);
+  line.append(first, element('span', 'component', event.component), instance, text);
   return line;
 }
+let now = null;      // what runs, as last answered
+let answered = 0;    // when, on this browser's own clock
+function duration(milliseconds) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000)), minutes = Math.floor(seconds / 60);
+  if (minutes < 1) return seconds + 's';
+  if (minutes < 60) return minutes + 'm ' + String(seconds % 60).padStart(2, '0') + 's';
+  return Math.floor(minutes / 60) + 'h ' + String(minutes % 60).padStart(2, '0') + 'm';
+}
+// The lines are only touched when something starts or ends: a link that is put
+// back in its place loses the focus.
+function showNow(answer) {
+  now = answer;
+  answered = performance.now();
+  const known = new Map([...running.children].map(line => [line.dataset.key, line]));
+  const wanted = now.running.map(event => {
+    const key = JSON.stringify(event);
+    const line = known.get(key) || lineOf(event, element('span', 'elapsed'));
+    line.dataset.key = key;
+    line.dataset.since = new Date(now.at) - new Date(event.at);
+    return line;
+  });
+  if (wanted.length !== running.children.length || wanted.some((line, index) => line !== running.children[index])) {
+    running.replaceChildren(...wanted);
+  }
+  byId('idle').hidden = now.running.length > 0;
+  tick();
+}
+// The durations run on between answers, by the server's clock. Without new
+// answers nobody knows, so they stop.
+function tick() {
+  if (!now) return;
+  const age = performance.now() - answered, old = paused || age > 3 * errorPace;
+  byId('now').classList.toggle('old', old);
+  if (old) {
+    nowState.textContent = 'as of ' + clock(new Date(Date.now() - age));
+    return;
+  }
+  for (const line of running.children) line.firstChild.textContent = duration(Number(line.dataset.since) + age);
+  nowState.textContent = now.running.length + ' running, ' + now.queued + (now.queued === 1 ? ' build waits' : ' builds wait') + ' for a worker';
+}
+setInterval(tick, 1000);
 // A line with the date wherever the day changes.
 function markDays() {
   for (const mark of lines.querySelectorAll('.day')) mark.remove();
@@ -178,6 +238,7 @@ async function load() {
     for (const value of page.components || []) addChoice('component', value);
     for (const value of page.instances || []) addChoice('instance', value);
     byId('error').textContent = '';
+    showNow(page.now);
     lines.replaceChildren(...page.events.map(eventLine));
     markDays();
     next = page.next;
@@ -204,6 +265,7 @@ async function refresh() {
     // long pause the newest events matter more than all in between.
     if (page.next < next || page.more) return load();
     next = page.next;
+    showNow(page.now);
     if (page.events.length) {
       const following = atEnd();
       byId('empty').hidden = true;
@@ -268,6 +330,7 @@ byId('pause').addEventListener('click', () => {
   byId('pause').textContent = paused ? 'Resume' : 'Pause';
   byId('pause').setAttribute('aria-pressed', String(paused));
   showState();
+  tick();
   if (paused) clearTimeout(timer); else refresh();
 });
 latest.addEventListener('click', toEnd);

@@ -168,6 +168,7 @@ func (g *Git) cloneMirror(ctx context.Context, mirror, repositoryURL string) (re
 	clone := filepath.Join(partial, "mirror")
 	started := time.Now()
 	g.record(ctx, repositoryURL, "", "Cloning"+activity.For(ctx)+".", nil)
+	defer g.running(ctx, repositoryURL, "", "Cloning")()
 	defer func() { g.record(ctx, repositoryURL, "", "Cloned in "+took(started)+".", returnErr) }()
 	if output, err := g.remote(ctx, repositoryURL, "clone", "--mirror", "--quiet", repositoryURL, clone); err != nil {
 		return fmt.Errorf("clone repository: %w: %s", err, strings.TrimSpace(string(output)))
@@ -193,6 +194,12 @@ func (g *Git) record(ctx context.Context, repositoryURL, commit, done string, er
 	g.Activity.Record(ctx, event)
 }
 
+// running tells that something goes on until the returned function is called.
+func (g *Git) running(ctx context.Context, repositoryURL, commit, what string) (finished func()) {
+	return g.Activity.Start(ctx, activity.Event{Component: activity.Git, Repository: repositoryURL, Commit: commit,
+		Message: what + activity.For(ctx) + "."})
+}
+
 func took(started time.Time) string {
 	elapsed := time.Since(started)
 	if elapsed < 10*time.Second {
@@ -203,6 +210,7 @@ func took(started time.Time) string {
 
 func (g *Git) fetchMirror(ctx context.Context, mirror, repositoryURL string) (returnErr error) {
 	started := time.Now()
+	defer g.running(ctx, repositoryURL, "", "Fetching")()
 	defer func() { g.record(ctx, repositoryURL, "", "Fetched in "+took(started)+activity.For(ctx)+".", returnErr) }()
 	remote, err := g.command(ctx, "--git-dir", mirror, "remote", "get-url", "origin")
 	if err != nil {
@@ -301,7 +309,9 @@ func (g *Git) EnsureCommit(ctx context.Context, repositoryURL, commit string) er
 		return nil
 	}
 	started := time.Now()
+	finished := g.running(ctx, repositoryURL, commit, "Fetching a commit")
 	output, err := g.remote(ctx, repositoryURL, "--git-dir", mirror, "fetch", "--no-tags", "origin", commit)
+	finished()
 	if err != nil {
 		err = fmt.Errorf("fetch event commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
 	}

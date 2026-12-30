@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"app/internal/activity"
 )
@@ -75,6 +76,31 @@ func TestActivityOnEveryStatusSurface(t *testing.T) {
 	setup := SetupHandler{Status: both}
 	if response := request(setup, ActivityPath, ""); !strings.Contains(response.Body.String(), "<h1>Activity</h1>") {
 		t.Errorf("before the setup, the page is %d %.200s", response.Code, response.Body)
+	}
+}
+
+var runningNow = activity.Now{Queued: 2, Running: []activity.Event{{Repository: "https://github.com/acme/tool", Commit: "abc", Message: "Building."}}}
+
+func (f *fakeActivity) Running(context.Context, time.Time) (activity.Now, error) {
+	return runningNow, nil
+}
+
+func (s someActivity) Running(context.Context, time.Time) (activity.Now, error) {
+	return activity.Now{Running: []activity.Event{}}, nil
+}
+
+func TestActivityAnswersWithWhatIsRunning(t *testing.T) {
+	handler := StatusHandler{Activity: &fakeActivity{}}
+	for _, query := range []string{"", "?after=3&component=git"} {
+		body := request(handler, ActivityAPIPath+query, "").Body.String()
+		for _, want := range []string{`"queued":2`, `"message":"Building.","commit_url":"https://github.com/acme/tool/commit/abc"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%q: %s lacks %s", query, body, want)
+			}
+		}
+	}
+	if body := request(handler, ActivityAPIPath+"?before=3", "").Body.String(); strings.Contains(body, `"now"`) {
+		t.Errorf("older events came with what is running: %s", body)
 	}
 }
 

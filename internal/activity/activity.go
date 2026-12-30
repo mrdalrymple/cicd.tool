@@ -5,6 +5,7 @@ package activity
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"regexp"
@@ -72,6 +73,9 @@ type Page struct {
 // Store keeps events.
 type Store interface {
 	SaveActivity(context.Context, []Event) error
+	// SaveRunning replaces what a process said it is doing. The time is when
+	// it said so; nothing is said when the list is empty.
+	SaveRunning(ctx context.Context, process string, at time.Time, running []Event) error
 }
 
 const (
@@ -96,7 +100,16 @@ type Log struct {
 	saving context.Context
 	giveUp context.CancelFunc
 
+	// process names this Log among those of all servers; two of them can run
+	// on one host.
+	process string
+	changed chan struct{} // what is running
+	closing chan struct{}
+	shared  chan struct{}
+
 	mu      sync.Mutex
+	running map[int64]Event
+	started int64
 	closed  bool
 	dropped int
 	limited map[string]*limit
@@ -114,7 +127,10 @@ func New(store Store, out io.Writer, instance string) *Log {
 	if store != nil {
 		l.waiting, l.done = make(chan Event, maxWaiting), make(chan struct{})
 		l.saving, l.giveUp = context.WithCancel(context.Background())
+		l.process, l.running = rand.Text(), map[int64]Event{}
+		l.changed, l.closing, l.shared = make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
 		go l.save()
+		go l.share()
 	}
 	return l
 }
@@ -237,7 +253,7 @@ func (l *Log) save() {
 	}
 }
 
-// Close saves what is waiting, but does not hold up a shutdown for long when
+// Close saves what is waiting and that nothing runs here any more, but does not hold up a shutdown for long when
 // the store does not answer. Events recorded afterwards are only printed.
 func (l *Log) Close() {
 	if l == nil || l.store == nil {
@@ -247,11 +263,13 @@ func (l *Log) Close() {
 	if !l.closed {
 		l.closed = true
 		close(l.waiting)
+		close(l.closing)
 	}
 	l.mu.Unlock()
 	timer := time.AfterFunc(saveTimeout, l.giveUp)
 	defer timer.Stop()
 	<-l.done
+	<-l.shared
 	l.giveUp()
 }
 

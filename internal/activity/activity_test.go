@@ -16,6 +16,9 @@ type fakeStore struct {
 	saved  []Event
 	err    error
 	blocks chan struct{}
+	// running has what was running at each save.
+	running []string
+	process string
 }
 
 func (s *fakeStore) SaveActivity(ctx context.Context, events []Event) error {
@@ -32,6 +35,27 @@ func (s *fakeStore) SaveActivity(ctx context.Context, events []Event) error {
 		return s.err
 	}
 	s.saved = append(s.saved, events...)
+	return nil
+}
+
+func (s *fakeStore) SaveRunning(ctx context.Context, process string, _ time.Time, running []Event) error {
+	if s.blocks != nil {
+		select {
+		case <-s.blocks:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	line := ""
+	for _, event := range running {
+		line += event.Message
+	}
+	s.running, s.process = append(s.running, line), process
 	return nil
 }
 

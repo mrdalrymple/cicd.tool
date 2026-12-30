@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"app/internal/activity"
 	"app/internal/sourcelink"
@@ -19,6 +20,7 @@ const (
 // ActivityReader reads the recorded events.
 type ActivityReader interface {
 	Activity(context.Context, activity.Query) (activity.Page, error)
+	Running(ctx context.Context, now time.Time) (activity.Now, error)
 }
 
 // ActivityLinks finds the pages on the hosting services that events link to.
@@ -33,8 +35,15 @@ type ActivityLinks interface {
 type activityAnswer struct {
 	activity.Page
 	Events []linkedEvent `json:"events"`
+	// Now is left out of an answer to Before.
+	Now *linkedNow `json:"now,omitempty"`
 	// LinkError says why links are missing.
 	LinkError string `json:"link_error,omitempty"`
+}
+
+type linkedNow struct {
+	activity.Now
+	Running []linkedEvent `json:"running"`
 }
 
 type linkedEvent struct {
@@ -72,6 +81,18 @@ func (h StatusHandler) activity(writer http.ResponseWriter, request *http.Reques
 		}
 		answer := activityAnswer{Page: page}
 		answer.Events, err = h.link(ctx, page.Events)
+		if err != nil {
+			answer.LinkError = err.Error()
+		}
+		if query.Before > 0 {
+			return answer, nil
+		}
+		now, err := h.Activity.Running(ctx, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		answer.Now = &linkedNow{Now: now}
+		answer.Now.Running, err = h.link(ctx, now.Running)
 		if err != nil {
 			answer.LinkError = err.Error()
 		}
