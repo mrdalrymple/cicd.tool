@@ -1025,13 +1025,13 @@ func TestStatusWithNoCategoryReportsEveryCategoryAndFailsIfAnyIsNotReady(t *test
 }
 
 func TestExecutionBackendFollowsTheConfiguredBackend(t *testing.T) {
-	if _, ok := newExecutionBackend(config.Config{}, nil).(*execution.DockerCLI); !ok {
+	if _, ok := newExecutionBackend(config.Config{}, nil, nil).(*execution.DockerCLI); !ok {
 		t.Error("the default backend is not the local Docker engine")
 	}
 	cluster, ok := newExecutionBackend(config.Config{
 		ExecutionBackend: config.ExecutionKubernetes,
 		Kubernetes:       config.KubernetesConfig{Context: "minikube", Namespace: "builds"},
-	}, nil).(*execution.Cluster)
+	}, nil, nil).(*execution.Cluster)
 	if !ok || cluster.Pods.Context != "minikube" || cluster.Pods.Namespace != "builds" || cluster.Images == nil {
 		t.Fatalf("kubernetes backend = %+v, want pods in the configured context and namespace with Docker building images", cluster)
 	}

@@ -675,22 +675,42 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 
 	var failures []error
 	for _, engine := range engines {
-		if _, err := d.serverOS(ctx, engine); err == nil {
+		_, err := d.serverOS(ctx, engine)
+		if err == nil {
+			// Workers get here long before a build does, and WSL would stop
+			// an engine that nobody holds while they wait.
+			err = d.keepWSLRunning(engine)
+		}
+		if err == nil {
 			return nil
-		} else {
-			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
+		}
+		failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
+	}
+	// An idle worker tries only once: it must not keep relaunching Docker while
+	// someone is repairing it. A waiting build needs the engine, though, and no
+	// worker claims it, and so checks its engine, before one is ready.
+	var retryAfter time.Duration
+	if d.BuildWaiting != nil {
+		waiting, err := d.BuildWaiting(ctx)
+		if err != nil {
+			failures = append(failures, err)
+		}
+		if waiting {
+			retryAfter = dockerStartRetryAfter
 		}
 	}
 	for _, engine := range engines {
-		// The idle readiness loop passes no retry interval: it must not keep
-		// relaunching Docker while someone is repairing it.
-		started, err := d.startEngine(ctx, engine, 0)
+		started, err := d.startEngine(ctx, engine, retryAfter)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
 			continue
 		}
 		if !started {
 			failures = append(failures, fmt.Errorf("Docker context %q: automatic startup was already attempted", engine.name))
+			continue
+		}
+		if err := d.keepWSLRunning(engine); err != nil {
+			failures = append(failures, fmt.Errorf("Docker context %q: %w", engine.name, err))
 			continue
 		}
 		if _, err := d.waitForEngine(ctx, engine); err == nil {

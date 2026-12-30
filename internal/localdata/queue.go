@@ -154,6 +154,18 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 	return job, true, nil
 }
 
+// BuildWaiting reports whether a worker could claim a build now. That includes
+// one whose worker is gone, which only a claim puts back in the queue.
+func (s *Store) BuildWaiting(ctx context.Context) (bool, error) {
+	var waiting bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM build_queue WHERE status='queued'
+		OR (status='running' AND inline=0 AND cancel_requested=0 AND lease_until_ms <= ?))`,
+		time.Now().UnixMilli()).Scan(&waiting); err != nil {
+		return false, fmt.Errorf("check for waiting builds: %w", err)
+	}
+	return waiting, nil
+}
+
 // recoverExpiredLeases returns running jobs whose lease expired to the queue,
 // so another worker builds them. An inline job fails instead: the command that
 // was building it is gone, and no worker may take it over.

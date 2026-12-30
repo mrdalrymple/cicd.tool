@@ -29,6 +29,10 @@ SQLite remains the local database; PostgreSQL and remote artifact/object stores 
 Hosted TLS, tenant policy, external database migrations, remote secret-store implementations, remote artifact backends, and provider adapters beyond GitHub remain integrations behind explicit configuration and interfaces.
 
 
+## WSL engine lifetime
+
+Fixed on 2026-12-30: an idle worker did not hold the WSL distro of its Linux engine, so WSL stopped the engine after about 15 seconds, and the worker, which had used its one start attempt, left builds queued until the server was restarted. `checkAnyEngine` (`internal/execution/docker_context.go`) now holds the distro, and starts the engine again while a build waits (`Store.BuildWaiting`). Tested with fakes and, the same day, with a worker on a real WSL engine: the engine outlived 30 idle seconds; after `wsl --terminate` it stayed down with nothing queued, came back within a minute of the last start once a build was queued, and the distro stopped again after the server ended. The cost and other possible fixes are in [operations.md](operations.md#keeping-the-wsl-engine-running).
+
 ## Kubernetes execution
 
 `execution_backend: kubernetes` runs each stage in a pod through `kubectl` (`internal/execution/kubernetes.go`), paired with the local Docker engine for images (`execution.Cluster`). Config needs `kubernetes.context` and `kubernetes.namespace`. Source and inbox are copied into the pod and the workspace is copied back; the pod-clones-the-commit design in the architecture notes is not built. `status agent` reports the cluster read-only. A server inside the cluster is supported by `kubectl` in the standalone image, `CICD_KUBERNETES_CONTEXT` and `CICD_KUBERNETES_NAMESPACE`, and `examples/kubernetes/stage-pods.yaml`. Full pipelines were run that way on a single-node k3s cluster on 2026-12-27; Windows nodes and several nodes are not verified. Details and the unverified list are in [operations.md](operations.md#execution-backend).

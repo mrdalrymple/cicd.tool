@@ -356,7 +356,7 @@ func newBuildService(cfg config.Config, workspace string, store *localdata.Store
 		Git:       newGit(workspace, control, lookup, store, out, log),
 		Docker: newExecutionBackend(cfg, func() {
 			fmt.Fprintln(out, prefix+" Docker daemon is unavailable; attempting to start it.")
-		}),
+		}, store.BuildWaiting),
 		Images:    control,
 		Policies:  control,
 		Artifacts: artifact.Local{Root: filepath.Join(workspace, "artifacts")},
@@ -1011,10 +1011,12 @@ func newDockerCLI(cfg config.Config) *execution.DockerCLI {
 
 // newExecutionBackend returns what runs stages for the configured backend. With
 // Kubernetes, stages run in pods and the images are still built by the local
-// Docker engine; onDockerStart is told when that engine has to be started.
-func newExecutionBackend(cfg config.Config, onDockerStart func()) build.Docker {
+// Docker engine; onDockerStart is told when that engine has to be started, and
+// buildWaiting says whether a build needs it to be tried again.
+func newExecutionBackend(cfg config.Config, onDockerStart func(), buildWaiting func(context.Context) (bool, error)) build.Docker {
 	docker := newDockerCLI(cfg)
 	docker.OnStart = onDockerStart
+	docker.BuildWaiting = buildWaiting
 	if cfg.ExecutionBackend == config.ExecutionKubernetes {
 		return &execution.Cluster{
 			Images: docker,

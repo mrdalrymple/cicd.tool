@@ -33,6 +33,10 @@ type DockerCLI struct {
 	Services map[string]string
 	Output   func(string)
 	OnStart  func()
+	// BuildWaiting reports whether a build is waiting for a worker. A worker
+	// that finds no engine then tries to start one again; without it, or while
+	// nothing waits, it tries only once.
+	BuildWaiting func(context.Context) (bool, error)
 
 	runCommand func(context.Context, string, ...string) ([]byte, error)
 	contextsMu sync.Mutex

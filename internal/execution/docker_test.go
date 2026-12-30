@@ -257,6 +257,64 @@ func TestWSLDistroIsHeldWhileLinuxEngineIsInUse(t *testing.T) {
 	check(2)
 }
 
+// A worker checks its engine before it claims a build. WSL stopping the engine
+// between those checks once left builds waiting until the server restarted.
+func TestIdleWorkerKeepsTheWSLEngineAndRestartsItForAWaitingBuild(t *testing.T) {
+	up, waiting := true, false
+	var waitingErr error
+	starts := 0
+	var holds []chan struct{}
+	now := time.Now()
+	docker := &DockerCLI{
+		goos:       "windows",
+		Contexts:   map[string]string{"linux": "wsl-engine"},
+		WSLDistro:  "Ubuntu",
+		runCommand: engineDownThenUp(t, "wsl-engine", "tcp://127.0.0.1:2375", "linux", &up),
+		startCmd: func(context.Context, string, ...string) error {
+			starts++
+			up = true
+			return nil
+		},
+		holdDistro: func(string) (<-chan struct{}, error) {
+			held := make(chan struct{})
+			holds = append(holds, held)
+			return held, nil
+		},
+		now:          func() time.Time { return now },
+		BuildWaiting: func(context.Context) (bool, error) { return waiting, waitingErr },
+	}
+	check := func(when string, ready bool, wantStarts, wantHolds int) {
+		t.Helper()
+		if err := docker.CheckBuildReadiness(context.Background()); (err == nil) != ready {
+			t.Fatalf("%s: readiness = %v; want ready=%v", when, err, ready)
+		}
+		if starts != wantStarts || len(holds) != wantHolds {
+			t.Fatalf("%s: starts=%d holds=%d; want %d and %d", when, starts, len(holds), wantStarts, wantHolds)
+		}
+	}
+	stop := func() {
+		up = false
+		close(holds[len(holds)-1])
+	}
+	check("engine already up", true, 0, 1)
+	check("still up", true, 0, 1)
+	stop()
+	check("first stop", true, 1, 2)
+	stop()
+	now = now.Add(2 * dockerStartRetryAfter)
+	check("stopped again with nothing waiting", false, 1, 2)
+	waitingErr = errors.New("database is closed")
+	if err := docker.CheckBuildReadiness(context.Background()); err == nil || !strings.Contains(err.Error(), "database is closed") {
+		t.Fatalf("readiness = %v; want the queue's error in it", err)
+	}
+	waiting, waitingErr = true, nil
+	check("a build waits", true, 2, 3)
+	stop()
+	check("a build waits, but a start was just tried", false, 2, 3)
+	now = now.Add(dockerStartRetryAfter)
+	check("a build still waits a minute later", true, 3, 4)
+}
+
 func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testing.T) {
 	var commands []string
 	docker := &DockerCLI{

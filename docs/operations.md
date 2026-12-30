@@ -426,7 +426,7 @@ A Windows host builds both OS types at once because each has its own engine; Doc
 
 **Installing is done by scripts; the application checks and uses.** `cicd -w <workspace> setup docker` never installs software and never elevates. It reads the state of your machine, creates the Docker contexts, and saves `docker.contexts`, `docker.wsl_distro` and `docker.engine` to the workspace config. When something is missing it fails and prints the exact command to run, so you can run `setup docker` first and follow what it says. The only system change setup still makes is switching Docker Desktop to Windows containers, behind a prompt (`--yes` skips it). It is safe to re-run. Options: `--engine`, `--linux-only`, `--distro`, `--port`, `--context`.
 
-**Windows hosts.** Linux builds run on a Docker Engine inside a WSL 2 distro, listening on `127.0.0.1:2375` only, through a systemd drop-in. If that engine is not ready, setup prints `powershell -ExecutionPolicy Bypass -File scripts\setup-docker-wsl.ps1 -Distro <name> -Port <port>`. That script needs no Administrator rights: it turns on systemd in the distro if it is off (after asking, and restarting the distro), then runs `scripts/setup-docker.sh --listen-tcp <port>` inside it as root, which installs Docker Engine if missing and makes it listen. It refuses a distro with Docker Desktop's WSL integration or a `daemon.json` that sets `"hosts"`, and counts itself done only when `dockerd` is listening. WSL stops an idle distro even while Docker is running in it, so the runner keeps a `wsl.exe` process open in the distro from its first Linux build until it exits. After a reboot, the runner restarts the distro's Docker service itself.
+**Windows hosts.** Linux builds run on a Docker Engine inside a WSL 2 distro, listening on `127.0.0.1:2375` only, through a systemd drop-in. If that engine is not ready, setup prints `powershell -ExecutionPolicy Bypass -File scripts\setup-docker-wsl.ps1 -Distro <name> -Port <port>`. That script needs no Administrator rights: it turns on systemd in the distro if it is off (after asking, and restarting the distro), then runs `scripts/setup-docker.sh --listen-tcp <port>` inside it as root, which installs Docker Engine if missing and makes it listen. It refuses a distro with Docker Desktop's WSL integration or a `daemon.json` that sets `"hosts"`, and counts itself done only when `dockerd` is listening. WSL stops an idle distro even while Docker is running in it, so the runner keeps a `wsl.exe` process open in the distro for as long as a worker runs (see [Keeping the WSL engine running](#keeping-the-wsl-engine-running)). After a reboot, the runner restarts the distro's Docker service itself.
 
 Windows builds use one of two engines, chosen with `--engine`:
 
@@ -442,6 +442,25 @@ If a stopped `native` engine needs starting, the runner runs `sc.exe start cicd-
 Verification status, as of this writing: the setup logic and the runner's start and recovery messages are unit-tested with fakes. `status agent` and the WSL probe were run against a real Windows machine and its WSL distros, and `sc.exe query` behaviour for installed and missing services was checked. `scripts/setup-docker.sh` was dry-run in WSL distros as root and as a normal user, including `--listen-tcp`, and its drop-in is byte-identical to one written by an earlier setup; its install steps have not been run. `scripts\setup-docker.ps1` and `scripts\setup-docker-wsl.ps1` have been syntax-checked only. The native Windows engine is therefore **unverified end to end**: in particular that `dockerd --register-service --group docker-users` leaves the pipe usable by a non-administrator, that Windows containers run with the features the script enables, and that the static Docker build (which has no `buildx`) builds against both engines. Do not rely on it until it has been run on a clean Windows Pro machine.
 
 Notes: Docker Desktop's WSL integration must be off for the chosen distro. The WSL engine's TCP port is unauthenticated, so any local process can control it; it is bound to loopback only. Windows containers need Windows Pro, Enterprise or Education, not Home. The Windows script needs Administrator rights even with `-NoWindowsContainers`, because it installs `docker.exe` under Program Files; a per-user install that avoids this is a possible follow-up.
+
+### Keeping the WSL engine running
+
+This applies to a Windows host whose Linux engine runs in a WSL distro (`docker.wsl_distro`).
+
+**What happens.** WSL stops a distro about 15 seconds after the last program started from Windows ends. Services inside it, such as Docker, do not count, so the engine disappears while nobody is building. A worker checks for a running engine before it takes a build from the queue, so without an engine, builds stay queued.
+
+**What the runner does.**
+
+- **Keeps it on:** as soon as a worker finds the engine running, or starts it, the runner keeps one small `wsl.exe` process open in that distro. It ends with the server, and WSL then stops the distro as usual.
+- **Starts it again:** if the engine stops anyway (for example after `wsl --shutdown`), an idle worker tries to start it only once, so it does not work against someone repairing it. While a build is waiting, it tries again at most once a minute.
+
+**The cost.** The distro, and so the WSL virtual machine, stays on and uses memory while a worker runs, even with nothing to build. To use the memory for something else, stop the server.
+
+**Other ways to do this,** if that cost becomes a problem. None of them is built or tested here:
+
+- Stop holding the distro after some idle time and start it when a build arrives. This saves the memory, but the first build waits for WSL and Docker to start, and a worker would have to count an engine it can start as ready.
+- Turn off WSL's idle stop in `%UserProfile%\.wslconfig` (`instanceIdleTimeout` and `vmIdleTimeout`). This needs no process, but it changes every distro on the machine, depends on the WSL version, and uses the same memory. Check Microsoft's documentation for the names and values first.
+- Run the Linux engine somewhere that has no idle stop, such as Docker Desktop or a Linux host.
 
 ### Status: `status`
 
@@ -479,7 +498,7 @@ For a Linux engine inside a WSL distro, also set `docker.wsl_distro` so mount pa
 
 - **No contexts configured:** the runner probes available Docker contexts and picks a reachable engine reporting the requested OS. It errors if the match is ambiguous.
 - **Never switches modes:** it does not switch Docker Desktop between Linux and Windows containers. Docker Desktop on Windows runs one container OS at a time, so concurrent mixed-platform builds need two independently running, addressable engines (or compatible workers).
-- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints (Docker Desktop, the WSL distro's service, the native Windows service, or the Linux `docker` service): once while idle, and again when a build needs the engine (at most once a minute). When it cannot, the console prints the host-specific fix, such as `cicd setup docker` or `scripts/setup-docker.sh`.
+- **Startup:** the runner makes a best-effort attempt to start Docker only for recognized local endpoints (Docker Desktop, the WSL distro's service, the native Windows service, or the Linux `docker` service): once while idle, and again while a build is waiting or needs the engine (at most once a minute). When it cannot, the console prints the host-specific fix, such as `cicd setup docker` or `scripts/setup-docker.sh`.
 - **Local engines only:** stage files are mounted from this machine, so a context pointing to a remote daemon is rejected.
 - **Windows stages:** they use PowerShell.
 

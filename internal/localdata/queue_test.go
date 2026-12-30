@@ -414,3 +414,50 @@ func TestEnqueueRecoversAnExpiredInlineBuild(t *testing.T) {
 		t.Fatalf("enqueue after the inline lease expired = %v, %v; want queued without a worker running", added, err)
 	}
 }
+
+func TestBuildWaitingCountsWhatAWorkerCouldClaim(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(when string, want bool) {
+		t.Helper()
+		if waiting, err := store.BuildWaiting(ctx); err != nil || waiting != want {
+			t.Fatalf("%s: waiting = %v, %v; want %v", when, waiting, err, want)
+		}
+	}
+	expire := func() {
+		t.Helper()
+		if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until_ms=0 WHERE status='running'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("empty queue", false)
+	request := build.TriggerRequest{RepositoryURL: "https://github.com/acme/tool.git", Commit: "commit-a", Trigger: "manual"}
+	if _, err := store.StartInlineBuild(ctx, request, "inline:host:1", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	expire()
+	check("an expired build of a run command", false)
+	request.Commit, request.EventID = "commit-b", "event-b"
+	if _, err := store.EnqueueBuild(ctx, request, 10); err != nil {
+		t.Fatal(err)
+	}
+	check("a queued build", true)
+	job, claimed, err := store.ClaimBuildJob(ctx, "worker", time.Minute)
+	if err != nil || !claimed {
+		t.Fatalf("claim = %v, %v", claimed, err)
+	}
+	check("a build that runs", false)
+	expire()
+	check("a build whose worker is gone", true)
+	if job, claimed, err = store.ClaimBuildJob(ctx, "worker", time.Minute); err != nil || !claimed {
+		t.Fatalf("second claim = %v, %v", claimed, err)
+	}
+	if err := store.BlockBuildJob(ctx, job, errors.New("no engine")); err != nil {
+		t.Fatal(err)
+	}
+	check("a blocked build", false)
+}
