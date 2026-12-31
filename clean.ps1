@@ -15,7 +15,9 @@ $ErrorActionPreference = 'Stop'
 # Add a new cleanup by writing a Clear-<Name> function and a switch case below.
 
 $devRoot = Join-Path $PSScriptRoot '.dev'
-$workspace = Join-Path $devRoot ($Kubernetes ? 'kubernetes' : 'local')
+$name = 'local'
+if ($Kubernetes) { $name = 'kubernetes' }
+$workspace = Join-Path $devRoot $name
 $executable = Join-Path $devRoot 'bin/cicd.exe'
 
 function Clear-Builds {
