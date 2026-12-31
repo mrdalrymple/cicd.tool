@@ -29,7 +29,8 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 .repository-actions svg{width:1rem;height:1rem}
 #error{color:#a00}
 #builds-section{margin-top:1.25rem}
-#start-build{margin:.5rem 0}
+/* Keeps its height, so that builds stay in place when a build ends. */
+.build-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-height:2.5rem}
 #blocked article,#releases article{border-color:#d9a400;background:#fffaeb}
 #blocked button,#releases button{margin-right:.5rem}
 #blocked pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
@@ -56,9 +57,9 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 </section>
 </div>
 <section id="builds-section" hidden><h2>Builds for <code id="selected-commit"></code></h2>
-<button id="start-build" type="button" hidden>Build this commit</button>
+<div class="build-actions"><button id="start-build" type="button" hidden>Build this commit</button>
 <button id="rebuild" type="button" hidden title="Build these inputs again even though they built before. Asks for a reason, which is recorded on the build.">Build again anyway</button>
-<p id="builds-status" role="status"></p><div id="builds"></div></section>
+<span id="builds-status" role="status"></span></div><div id="builds"></div></section>
 <script src="__BASE_PATH__/assets/app.js"></script>
 <script>
 const status = document.getElementById('repository-status');

@@ -51,6 +51,8 @@ The package pages read the package store, not the database index, because other 
 
 All top-level web pages (Builds, Packages, Reliability, Credentials, API, Status) and the repository page share one layout defined in `writeNavigation` in `internal/web/pages.go`: content width, margins, and reserved scrollbar space, emitted together with the tab bar. Individual pages style only their own content and must not set `body` width or margins; otherwise the content visibly jumps when switching tabs. `TestPagesShareLayoutSoTabSwitchesDoNotJump` guards this.
 
+A build is drawn by `buildCard` and `stageBrowser` in `internal/web/assets/app.js`. Each creates its elements once and has an `update` that changes only what differs, so a selection, a scroll place or a focus survives every update. Do not replace a card or its log to show new data, and put anything that can appear while a build runs below its stages.
+
 ## Built-in operations information and future observers
 
 Provide a useful out-of-the-box operations view for administrators, separate in purpose from host CPU/memory monitoring. The first view reports application-instance state from persisted operational data: queue depth and status, queue wait time, and build start patterns. Persisted run start times provide day/hour trends across builds; queue enqueue and first-start timestamps provide queue-time samples. Presentation uses UTC and currently covers the most recent 30 days.

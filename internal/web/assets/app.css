@@ -13,19 +13,35 @@ button,input{font:inherit}
 article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
 .stage-phase-error,.build-error{color:#a00}
 .build-stages{display:grid;grid-template-columns:14rem minmax(0,1fr);gap:1rem;border-top:1px solid #ddd;padding-top:.75rem}
+.build-stages[hidden]{display:none}
 .stage-list{display:flex;flex-direction:column;gap:.35rem;margin:0;padding:0;list-style:none}
 .stage-select{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;width:100%;padding:.5rem;text-align:left;overflow-wrap:anywhere;border:1px solid transparent;border-radius:.25rem;background:none;cursor:pointer}
 .stage-select:hover{background:#f2f6fb}
-article h3,.stage-detail h4,.stage-section summary{overflow-wrap:anywhere}
-article h3 .build-icon,.stage-detail h4 .build-icon,.stage-section summary .build-icon{margin:0 0 0 .4rem;vertical-align:text-bottom}
+article h3,.stage-detail h4{overflow-wrap:anywhere}
+article h3 .build-icon,.stage-detail h4 .build-icon{margin:0 0 0 .4rem;vertical-align:text-bottom}
 .stage-detail{min-width:0}
 .stage-detail h4{margin:.25rem 0}
-.stage-section{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;margin:.5rem 0}
-.stage-section summary{cursor:pointer;font-weight:600}
-.stage-section p{margin:.5rem 0;overflow-wrap:anywhere}
-.stage-section pre{max-height:24rem;overflow:auto;margin:.5rem 0 0;padding:.5rem;background:#f6f8fa;border-radius:.25rem;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
-.stage-section pre.stage-phase-error{max-height:10rem}
-.package-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin-bottom:.75rem}
+.stage-name{flex:1}
+.stage-times{min-height:1.3em;margin:.25rem 0}
+/* Times keep their width while they count. */
+.step-time{min-width:4rem;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:400}
+.build-result{min-height:1.5em;margin:.5rem 0;overflow-wrap:anywhere}
+.build-result .metadata{font-variant-numeric:tabular-nums}
+.step-bar{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:.5rem 0}
+.step-select{display:inline-flex;align-items:center;gap:.35rem;padding:.35rem .5rem;border:1px solid #ddd;border-radius:.25rem;background:none;cursor:pointer}
+.step-select .build-icon{margin:0}
+.step-select:hover{background:#f2f6fb}
+.build-stages button[aria-pressed=true]{font-weight:400;background:#e8f0fa;border-color:#9bb9dc}
+.follow-live{margin-left:auto;padding:.35rem .6rem;color:#fff;background:#2463a6;border:1px solid #2463a6;border-radius:.25rem;cursor:pointer}
+/* One size for every step and state, so that output never moves the page. */
+.step-panel{display:flex;flex-direction:column;height:clamp(16rem,55vh,40rem);border:1px solid #ddd;border-radius:.25rem}
+.step-info{flex:none;box-sizing:border-box;min-height:4.25rem;max-height:40%;overflow:auto;padding:.5rem}
+.step-info p{margin:0 0 .25rem;overflow-wrap:anywhere;white-space:pre-wrap}
+.step-log{flex:1;min-height:0;overflow:auto;margin:0;padding:.5rem;background:#f6f8fa;border-top:1px solid #ddd;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
+.step-log:empty::before{content:attr(data-note);color:#555;font-family:system-ui,sans-serif}
+.build-card details pre{max-height:24rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
+.build-card .identity{overflow-wrap:anywhere}
+.package-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin:.75rem 0}
 .package-columns section{min-width:0}
 .package-columns h4{margin:.25rem 0}
 .package-list{margin:0;padding:0;list-style:none}

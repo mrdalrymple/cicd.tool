@@ -35,13 +35,16 @@ function phaseLabel(name) {
     artifact_stashing: 'Artifact stashing'
   })[name] || name.replaceAll('_', ' ');
 }
-// What the reader chose, so that redrawing a build keeps it.
-const selectedStages = new Map();
-const openSections = new Map();
-// Stage logs by run and stage, so that redrawing does not fetch them again.
+// How the reader looks at each build, by run, so that it is kept when a build is
+// left and opened again: the stage and step shown, whether the page still
+// follows the build (paused when only scrolling stopped that), and the scroll
+// place in each output.
+const views = new Map();
+// Stage logs by run and stage, so that they are not fetched again.
 const stageLogs = new Map();
 // The phases whose output can be read while they run. One runs at a time.
 const livePhases = ['container_setup', 'stage_run'];
+const stepTitles = [['container_setup', 'Agent'], ['inbox_transfer', 'Inbox'], ['stage_run', 'Logs'], ['output_stashing', 'Outbox']];
 // How much of a running phase's output a page keeps, as the server does.
 const maxLiveLog = 1 << 20;
 // How often a page asks again, in milliseconds.
@@ -112,203 +115,345 @@ const statusShapes = {
   queued: '<path d="M8 12h.01M12 12h.01M16 12h.01"></path>'
 };
 // Any other status (none, pending, skipped) shows as an empty circle.
-function setStatusIcon(icon, status, label) {
+function setStatusIcon(icon, status, label = statusLabel(status)) {
+  if (icon.dataset.status === String(status) && icon.title === label) return;
+  icon.dataset.status = String(status);
   icon.className = 'build-icon build-icon-' + (statusShapes[status] ? status : 'none');
   icon.title = label;
   icon.setAttribute('role', 'img');
   icon.setAttribute('aria-label', label);
   icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + circle + (statusShapes[status] || '') + '</svg>';
 }
+function statusLabel(status) {
+  return !status || status === 'pending' ? 'Not run' : status[0].toUpperCase() + status.slice(1);
+}
 function statusIcon(status) {
   const icon = element('span');
-  const label = !status || status === 'pending' ? 'Not run' : status[0].toUpperCase() + status.slice(1);
-  setStatusIcon(icon, status, label);
+  setStatusIcon(icon, status);
   return icon;
 }
 function setBuildIcon(icon, status) {
   setStatusIcon(icon, status, status ? 'Latest build: ' + status : 'No build');
 }
+const isSet = value => value && !value.startsWith('0001-'); // Unset times arrive as the year-one zero value.
 function timing(started, finished) {
-  // Unset times arrive as the year-one zero value.
-  const isSet = value => value && !value.startsWith('0001-');
   if (!isSet(started)) return '';
   return 'Started ' + new Date(started).toLocaleString() +
     (isSet(finished) ? ' | Finished ' + new Date(finished).toLocaleString() : '');
 }
-function stageSection(title, runID, stage, phaseName) {
-  const phase = (stage.Phases || []).find(candidate => candidate.name === phaseName);
-  const section = element('details', 'stage-section');
-  const status = phase ? phase.status : '';
-  const summary = element('summary', '', title);
-  summary.append(statusIcon(status));
-  section.append(summary);
-  const key = runID + '/' + stage.Name + '/' + phaseName;
-  section.open = openSections.has(key) ? openSections.get(key) : phaseName === 'stage_run' ||
-    (livePhases.includes(phaseName) && status === 'running') || status === 'failed' || status === 'interrupted';
-  // The click comes before the section toggles.
-  summary.addEventListener('click', () => openSections.set(key, !section.open));
-  if (!phase) return section;
-  section.append(element('p', 'metadata', phaseLabel(phase.name) +
-    (timing(phase.started_at, phase.finished_at) ? ' | ' + timing(phase.started_at, phase.finished_at) : '')));
-  if (phase.detail) section.append(element('p', '', phase.detail));
-  if (phase.error) section.append(phase.status === 'interrupted' ? element('p', 'metadata', phase.error) :
-    element('pre', 'stage-phase-error', 'Error: ' + phase.error));
-  return section;
+function duration(milliseconds) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  if (seconds < 60) return (seconds || '<1') + 's';
+  const pad = value => String(value).padStart(2, '0');
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + 'm ' + pad(seconds % 60) + 's';
+  return Math.floor(minutes / 60) + 'h ' + pad(minutes % 60) + 'm';
+}
+// How far the server's clock is ahead of this one, in milliseconds.
+let clockAhead = 0;
+// Shows how long something took, or counts on while it runs.
+function showTime(node, started, finished, running) {
+  if (running && isSet(started)) {
+    node.dataset.since = started;
+    node.textContent = duration(Date.now() + clockAhead - new Date(started));
+    return;
+  }
+  delete node.dataset.since;
+  node.textContent = isSet(started) && isSet(finished) ? duration(new Date(finished) - new Date(started)) : '';
+}
+setInterval(() => {
+  if (document.hidden) return;
+  for (const node of document.querySelectorAll('[data-since]')) showTime(node, node.dataset.since, '', true);
+}, 1000);
+// Draws a part of a page again only if what it shows has changed.
+function redraw(node, value, draw) {
+  const text = JSON.stringify(value) || '';
+  if (node.drawnFrom === text) return;
+  node.drawnFrom = text;
+  node.replaceChildren(...draw());
 }
 // Strip terminal color codes, which would otherwise show as noise.
 function plainText(text) { return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''); }
-function logOutput(key, name, text) {
-  const output = element('pre', '', text);
-  output.dataset.scroll = key + '/' + name;
-  return output;
+const broken = part => part.status === 'failed' || part.status === 'interrupted';
+const phaseOf = (stage, name) => (stage.Phases || []).find(phase => phase.name === name) || {name, status: ''};
+// The step of a stage worth looking at: what went wrong, or what has output to
+// read. Moving files takes a moment, so it is not shown by itself.
+function stepToShow(stage) {
+  const phases = stage.Phases || [];
+  const phase = phases.find(broken) || phases.find(phase => livePhases.includes(phase.name) && phase.status === 'running');
+  if (phase) return phase.name;
+  return stage.Status === 'running' && phaseOf(stage, 'stage_run').status === 'pending' ? 'container_setup' : 'stage_run';
 }
-// Adds a running phase's output to its section as it comes, until the section
-// is no longer shown: a build is drawn again when one of its phases ends. known
-// is the stage's entry in stageLogs. The end stays in view unless the reader
-// scrolled away from it.
-async function followLogs(section, key, url, known, phase) {
-  const follower = known.follower = {phase};
-  let output = section.querySelector('[data-scroll]');
-  const toEnd = () => { if (output && known.atEnd !== false) output.scrollTop = output.scrollHeight; };
-  section.addEventListener('toggle', toEnd);
-  // Scrolling does not bubble. Without a height the section is closed.
-  section.addEventListener('scroll', () => {
-    if (!output || !output.clientHeight) return;
-    known.top = output.scrollTop;
-    known.atEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
-  }, true);
-  requestAnimationFrame(toEnd);
-  for (;;) {
-    await new Promise(resolve => setTimeout(resolve, activePace * (0.9 + Math.random() * 0.2)));
-    if (!section.isConnected || known.follower !== follower) return;
-    if (document.hidden) continue;
-    let data;
-    try {
-      data = await getJSON(url + '?phase=' + phase + '&after=' + (known.next[phase] || 0));
-    } catch (cause) {
-      continue; // The build's own updates report a server that does not answer.
-    }
-    if (known.follower !== follower) return;
-    known.next[phase] = data.next;
-    if (!data.text) continue;
-    const before = known.logs[phase] || '';
-    let text = before + data.text;
-    if (text.length > maxLiveLog) text = '[earlier output truncated]\n' + text.slice(text.indexOf('\n', text.length - maxLiveLog) + 1);
-    known.logs[phase] = text;
-    if (!output) {
-      section.querySelector('[data-waiting]')?.remove();
-      section.append(output = logOutput(key, phase, ''));
-    }
-    if (output.clientHeight) known.atEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
-    if (text.length === before.length + data.text.length) output.append(plainText(data.text));
-    else output.textContent = plainText(text);
-    toEnd();
+// The stage to show while the page follows a build. It never goes back to an
+// earlier stage because nothing runs for a moment, or because the build ended.
+function stageToShow(stages, current) {
+  const shown = stages.find(stage => stage.Name === current);
+  const running = stage => stage.Status === 'running';
+  const started = stage => !['', 'pending', 'skipped'].includes(stage.Status || '');
+  return stages.find(stage => broken({status: stage.Status})) ||
+    (shown && running(shown) ? shown : stages.find(running)) ||
+    (shown && started(shown) ? shown : stages.findLast(started)) || stages[0];
+}
+// The stages of a build and one step of one of them. Everything keeps its place
+// and size while the build runs; update changes only what is different.
+function stageBrowser(runID) {
+  if (!views.has(runID)) views.set(runID, {following: true, paused: false, stage: '', phase: '', places: new Map()});
+  const view = views.get(runID);
+  const container = element('div', 'build-stages');
+  const list = element('ol', 'stage-list');
+  list.setAttribute('aria-label', 'Stages');
+  const detail = element('section', 'stage-detail');
+  const heading = element('h4');
+  const headingName = element('span');
+  const headingIcon = statusIcon();
+  heading.append(headingName, headingIcon);
+  const times = element('p', 'metadata stage-times');
+  const bar = element('div', 'step-bar');
+  const follow = element('button', 'follow-live', 'Follow live');
+  follow.type = 'button';
+  follow.title = 'Show the running step again, and its newest output';
+  const panel = element('div', 'step-panel');
+  const info = element('div', 'step-info');
+  const log = element('pre', 'step-log');
+  log.tabIndex = 0;
+  log.setAttribute('aria-label', 'Output');
+  panel.append(info, log);
+  const steps = new Map();
+  for (const [name, title] of stepTitles) {
+    const button = element('button', 'step-select');
+    button.type = 'button';
+    const icon = statusIcon();
+    const time = element('span', 'metadata step-time');
+    button.append(icon, element('span', '', title), time);
+    button.addEventListener('click', () => choose(view.stage, name));
+    steps.set(name, {button, icon, time});
+    bar.append(button);
   }
-}
-function showLogs(sections, key, stage, logs) {
-  const running = (stage.Phases || []).find(phase => phase.name === 'stage_run');
-  const status = running ? running.status : '';
-  for (const [name, section] of Object.entries(sections)) {
-    const text = plainText(logs[name] || '');
-    if (text) {
-      section.append(logOutput(key, name, text));
-    } else if (name === 'stage_run' && status !== 'skipped') {
-      const waiting = status === 'pending' || status === 'running';
-      const note = element('p', 'metadata', waiting ? 'Output appears here while the build steps run.' : 'No log output recorded.');
-      note.dataset.waiting = '';
-      section.append(note);
-    }
-  }
-}
-async function showStage(detail, runID, stage) {
-  const sections = {
-    container_setup: stageSection('Agent', runID, stage, 'container_setup'),
-    inbox_transfer: stageSection('Inbox', runID, stage, 'inbox_transfer'),
-    stage_run: stageSection('Logs', runID, stage, 'stage_run'),
-    output_stashing: stageSection('Outbox', runID, stage, 'output_stashing')
+  bar.append(follow);
+  detail.append(heading, times, bar, panel);
+  container.append(list, detail);
+
+  let stages = [];
+  let running = false;
+  let buttons = new Map();
+  const loading = new Map(); // By stage, the state whose logs are being fetched.
+  const failures = new Map(); // By stage, why its logs could not be loaded.
+  let drawnLog = '';
+  let drawnText = '';
+  let polling = false;
+  const shown = () => stages.find(stage => stage.Name === view.stage);
+  const keyOf = stage => runID + '/' + stage.Name;
+  const urlOf = stage => '__BASE_PATH__/api/runs/' + encodeURIComponent(runID) + '/stages/' + encodeURIComponent(stage.Name) + '/logs';
+  const isLive = (stage, phase) => livePhases.includes(phase) && phaseOf(stage, phase).status === 'running';
+  const place = () => {
+    const key = view.stage + '/' + view.phase;
+    // The end is what matters of a log that grows or that says what went wrong.
+    if (!view.places.has(key)) view.places.set(key, {top: 0, atEnd: running || broken(phaseOf(shown(), view.phase))});
+    return view.places.get(key);
   };
-  const heading = element('h4', '', stage.Name);
-  heading.append(statusIcon(stage.Status));
-  detail.replaceChildren(heading);
-  const times = timing(stage.StartedAt, stage.FinishedAt);
-  if (times) detail.append(element('p', 'metadata', times));
-  // A failed phase shows its own error; repeat the stage's only if it says more.
-  const reported = (stage.Phases || []).some(phase => phase.error && (stage.Error || '').endsWith(phase.error));
-  if (stage.Error && !reported) detail.append(stage.Status === 'interrupted' ? element('p', 'metadata', stage.Error) :
-    element('p', 'stage-phase-error', 'Stage error: ' + stage.Error));
-  if (stage.KeptFrom) {
-    const kept = element('p', 'metadata', 'Kept from ');
-    kept.append(runLink(stage.KeptFrom), '. The stage did not run again; its logs are there.');
-    detail.append(kept);
+  const keepPlace = () => { log.scrollTop = place().atEnd ? log.scrollHeight : place().top; };
+
+  // The reader takes over, until they ask to follow the build again.
+  function choose(stage, phase) {
+    view.following = view.paused = false;
+    view.stage = stage;
+    view.phase = phase;
+    draw();
   }
-  if (stage.OutputHash) sections.output_stashing.append(element('p', 'metadata', 'Output ' + stage.OutputHash));
-  detail.append(...Object.values(sections));
-  const key = runID + '/' + stage.Name;
-  // Logs change only when a phase does, except those being followed.
-  const signature = JSON.stringify([stage.Status, stage.Phases]);
-  const url = '__BASE_PATH__/api/runs/' + encodeURIComponent(runID) + '/stages/' + encodeURIComponent(stage.Name) + '/logs';
-  const show = known => {
-    showLogs(sections, key, stage, known.logs);
-    const live = (stage.Phases || []).find(phase => livePhases.includes(phase.name) && phase.status === 'running');
-    if (live) followLogs(sections[live.name], key, url, known, live.name);
-  };
-  const known = stageLogs.get(key);
-  if (known && known.signature === signature) {
-    show(known);
-    return;
+  follow.addEventListener('click', () => {
+    view.following = true;
+    view.paused = false;
+    draw();
+    place().atEnd = true;
+    keepPlace();
+    log.focus({preventScroll: true});
+  });
+  log.addEventListener('scroll', () => {
+    if (!log.clientHeight || !drawnText) return;
+    const now = place();
+    now.top = log.scrollTop;
+    now.atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    if (!running) return;
+    // Scrolling away from the end also stops the page from moving on to
+    // another step; scrolling back undoes just that.
+    if (view.following && !now.atEnd) {
+      view.following = false;
+      view.paused = true;
+      drawFollow();
+    } else if (view.paused && now.atEnd) {
+      view.following = true;
+      view.paused = false;
+      draw();
+    }
+  });
+  new ResizeObserver(() => { if (shown()) keepPlace(); }).observe(log);
+
+  // Its place is reserved, so that nothing moves when it appears.
+  function drawFollow() { follow.style.visibility = running && !view.following ? 'visible' : 'hidden'; }
+  function drawList() {
+    if ([...buttons.keys()].join('\n') !== stages.map(stage => stage.Name).join('\n')) {
+      // Stages arrive in dependency order, with ties broken by name.
+      buttons = new Map(stages.map(({Name: name}) => {
+        const button = element('button', 'stage-select');
+        button.type = 'button';
+        const time = element('span', 'metadata step-time');
+        const icon = statusIcon();
+        button.append(element('span', 'stage-name', name), time, icon);
+        button.addEventListener('click', () => choose(name, stepToShow(stages.find(stage => stage.Name === name))));
+        return [name, {button, time, icon}];
+      }));
+      list.replaceChildren(...[...buttons.values()].map(({button}) => {
+        const item = element('li');
+        item.append(button);
+        return item;
+      }));
+    }
+    for (const stage of stages) {
+      const {button, time, icon} = buttons.get(stage.Name);
+      button.setAttribute('aria-pressed', String(stage.Name === view.stage));
+      setStatusIcon(icon, stage.Status);
+      showTime(time, stage.StartedAt, stage.FinishedAt, stage.Status === 'running');
+    }
   }
-  const loading = element('p', 'metadata', 'Loading logs...');
-  sections.stage_run.append(loading);
-  try {
+  function drawInfo(stage, phase) {
+    // A failed phase shows its own error; repeat the stage's only if it says more.
+    const reported = (stage.Phases || []).some(phase => phase.error && (stage.Error || '').endsWith(phase.error));
+    const stageError = reported ? '' : stage.Error;
+    const output = phase.name === 'output_stashing' ? stage.OutputHash : '';
+    redraw(info, [stage.Name, phase, stage.Status, stageError, stage.KeptFrom, output], () => {
+      const when = timing(phase.started_at, phase.finished_at);
+      const parts = [element('p', 'metadata', phaseLabel(phase.name) + (when ? ' | ' + when : ''))];
+      if (phase.detail) parts.push(element('p', '', phase.detail));
+      if (phase.error) parts.push(element('p', phase.status === 'interrupted' ? 'metadata' : 'stage-phase-error', phase.status === 'interrupted' ? phase.error : 'Error: ' + phase.error));
+      if (stageError) parts.push(element('p', stage.Status === 'interrupted' ? 'metadata' : 'stage-phase-error', stage.Status === 'interrupted' ? stageError : 'Stage error: ' + stageError));
+      if (stage.KeptFrom) {
+        const kept = element('p', 'metadata', 'Kept from ');
+        kept.append(runLink(stage.KeptFrom), '. The stage did not run again; its logs are there.');
+        parts.push(kept);
+      }
+      if (output) parts.push(element('p', 'metadata', 'Output ' + output));
+      return parts;
+    });
+  }
+  // Why there is no output to read.
+  function emptyNote(stage, phase, known) {
+    if (phase.status === 'skipped' || stage.Status === 'skipped') return 'Skipped.';
+    if (phase.status === 'pending' || stage.Status === 'pending') return running ? 'This step has not started.' : 'This step did not run.';
+    if (failures.has(keyOf(stage))) return 'Could not load the output: ' + failures.get(keyOf(stage)) + '. Trying again...';
+    if (!known) return 'Loading output...';
+    if (phase.status === 'running') return livePhases.includes(phase.name) ? 'Waiting for output...' : 'The output appears when this step finishes.';
+    return 'No output recorded.';
+  }
+  function drawLog() {
+    const stage = shown();
+    const phase = phaseOf(stage, view.phase);
+    const known = stageLogs.get(keyOf(stage));
+    const text = known ? plainText(known.logs[phase.name] || '') : '';
+    log.dataset.note = emptyNote(stage, phase, known);
+    const id = keyOf(stage) + '/' + phase.name;
+    // Output that only grew is added to, which keeps a selection in it.
+    if (id === drawnLog && drawnText && text.startsWith(drawnText)) {
+      if (text.length > drawnText.length) log.append(text.slice(drawnText.length));
+    } else if (id !== drawnLog || text !== drawnText) {
+      log.textContent = text;
+    }
+    drawnLog = id;
+    drawnText = text;
+    keepPlace();
+  }
+  function draw() {
+    if (!stages.length) return;
+    if (view.following || !shown()) {
+      const stage = stageToShow(stages, view.stage);
+      view.stage = stage.Name;
+      view.phase = stepToShow(stage);
+      if (running && view.following) place().atEnd = true;
+    }
+    const stage = shown();
+    drawList();
+    headingName.textContent = stage.Name;
+    setStatusIcon(headingIcon, stage.Status);
+    times.textContent = timing(stage.StartedAt, stage.FinishedAt);
+    for (const [name, step] of steps) {
+      const phase = phaseOf(stage, name);
+      step.button.setAttribute('aria-pressed', String(name === view.phase));
+      setStatusIcon(step.icon, phase.status);
+      showTime(step.time, phase.started_at, phase.finished_at, phase.status === 'running');
+    }
+    drawFollow();
+    drawInfo(stage, phaseOf(stage, view.phase));
+    drawLog();
+    load(stage);
+    poll();
+  }
+  // Fetches a stage's whole output after one of its phases changed. What was
+  // there stays until the answer arrives.
+  async function load(stage) {
+    if (['pending', 'skipped'].includes(stage.Status)) return;
+    const key = keyOf(stage);
+    const signature = JSON.stringify([stage.Status, stage.Phases]);
+    if (stageLogs.get(key)?.signature === signature || loading.get(key) === signature) return;
+    loading.set(key, signature);
     // The server shares answers for a second. The state keeps this one apart
     // from an answer given before the phase ended, or before another server
     // took the stage over, which the detail says.
     const state = [stage.Status, ...(stage.Phases || []).map(phase =>
       phase.status + (phase.status === 'running' ? phase.detail || '' : ''))].join('-');
-    const data = await getJSON(url + '?state=' + encodeURIComponent(state));
-    const fetched = {signature, logs: data.logs, next: data.next || {}};
-    stageLogs.set(key, fetched);
-    // Another stage may have been selected meanwhile; these nodes are then detached.
-    loading.remove();
-    show(fetched);
-    // The whole output replaces what was followed; keep the reader's place.
-    const output = known && known.follower && sections[known.follower.phase].querySelector('[data-scroll]');
-    if (output) output.scrollTop = known.atEnd === false ? known.top : output.scrollHeight;
-  } catch (cause) {
-    loading.className = 'stage-phase-error';
-    loading.textContent = 'Could not load logs: ' + cause.message;
+    let failure;
+    try {
+      const data = await getJSON(urlOf(stage) + '?state=' + encodeURIComponent(state));
+      if (loading.get(key) !== signature) return; // The stage has moved on.
+      stageLogs.set(key, {signature, logs: data.logs || {}, next: data.next || {}});
+      failures.delete(key);
+    } catch (cause) {
+      if (loading.get(key) !== signature) return;
+      failure = cause;
+      failures.set(key, cause.message);
+    }
+    if (failure) {
+      setTimeout(() => {
+        if (loading.get(key) === signature) loading.delete(key);
+        if (container.isConnected) draw();
+      }, idlePace);
+    } else {
+      loading.delete(key);
+    }
+    if (container.isConnected && shown()?.Name === stage.Name) drawLog();
   }
-}
-function stageBrowser(runID, stages) {
-  const container = element('div', 'build-stages');
-  const list = element('ol', 'stage-list');
-  list.setAttribute('aria-label', 'Stages');
-  const detail = element('section', 'stage-detail');
-  const buttons = new Map();
-  const select = stage => {
-    for (const [name, button] of buttons) button.setAttribute('aria-pressed', String(name === stage.Name));
-    showStage(detail, runID, stage);
-  };
-  // Stages arrive in dependency order, with ties broken by name.
-  stages.forEach(stage => {
-    const item = element('li');
-    const button = element('button', 'stage-select');
-    button.type = 'button';
-    button.append(element('span', '', stage.Name), statusIcon(stage.Status));
-    button.dataset.focus = runID + '/' + stage.Name;
-    button.addEventListener('click', () => {
-      selectedStages.set(runID, stage.Name);
-      select(stage);
-    });
-    buttons.set(stage.Name, button);
-    item.append(button);
-    list.append(item);
-  });
-  container.append(list, detail);
-  select(stages.find(stage => stage.Name === selectedStages.get(runID)) ||
-    stages.find(stage => stage.Status === 'failed' || stage.Status === 'interrupted') ||
-    stages.find(stage => stage.Status === 'running') || stages[0]);
-  return container;
+  // Adds the output of the step that is shown, as long as it runs.
+  async function poll() {
+    if (polling || !isLive(shown(), view.phase)) return;
+    polling = true;
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, activePace * (0.9 + Math.random() * 0.2)));
+      const stage = shown(), phase = view.phase;
+      if (!container.isConnected || !isLive(stage, phase)) break;
+      const known = stageLogs.get(keyOf(stage));
+      if (document.hidden || !known) continue;
+      const after = known.next[phase] || 0;
+      let data;
+      try {
+        data = await getJSON(urlOf(stage) + '?phase=' + phase + '&after=' + after);
+      } catch (cause) {
+        continue; // The build's own updates report a server that does not answer.
+      }
+      // The whole output may have arrived meanwhile.
+      if (stageLogs.get(keyOf(stage)) !== known || (known.next[phase] || 0) !== after) continue;
+      known.next[phase] = data.next;
+      if (!data.text) continue;
+      let text = (known.logs[phase] || '') + data.text;
+      if (text.length > maxLiveLog) text = '[earlier output truncated]\n' + text.slice(text.indexOf('\n', text.length - maxLiveLog) + 1);
+      known.logs[phase] = text;
+      if (shown() && shown().Name === stage.Name && view.phase === phase) drawLog();
+    }
+    polling = false;
+  }
+  return {node: container, update(newStages, isRunning) {
+    stages = newStages;
+    running = isRunning;
+    container.hidden = !stages.length;
+    draw();
+  }};
 }
 async function getJSON(url) {
   const response = await fetch(url);
@@ -317,6 +462,9 @@ async function getJSON(url) {
     failure.status = response.status;
     throw failure;
   }
+  // Small differences are only the time the answer took.
+  const ahead = Date.parse(response.headers.get('Date')) - Date.now();
+  clockAhead = Math.abs(ahead) > 3000 ? ahead : 0;
   return response.json();
 }
 // The page of a package, or of one of its versions.
@@ -361,7 +509,6 @@ function packageColumn(title, items, consumed) {
   column.append(list);
   return column;
 }
-// One build, as shown below a commit and on its own page.
 // failureSummary describes where and how a run failed, as the CLI does.
 function failureSummary(failure) {
   const where = [];
@@ -416,111 +563,133 @@ function releaseHint(build) {
   return hint;
 }
 
-function buildCard(build, linkToPage) {
-  const card = element('article');
+// One line saying how a build is doing.
+function resultText(run, stages) {
+  if (run.Status === 'running') {
+    const active = stages.filter(stage => stage.Status === 'running').map(stage => stage.Name);
+    const done = stages.filter(stage => !['running', 'pending'].includes(stage.Status)).length;
+    return 'Running' + (active.length ? ' ' + active.join(', ') : '') +
+      (stages.length ? ' | ' + done + ' of ' + stages.length + ' stages done' : '');
+  }
+  if (run.Failure) {
+    const summary = failureSummary(run.Failure);
+    return run.Status === 'interrupted' ? summary[0].toUpperCase() + summary.slice(1) : 'Failure: ' + summary;
+  }
+  return run.Status[0].toUpperCase() + run.Status.slice(1);
+}
+// What was special about how a build came about.
+function buildNotes(run) {
+  const notes = [];
+  if (run.Promotion) {
+    const promoted = element('p', '', 'Promotion "' + run.Promotion + '" of build ');
+    promoted.append(runLink(run.PromotedRun));
+    if (run.Tag) promoted.append(', started by tag ' + run.Tag);
+    notes.push(promoted);
+  }
+  if (run.ReusedRun) {
+    const [before, after] = run.Promotion ? ['Nothing was run: ', ' had promoted that build the same way.'] :
+      run.Status === 'failed' ? ['Not run: the same inputs already failed in ', '.'] :
+      ['Reused the outputs of ', ', which built the same inputs. Nothing was built.'];
+    const reused = element('p', 'metadata', before);
+    reused.append(runLink(run.ReusedRun), after);
+    notes.push(reused);
+  }
+  if (run.RebuildReason) notes.push(element('p', 'metadata', 'Rebuilt on request: ' + run.RebuildReason));
+  return notes;
+}
+// What to know about a build that went wrong, beyond its result line.
+function failureNotes(run) {
+  // An interrupted build did not fail, so nothing about it is shown as an error.
+  const interrupted = run.Status === 'interrupted';
+  const notes = [];
+  if (run.Failure) notes.push(element('p', 'metadata', failureAdvice(run)));
+  if (run.Error && !interrupted) notes.push(element('p', 'build-error', 'Build error: ' + run.Error));
+  if (run.Failure && run.Failure.excerpt) {
+    const output = element('details');
+    output.append(element('summary', '', interrupted ? 'End of the output' : 'End of the failed output'), element('pre', '', run.Failure.excerpt));
+    notes.push(output);
+  }
+  if (run.PassedOnRetry) {
+    const passed = element('p', 'metadata', 'Passed on retry: ');
+    passed.append(runLink(run.PassedOnRetry),
+      ' built the same inputs successfully, so this failure did not come from the inputs.');
+    notes.push(passed);
+  }
+  return notes;
+}
+// One build, as shown below a commit and on its own page. What can appear or
+// grow while it runs comes below its stages, so that they stay where they are.
+function buildCard(id, linkToPage) {
+  const card = element('article', 'build-card');
   const heading = element('h3');
   if (linkToPage) {
-    const link = element('a', '', build.run.ID);
-    link.href = '__BASE_PATH__/runs/' + encodeURIComponent(build.run.ID);
+    const link = element('a', '', id);
+    link.href = '__BASE_PATH__/runs/' + encodeURIComponent(id);
     link.title = 'Open this build\'s page';
     heading.append(link);
   } else {
-    heading.append(build.run.ID);
+    heading.append(id);
   }
-  heading.append(statusIcon(build.run.Status));
-  const source = element('p', 'metadata', 'Commit ');
-  source.append(commitReference(build.run.Commit, build.commit_url));
-  const times = timing(build.run.StartedAt, build.run.FinishedAt);
-  const metadata = element('p', 'metadata', (build.run.Version ? 'Version: ' + build.run.Version + ' | ' : '') +
-    'Trigger: ' + build.run.Trigger +
-    ' | Attempts: ' + build.run.Attempts + (times ? ' | ' + times : ''));
-  card.append(heading, source, metadata);
-  if (build.run.Promotion) {
-    const promoted = element('p', '', 'Promotion "' + build.run.Promotion + '" of build ');
-    promoted.append(runLink(build.run.PromotedRun));
-    if (build.run.Tag) promoted.append(', started by tag ' + build.run.Tag);
-    card.append(promoted);
-  }
-  if (build.run.ReusedRun && build.run.Promotion) {
-    const repeated = element('p', 'metadata', 'Nothing was run: ');
-    repeated.append(runLink(build.run.ReusedRun), ' had promoted that build the same way.');
-    card.append(repeated);
-  } else if (build.run.ReusedRun && build.run.Status === 'failed') {
-    const repeated = element('p', 'metadata', 'Not run: the same inputs already failed in ');
-    repeated.append(runLink(build.run.ReusedRun), '.');
-    card.append(repeated);
-  } else if (build.run.ReusedRun) {
-    const reused = element('p', 'metadata', 'Reused the outputs of ');
-    reused.append(runLink(build.run.ReusedRun), ', which built the same inputs. Nothing was built.');
-    card.append(reused);
-  }
-  if (build.run.RebuildReason) card.append(element('p', 'metadata', 'Rebuilt on request: ' + build.run.RebuildReason));
-  // An interrupted build did not fail, so nothing about it is shown as an error.
-  const interrupted = build.run.Status === 'interrupted';
-  if (build.run.Failure) {
-    const summary = failureSummary(build.run.Failure);
-    card.append(interrupted ? element('p', '', summary[0].toUpperCase() + summary.slice(1)) :
-      element('p', 'build-error', 'Failure: ' + summary),
-      element('p', 'metadata', failureAdvice(build.run)));
-    if (build.run.Failure.excerpt) {
-      const output = element('details');
-      output.append(element('summary', '', interrupted ? 'End of the output' : 'End of the failed output'), element('pre', '', build.run.Failure.excerpt));
-      card.append(output);
-    }
-  }
-  if (build.run.PassedOnRetry) {
-    const passed = element('p', 'metadata', 'Passed on retry: ');
-    passed.append(runLink(build.run.PassedOnRetry),
-      ' built the same inputs successfully, so this failure did not come from the inputs.');
-    card.append(passed);
-  }
-  if (build.release_tags) card.append(releaseHint(build));
-  if (build.release_tag_error) card.append(element('p', 'build-error', 'Release tags are unavailable: ' + build.release_tag_error));
-  if (build.link_error) card.append(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
-  if (build.run.Error && !interrupted) card.append(element('p', 'build-error', 'Build error: ' + build.run.Error));
-  if (build.run.EffectiveIdentity) card.append(element('p', '', 'Effective identity: ' + build.run.EffectiveIdentity));
+  const icon = statusIcon();
+  heading.append(icon);
+  const result = element('p', 'build-result');
+  const resultLabel = element('span');
+  const resultTime = element('span', 'metadata');
+  result.append(resultLabel, ' ', resultTime);
+  const source = element('p', 'metadata');
+  const metadata = element('p', 'metadata');
+  const [notes, failure, links] = [element('div'), element('div'), element('div')];
   const packages = element('div', 'package-columns');
-  packages.append(packageColumn('Package inbox', build.inbox, true),
-    packageColumn('Package outbox', build.outbox, false));
-  card.append(packages);
-  if (build.stages.length) card.append(stageBrowser(build.run.ID, build.stages));
+  const browser = stageBrowser(id);
+  card.append(heading, result, source, metadata, notes, browser.node, failure, packages, links);
+  card.update = build => {
+    const run = build.run;
+    const isRunning = run.Status === 'running';
+    setStatusIcon(icon, run.Status);
+    resultLabel.textContent = resultText(run, build.stages);
+    resultLabel.className = run.Status === 'failed' ? 'build-error' : '';
+    showTime(resultTime, run.StartedAt, run.FinishedAt, isRunning);
+    redraw(source, [run.Commit, build.commit_url], () => ['Commit ', commitReference(run.Commit, build.commit_url)]);
+    const times = timing(run.StartedAt, run.FinishedAt);
+    metadata.textContent = (run.Version ? 'Version: ' + run.Version + ' | ' : '') + 'Trigger: ' + run.Trigger +
+      ' | Attempts: ' + run.Attempts + (times ? ' | ' + times : '');
+    redraw(notes, [run.Promotion, run.PromotedRun, run.Tag, run.ReusedRun, run.RebuildReason, run.Status === 'failed'], () => buildNotes(run));
+    browser.update(build.stages, isRunning);
+    redraw(failure, [run.Status, run.Promotion, run.Failure, run.Error, run.PassedOnRetry], () => failureNotes(run));
+    redraw(packages, [build.inbox, build.outbox], () => [packageColumn('Package inbox', build.inbox, true),
+      packageColumn('Package outbox', build.outbox, false)]);
+    redraw(links, [build.release_tags, run.Commit, build.release_tag_error, build.link_error, run.EffectiveIdentity], () => {
+      const parts = [];
+      if (build.release_tags) parts.push(releaseHint(build));
+      if (build.release_tag_error) parts.push(element('p', 'build-error', 'Release tags are unavailable: ' + build.release_tag_error));
+      if (build.link_error) parts.push(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
+      if (run.EffectiveIdentity) parts.push(element('p', 'identity', 'Effective identity: ' + run.EffectiveIdentity));
+      return parts;
+    });
+  };
   return card;
 }
-// Draws builds into a container, newest first. Cards of unchanged builds are
-// left alone, so their scroll positions and selections survive an update.
+// Shows builds in a container, newest first. A card stays the same element for
+// as long as its build is shown, so nothing in it moves or loses its place
+// when another part changes.
 function showBuilds(container, builds, linkToPage) {
   const existing = new Map();
   for (const card of container.children) existing.set(card.dataset.run, card);
   let position = container.firstElementChild;
   for (const build of builds) {
-    const text = JSON.stringify(build);
-    const old = existing.get(build.run.ID);
-    existing.delete(build.run.ID);
-    let card = old;
-    if (!old || old.dataset.build !== text) {
-      card = buildCard(build, linkToPage);
-      card.dataset.run = build.run.ID;
-      card.dataset.build = text;
-    }
-    if (old && card !== old) {
-      replaceKeepingPlace(old, card);
-      if (position === old) position = card;
+    const id = build.run.ID;
+    let card = existing.get(id);
+    existing.delete(id);
+    if (!card) {
+      card = buildCard(id, linkToPage);
+      card.dataset.run = id;
     }
     if (card === position) position = position.nextElementSibling;
     else container.insertBefore(card, position);
+    const text = JSON.stringify(build);
+    if (card.shownBuild === text) continue;
+    card.shownBuild = text;
+    card.update(build); // Once in the page, where logs can be scrolled.
   }
   for (const card of existing.values()) card.remove();
-}
-function replaceKeepingPlace(old, card) {
-  const scrolled = [...old.querySelectorAll('[data-scroll]')].map(node => [node.dataset.scroll, node.scrollTop]);
-  const focused = old.contains(document.activeElement) && document.activeElement.dataset.focus;
-  old.replaceWith(card);
-  for (const [key, top] of scrolled) {
-    const node = card.querySelector('[data-scroll="' + CSS.escape(key) + '"]');
-    if (node) node.scrollTop = top;
-  }
-  if (focused) {
-    const node = card.querySelector('[data-focus="' + CSS.escape(focused) + '"]');
-    if (node) node.focus();
-  }
 }
