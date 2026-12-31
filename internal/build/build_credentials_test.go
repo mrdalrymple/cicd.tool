@@ -3,6 +3,7 @@ package build
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,10 +18,10 @@ const credentialSecret = "s3cr3t-token-value"
 
 // ExecEnv makes fakeDocker a backend that can inject credentials. The step
 // output echoes the value so the test can see whether it is masked.
-func (d *fakeDocker) ExecEnv(_ context.Context, container, script string, env map[string]string) (string, error) {
+func (d *fakeDocker) ExecEnv(_ context.Context, container, script string, env map[string]string, live io.Writer) (string, error) {
 	d.envSeen = append(d.envSeen, env)
 	command := stageCommands(script)
-	return d.result("using "+env["PUBLISH_TOKEN"], d.exec(container, command))
+	return shownLive(live)(d.result("using "+env["PUBLISH_TOKEN"], d.exec(container, command)))
 }
 
 type fakeCredentials struct {

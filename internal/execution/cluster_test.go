@@ -63,7 +63,7 @@ func TestClusterGivesAPodItsCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.ExecEnv(context.Background(), pod, "true", map[string]string{"A": "b"}); err != nil {
+	if _, err := runner.ExecEnv(context.Background(), pod, "true", map[string]string{"A": "b"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(fake.podPath(credentialsDir + "/env")); err != nil || string(got) != "export A='b'\n" {

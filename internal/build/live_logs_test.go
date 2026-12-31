@@ -3,11 +3,14 @@ package build
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"app/internal/artifact"
 	"app/internal/imageargs"
+	"app/internal/packagestore"
 )
 
 type liveStore struct {
@@ -179,5 +182,37 @@ func TestImageBuildOutputIsLiveAndRecordedOnce(t *testing.T) {
 	service.LiveLogs, stage.Logs = nil, nil
 	if err := service.buildImage(context.Background(), &fakeDocker{}, "", "", "image", nil, args, stage); err != nil || stage.Logs["container_setup"] == "" {
 		t.Fatalf("without live logs: %v, %v", stage.Logs, err)
+	}
+}
+
+func TestStepOutputIsLiveAsItIsRecorded(t *testing.T) {
+	for _, fail := range []string{"", "publish"} {
+		live := &liveStore{}
+		repo := Repository{ID: "git:1", URL: "https://github.com/acme/tool.git", FullName: "acme/tool"}
+		workspace, store := t.TempDir(), &memoryStore{repo: repo}
+		service := Service{
+			Images: fakeImages{}, Workspace: workspace, Store: store, Docker: &fakeDocker{failStage: fail},
+			Git:         &fakeGit{repo: repo, spec: credentialPipeline},
+			Artifacts:   artifact.Local{Root: filepath.Join(workspace, "artifacts")},
+			Packages:    packagestore.Local{Root: t.TempDir()},
+			Credentials: &fakeCredentials{allowed: true},
+			LiveLogs:    newTestLiveLogs(live, nil),
+		}
+		if _, err := service.Trigger(context.Background(), repo.URL, strings.Repeat("a", 40), "manual"); (err != nil) != (fail != "") {
+			t.Fatal(err)
+		}
+		var steps []LiveLogChunk
+		for _, save := range live.saves {
+			for _, chunk := range save {
+				if chunk.Phase == "stage_run" {
+					steps = append(steps, chunk)
+				}
+			}
+		}
+		text, _ := JoinLiveLog(steps, 0)
+		recorded := store.stages["publish"].Logs["stage_run"]
+		if AppendLog("", text) != recorded || !strings.Contains(text, "$ publish\nusing ***") {
+			t.Fatalf("live %q, recorded %q", text, recorded)
+		}
 	}
 }

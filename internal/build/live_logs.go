@@ -172,14 +172,20 @@ func (s *liveLog) Write(text []byte) (int, error) {
 
 // close saves the rest, trying once. No more is saved once it returns, so that saving the
 // stage afterwards leaves nothing behind.
-func (s *liveLog) close() {
+func (s *liveLog) close() { s.end(false) }
+
+// end is close, but with discard it saves nothing more: another process may
+// already be saving the output of the same phase.
+func (s *liveLog) end(discard bool) {
 	if s == nil {
 		return
 	}
 	s.logs.mu.Lock()
 	delete(s.logs.streams, s)
 	s.logs.mu.Unlock()
-	s.logs.save([]*liveLog{s}, true)
+	if !discard {
+		s.logs.save([]*liveLog{s}, true)
+	}
 	s.logs.saving.Lock()
 	defer s.logs.saving.Unlock()
 	s.logs.mu.Lock()
@@ -223,7 +229,7 @@ func (s *liveLog) cut(all bool) {
 		s.keepFrom++
 	}
 	s.unsaved = &LiveLogChunk{RunID: s.run, Stage: s.stage, Phase: s.phase, Seq: s.seq,
-		Text: strings.ToValidUTF8(string(s.pending[:end]), "\uFFFD"), KeepFrom: s.keepFrom}
+		Text: strings.ToValidUTF8(withoutStepMarker(string(s.pending[:end])), "\uFFFD"), KeepFrom: s.keepFrom}
 	s.pending = append([]byte(nil), s.pending[end:]...)
 }
 

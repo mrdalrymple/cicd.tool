@@ -282,8 +282,9 @@ func (p kubernetesPlatform) Launch(ctx context.Context, pod, command string, env
 }
 
 // Follow reads the pod's log until the steps have ended.
-func (p kubernetesPlatform) Follow(ctx context.Context, pod string) (string, error) {
+func (p kubernetesPlatform) Follow(ctx context.Context, pod string, live io.Writer) (string, error) {
 	var output bytes.Buffer
+	target := withLive(&output, live)
 	for {
 		var chunk []byte
 		var status string
@@ -293,7 +294,9 @@ func (p kubernetesPlatform) Follow(ctx context.Context, pod string) (string, err
 		}); err != nil {
 			return output.String(), fmt.Errorf("follow stage pod %s: %w", pod, err)
 		}
-		output.Write(chunk)
+		if _, err := target.Write(chunk); err != nil {
+			return output.String(), err
+		}
 		if len(chunk) == logChunk {
 			continue // there is more to read
 		}

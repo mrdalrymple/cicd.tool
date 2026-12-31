@@ -86,12 +86,12 @@ func (c *Cluster) Tag(ctx context.Context, image, reference string) error {
 
 // ExecEnv runs a command in a pod with environment variables set, when the pod
 // runner can; it is how a stage in a cluster receives its credentials.
-func (p clusterPlatform) ExecEnv(ctx context.Context, pod, command string, env map[string]string) (string, error) {
+func (p clusterPlatform) ExecEnv(ctx context.Context, pod, command string, env map[string]string, live io.Writer) (string, error) {
 	runner, ok := p.StageRunner.(build.EnvExecer)
 	if !ok {
 		return "", fmt.Errorf("this execution backend cannot give a stage its credentials yet")
 	}
-	return runner.ExecEnv(ctx, pod, command, env)
+	return runner.ExecEnv(ctx, pod, command, env, live)
 }
 
 // The build.StageContinuer methods pass on to the pod runner. They are written
@@ -128,12 +128,12 @@ func (p clusterPlatform) Launch(ctx context.Context, pod, script string, env map
 	return runner.Launch(ctx, pod, script, env)
 }
 
-func (p clusterPlatform) Follow(ctx context.Context, pod string) (string, error) {
+func (p clusterPlatform) Follow(ctx context.Context, pod string, live io.Writer) (string, error) {
 	runner, err := p.continuer()
 	if err != nil {
 		return "", err
 	}
-	return runner.Follow(ctx, pod)
+	return runner.Follow(ctx, pod, live)
 }
 
 func (p clusterPlatform) PickUp(ctx context.Context, handle, source string) (string, map[string]string, error) {
@@ -152,8 +152,8 @@ func (p clusterPlatform) Discard(ctx context.Context, handle string) error {
 	return runner.Discard(ctx, handle)
 }
 
-func (c *Cluster) ExecEnv(ctx context.Context, pod, command string, env map[string]string) (string, error) {
-	return c.ForPlatform("").(build.EnvExecer).ExecEnv(ctx, pod, command, env)
+func (c *Cluster) ExecEnv(ctx context.Context, pod, command string, env map[string]string, live io.Writer) (string, error) {
+	return c.ForPlatform("").(build.EnvExecer).ExecEnv(ctx, pod, command, env, live)
 }
 
 func (c *Cluster) Push(ctx context.Context, image string, login *build.RegistryLogin) (string, error) {
@@ -164,8 +164,8 @@ func (c *Cluster) Start(ctx context.Context, image, source, inbox string) (strin
 	return c.ForPlatform("").Start(ctx, image, source, inbox)
 }
 
-func (c *Cluster) Exec(ctx context.Context, pod, command string) (string, error) {
-	return c.ForPlatform("").Exec(ctx, pod, command)
+func (c *Cluster) Exec(ctx context.Context, pod, command string, live io.Writer) (string, error) {
+	return c.ForPlatform("").Exec(ctx, pod, command, live)
 }
 
 func (c *Cluster) ReleaseWorkspace(ctx context.Context, pod string) error {

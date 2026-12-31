@@ -160,7 +160,7 @@ echo built >/workspace/out.txt`
 	// The first server stops while the steps wait.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if _, err := first.Follow(ctx, pod); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := first.Follow(ctx, pod, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Follow = %v, want it stopped", err)
 	}
 	if err := os.WriteFile(p.podPath("/workspace/go"), nil, 0o600); err != nil {
@@ -173,7 +173,7 @@ echo built >/workspace/out.txt`
 	if err != nil || taken != pod || env["TOKEN"] != secret {
 		t.Fatalf("PickUp = %q, %q, %v", taken, env, err)
 	}
-	output, err := second.Follow(context.Background(), pod)
+	output, err := second.Follow(context.Background(), pod, nil)
 	if err != nil || output != "first "+secret+"\nsecond\n" {
 		t.Fatalf("output = %q, %v; want all of it, in order", output, err)
 	}
@@ -205,9 +205,10 @@ func TestFollowReturnsTheExitStatusAndTheOutputOfAFailingStep(t *testing.T) {
 	if err := server.Launch(context.Background(), pod, "trap 'echo marker' EXIT\necho before\nexit 3\necho after", nil); err != nil {
 		t.Fatal(err)
 	}
-	output, err := server.Follow(context.Background(), pod)
-	if err == nil || !strings.Contains(err.Error(), "exit status 3") || output != "before\nmarker\n" {
-		t.Fatalf("Follow = %q, %v", output, err)
+	var live bytes.Buffer
+	output, err := server.Follow(context.Background(), pod, &live)
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") || output != "before\nmarker\n" || live.String() != output {
+		t.Fatalf("Follow = %q, %v; live %q", output, err, live.String())
 	}
 }
 
@@ -243,7 +244,7 @@ func TestABrokenConnectionNeitherFailsNorRepeatsTheSteps(t *testing.T) {
 	if err := server.Launch(context.Background(), pod, "echo ran >>/workspace/ran\necho one\nsleep 1\necho two", nil); err != nil {
 		t.Fatal(err)
 	}
-	output, err := server.Follow(context.Background(), pod)
+	output, err := server.Follow(context.Background(), pod, nil)
 	if err != nil || output != "one\ntwo\n" {
 		t.Fatalf("Follow = %q, %v", output, err)
 	}
@@ -261,7 +262,7 @@ func TestAnUploadThatArrivesEmptyIsSentAgain(t *testing.T) {
 	if err := server.Launch(context.Background(), pod, `echo "got $TOKEN" | tr a-z A-Z`, map[string]string{"TOKEN": "value"}); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := server.Follow(context.Background(), pod); err != nil || output != "GOT VALUE\n" {
+	if output, err := server.Follow(context.Background(), pod, nil); err != nil || output != "GOT VALUE\n" {
 		t.Fatalf("Follow = %q, %v; want the steps to have had their credentials", output, err)
 	}
 	if _, env, err := p.server().PickUp(context.Background(), handle, t.TempDir()); err != nil || env["TOKEN"] != "value" {
@@ -356,7 +357,7 @@ func TestAPodThatEndsWhileFollowedFailsTheStage(t *testing.T) {
 	pod, _, _ := p.start(t, server, time.Hour)
 	p.fail = func(string) (bool, error) { return false, errors.New("container not found") }
 	p.state = `{"status":{"phase":"Failed","containerStatuses":[{"state":{"terminated":{"reason":"OOMKilled","exitCode":137}}}]}}`
-	if _, err := server.Follow(context.Background(), pod); err == nil || !strings.Contains(err.Error(), "OOMKilled") {
+	if _, err := server.Follow(context.Background(), pod, nil); err == nil || !strings.Contains(err.Error(), "OOMKilled") {
 		t.Fatalf("err = %v, want the reason", err)
 	}
 }
@@ -425,7 +426,7 @@ func TestAPodEndsItselfOnlyWhenNoServerAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The steps take twice the limit, which only counts time without contact.
-	if output, err := server.Follow(context.Background(), pod); err != nil || output != "done\n" {
+	if output, err := server.Follow(context.Background(), pod, nil); err != nil || output != "done\n" {
 		t.Fatalf("Follow = %q, %v; the limit must not end a build that is followed", output, err)
 	}
 	select {
@@ -473,7 +474,7 @@ func TestAPodHasASignersFilesAtItsDirectory(t *testing.T) {
 		map[string]string{"SIGN_CERTIFICATE": "Acme"}); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := stage.Follow(context.Background(), pod); err != nil {
+	if output, err := stage.Follow(context.Background(), pod, nil); err != nil {
 		t.Fatalf("%s: %v", output, err)
 	}
 	root, err := placed.CollectOutbox(context.Background(), pod, []string{"*"})

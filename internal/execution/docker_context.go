@@ -311,15 +311,15 @@ func (d dockerPlatform) CollectOutbox(context.Context, string, []string) (string
 	return "", nil
 }
 
-func (d dockerPlatform) Exec(ctx context.Context, container, command string) (string, error) {
-	return d.ExecEnv(ctx, container, command, nil)
+func (d dockerPlatform) Exec(ctx context.Context, container, command string, live io.Writer) (string, error) {
+	return d.ExecEnv(ctx, container, command, nil, live)
 }
 
 // ExecEnv runs the command with the given environment variables set for it.
 // Only the variable names go on the docker command line (`-e NAME`); docker
 // reads each value from its own environment, so values are not visible in a
 // process listing.
-func (d dockerPlatform) ExecEnv(ctx context.Context, container, command string, env map[string]string) (string, error) {
+func (d dockerPlatform) ExecEnv(ctx context.Context, container, command string, env map[string]string, live io.Writer) (string, error) {
 	args := []string{"exec", "-i", "--workdir", d.workspacePath()}
 	names := make([]string, 0, len(env))
 	for name := range env {
@@ -340,7 +340,7 @@ func (d dockerPlatform) ExecEnv(ctx context.Context, container, command string, 
 	} else {
 		args = append(args, "sh", "-ec", command)
 	}
-	output, err := d.cli.runForPlatformWith(ctx, d.platform, runOptions{env: process}, args...)
+	output, err := d.cli.runForPlatformWith(ctx, d.platform, runOptions{env: process, live: live}, args...)
 	if err != nil {
 		return string(output), fmt.Errorf("execute command in stage container: %w", err)
 	}

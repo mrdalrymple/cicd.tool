@@ -390,8 +390,9 @@ type StageRunner interface {
 	// the source in at Start and the inbox before the first Exec. Only the files
 	// a stage declares as outputs come back, through CollectOutbox.
 	Start(ctx context.Context, image, source, inbox string) (string, error)
-	// Exec returns the combined command output, also when it fails.
-	Exec(context.Context, string, string) (string, error)
+	// Exec returns the combined command output, also when it fails. It also
+	// writes it to live, unless that is nil, as it comes.
+	Exec(ctx context.Context, id, command string, live io.Writer) (string, error)
 	// ReleaseWorkspace makes files the container wrote to the host source
 	// directory removable by this process. It copies nothing. Backends that do
 	// not write to the host have nothing to do.
@@ -417,7 +418,7 @@ type StageCredentials interface {
 // variables for a stage's steps. A runner without it cannot run a stage that
 // requests credentials; the stage fails instead of running without them.
 type EnvExecer interface {
-	ExecEnv(ctx context.Context, id, command string, env map[string]string) (string, error)
+	ExecEnv(ctx context.Context, id, command string, env map[string]string, live io.Writer) (string, error)
 }
 
 // Docker is both halves, which a local Docker engine provides.
@@ -1541,6 +1542,12 @@ func (s *Service) setUpStage(ctx context.Context, root, checkout string, repo Re
 
 // runStageSteps runs a stage's steps, or follows those of a stage taken over.
 func (s *Service) runStageSteps(ctx context.Context, containerID string, stage pipeline.Stage, stageEnv map[string]string, prepared preparedRun, stageRun *StageRun, taken *pickedUp) error {
+	if taken != nil {
+		// The output is read again from its start, so what the last server saved
+		// of it goes. The detail tells open pages to start again too.
+		delete(stageRun.Logs, "stage_run")
+		stageRun.setPhaseDetail("stage_run", "The server restarted while the stage ran, and picked it up again at "+s.now().UTC().Format("15:04:05")+" UTC.")
+	}
 	return s.runStagePhase(ctx, stageRun, "stage_run", func() (string, error) {
 		commands := make([]string, len(stage.Steps))
 		for i, command := range stage.Steps {
@@ -1553,17 +1560,19 @@ func (s *Service) runStageSteps(ctx context.Context, containerID string, stage p
 				commands[i] = strings.ReplaceAll(commands[i], "${{ build.version_full }}", prepared.version.Full())
 			}
 		}
-		// The output of a stage taken over is read again from its start.
-		delete(stageRun.Logs, "stage_run")
+		live := s.LiveLogs.open(stageRun.RunID, stageRun.Name, "stage_run")
+		defer func() { live.end(stageRun.left(ctx)) }()
 		for _, command := range commands {
 			stageRun.appendLog("stage_run", "$ "+command)
+			_, _ = io.WriteString(live, "$ "+command+"\n")
 		}
+		steps := maskTo(live, stageEnv)
 		var output string
 		var err error
 		if taken != nil {
-			output, err = s.followTaken(ctx, stage.Platform, containerID)
+			output, err = s.followTaken(ctx, stage.Platform, containerID, steps)
 		} else {
-			output, err = s.runSteps(ctx, s.dockerForPlatform(stage.Platform), prepared, stageRun, stage.Platform, containerID, stageScript(stage.Platform, commands), stageEnv)
+			output, err = s.runSteps(ctx, s.dockerForPlatform(stage.Platform), prepared, stageRun, stage.Platform, containerID, stageScript(stage.Platform, commands), stageEnv, steps)
 		}
 		// Best effort: hide the injected values wherever the step output or an
 		// error could carry them. Transformed values are not caught.
@@ -1692,6 +1701,14 @@ func (stage *StageRun) appendLog(phase, text string) {
 		stage.Logs = make(map[string]string)
 	}
 	stage.Logs[phase] = log
+}
+
+func (stage *StageRun) setPhaseDetail(name, detail string) {
+	for index := range stage.Phases {
+		if stage.Phases[index].Name == name {
+			stage.Phases[index].Detail = detail
+		}
+	}
 }
 
 func newStagePhases(status string) []StagePhaseRun {
@@ -1841,26 +1858,6 @@ func (s *Service) resolveStageCredentials(repo Repository, run Run, stageName st
 	return s.Credentials.StageEnv(credentials.Consumer{
 		Repo: repo.URL, RepoName: repo.FullName, Stage: stageName, RunID: run.ID,
 	}, stage.Credentials)
-}
-
-// maskValues replaces every injected value in text with ***. It is a safety
-// net, not a guarantee: a value the step transforms, such as base64, is not found.
-func maskValues(text string, env map[string]string) string {
-	if text == "" || len(env) == 0 {
-		return text
-	}
-	values := make([]string, 0, len(env))
-	for _, value := range env {
-		if value != "" {
-			values = append(values, value)
-		}
-	}
-	// Longest first, so a value that contains another is masked whole.
-	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
-	for _, value := range values {
-		text = strings.ReplaceAll(text, value, "***")
-	}
-	return text
 }
 
 // maskedError reports a message with injected values hidden while keeping the

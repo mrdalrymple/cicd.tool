@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,7 @@ func (d *signDocker) WithWorkspace(directory string) (Docker, error) {
 
 type signerContainer struct{ *signDocker }
 
-func (d signerContainer) ExecEnv(_ context.Context, id, command string, env map[string]string) (string, error) {
+func (d signerContainer) ExecEnv(_ context.Context, id, command string, env map[string]string, live io.Writer) (string, error) {
 	d.command, d.env = command, env
 	container := d.containers[id]
 	list, err := os.ReadFile(filepath.Join(container.inbox, "files.txt"))
@@ -68,7 +69,7 @@ func (d signerContainer) ExecEnv(_ context.Context, id, command string, env map[
 	if d.extra != nil {
 		d.extra(container.source)
 	}
-	return "token " + env["SIGN_TOKEN"] + " for " + env[signing.EnvCertificate], d.err
+	return shownLive(live)("token "+env["SIGN_TOKEN"]+" for "+env[signing.EnvCertificate], d.err)
 }
 
 type fakeSigning struct {

@@ -3,6 +3,7 @@ package build
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -85,7 +86,7 @@ type packDocker struct {
 
 func (d *packDocker) WithWorkspace(string) (Docker, error) { return packSigner{d}, nil }
 
-func (d *packDocker) Exec(_ context.Context, id, script string) (string, error) {
+func (d *packDocker) Exec(_ context.Context, id, script string, _ io.Writer) (string, error) {
 	command := stageCommands(script)
 	d.runs = append(d.runs, command)
 	if d.fail == command {
@@ -109,7 +110,7 @@ func (d *packDocker) Exec(_ context.Context, id, script string) (string, error) 
 
 type packSigner struct{ *packDocker }
 
-func (d packSigner) ExecEnv(_ context.Context, id, _ string, env map[string]string) (string, error) {
+func (d packSigner) ExecEnv(_ context.Context, id, _ string, env map[string]string, _ io.Writer) (string, error) {
 	d.runs = append(d.runs, "sign")
 	if d.fail == "sign" {
 		return "", errors.New("the signing service is down")
@@ -431,9 +432,9 @@ type cancellingDocker struct {
 	cancel context.CancelFunc
 }
 
-func (d cancellingDocker) Exec(ctx context.Context, id, script string) (string, error) {
+func (d cancellingDocker) Exec(ctx context.Context, id, script string, live io.Writer) (string, error) {
 	d.cancel()
-	return d.packDocker.Exec(ctx, id, script)
+	return d.packDocker.Exec(ctx, id, script, live)
 }
 
 func TestStagesThatRunAgain(t *testing.T) {

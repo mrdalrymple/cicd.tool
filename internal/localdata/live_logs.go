@@ -12,6 +12,8 @@ var _ build.LiveLogStore = (*Store)(nil)
 
 // SaveLiveLogs adds output of running phases, and drops what is no longer to be
 // kept of them. It only appends, so its cost does not grow with a log's length.
+// Output of a stage that has ended is ignored: its whole output is saved, and a
+// server that lost the stage to another one may only notice later.
 func (s *Store) SaveLiveLogs(ctx context.Context, chunks []build.LiveLogChunk) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -19,9 +21,10 @@ func (s *Store) SaveLiveLogs(ctx context.Context, chunks []build.LiveLogChunk) e
 	}
 	defer tx.Rollback()
 	for _, chunk := range chunks {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO live_logs (run_id,stage,phase,seq,output) VALUES (?,?,?,?,?)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO live_logs (run_id,stage,phase,seq,output) SELECT ?,?,?,?,?
+			WHERE EXISTS (SELECT 1 FROM stage_runs WHERE run_id=? AND name=? AND status='running')
 			ON CONFLICT(run_id,stage,phase,seq) DO NOTHING`,
-			chunk.RunID, chunk.Stage, chunk.Phase, chunk.Seq, chunk.Text); err != nil {
+			chunk.RunID, chunk.Stage, chunk.Phase, chunk.Seq, chunk.Text, chunk.RunID, chunk.Stage); err != nil {
 			return fmt.Errorf("save live output of stage %q of run %q: %w", chunk.Stage, chunk.RunID, err)
 		}
 		if chunk.KeepFrom <= 1 {

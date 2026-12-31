@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -247,6 +248,12 @@ func stepResult(output string) (cleaned string, step, status int, found bool) {
 	after := output[min(index+end+1, len(output)):]
 	return before + after, step, status, true
 }
+
+var stepMarkerLine = regexp.MustCompile(`\n?` + stepMarker + ` \d+ \d+(\n|$)`)
+
+// withoutStepMarker removes the failure marker from a part of the output that is
+// shown before stepResult can read the whole.
+func withoutStepMarker(text string) string { return stepMarkerLine.ReplaceAllString(text, "") }
 
 // stepFailure classifies a step that exited with a status: killed above 128
 // (a signal), the pipeline's own failure otherwise.

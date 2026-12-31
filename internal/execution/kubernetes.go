@@ -439,8 +439,8 @@ func (p kubernetesPlatform) copyIn(ctx context.Context, pod, from, to string) er
 	return nil
 }
 
-func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string) (string, error) {
-	return p.ExecEnv(ctx, pod, command, nil)
+func (p kubernetesPlatform) Exec(ctx context.Context, pod, command string, live io.Writer) (string, error) {
+	return p.ExecEnv(ctx, pod, command, nil, live)
 }
 
 var envVariable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -478,7 +478,7 @@ func credentialScript(env map[string]string) (string, error) {
 // value is in no kubectl argument, pod spec or cluster object, only in the
 // pod's memory, and the file lasts for the moment between the two calls.
 // Linux pods only: this has not been written for a Windows pod.
-func (p kubernetesPlatform) ExecEnv(ctx context.Context, pod, command string, env map[string]string) (string, error) {
+func (p kubernetesPlatform) ExecEnv(ctx context.Context, pod, command string, env map[string]string, live io.Writer) (string, error) {
 	targetOS, err := p.targetOS()
 	if err != nil {
 		return "", err
@@ -511,9 +511,10 @@ func (p kubernetesPlatform) ExecEnv(ctx context.Context, pod, command string, en
 		}
 		args = append(args, "sh", "-ec", script)
 	}
-	// One buffer for both streams keeps the stage's output in the order it was written.
+	// One writer for both streams keeps the stage's output in the order it was written.
 	var output bytes.Buffer
-	if err := p.k.run(ctx, nil, &output, &output, args...); err != nil {
+	target := withLive(&output, live)
+	if err := p.k.run(ctx, nil, target, target, args...); err != nil {
 		return output.String(), fmt.Errorf("execute command in stage pod: %w", err)
 	}
 	return output.String(), nil

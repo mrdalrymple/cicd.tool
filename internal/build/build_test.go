@@ -734,9 +734,19 @@ func (d *fakeDocker) CollectOutbox(_ context.Context, container string, patterns
 	return root, nil
 }
 
-func (d *fakeDocker) Exec(_ context.Context, container, script string) (string, error) {
+func (d *fakeDocker) Exec(_ context.Context, container, script string, live io.Writer) (string, error) {
 	command := stageCommands(script)
-	return d.result("output of "+command, d.exec(container, command))
+	return shownLive(live)(d.result("output of "+command, d.exec(container, command)))
+}
+
+// shownLive writes output to live a byte at a time, the hardest way to split it.
+func shownLive(live io.Writer) func(string, error) (string, error) {
+	return func(output string, err error) (string, error) {
+		for index := range len(output) {
+			_, _ = io.WriteString(live, output[index:index+1])
+		}
+		return output, err
+	}
 }
 
 // result adds the marker a stage script prints when a step fails, as a shell

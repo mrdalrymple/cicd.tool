@@ -586,7 +586,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := windowsDocker.Exec(context.Background(), container, "Write-Output 'ok'"); err != nil {
+	if _, err := windowsDocker.Exec(context.Background(), container, "Write-Output 'ok'", nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -879,8 +879,8 @@ func TestExecEnvPassesOnlyVariableNamesOnTheCommandLine(t *testing.T) {
 	}
 	env := map[string]string{"TOKEN": "s3cr3t-value", "USER_NAME": "alice"}
 	if _, err := docker.ForPlatform("linux/amd64").(interface {
-		ExecEnv(context.Context, string, string, map[string]string) (string, error)
-	}).ExecEnv(context.Background(), "box", "run it", env); err != nil {
+		ExecEnv(context.Context, string, string, map[string]string, io.Writer) (string, error)
+	}).ExecEnv(context.Background(), "box", "run it", env, nil); err != nil {
 		t.Fatal(err)
 	}
 	line := strings.Join(exec, " ")
@@ -891,8 +891,8 @@ func TestExecEnvPassesOnlyVariableNamesOnTheCommandLine(t *testing.T) {
 		t.Fatalf("a credential value is on the command line: %q", line)
 	}
 	if _, err := docker.ForPlatform("linux/amd64").(interface {
-		ExecEnv(context.Context, string, string, map[string]string) (string, error)
-	}).ExecEnv(context.Background(), "box", "x", map[string]string{"A=B": "v"}); err == nil {
+		ExecEnv(context.Context, string, string, map[string]string, io.Writer) (string, error)
+	}).ExecEnv(context.Background(), "box", "x", map[string]string{"A=B": "v"}, nil); err == nil {
 		t.Fatal("a variable name containing = was accepted")
 	}
 }
@@ -991,7 +991,7 @@ func TestWithWorkspacePlacesTheFilesAndPullsPinnedImagesFirst(t *testing.T) {
 	if err != nil || id != "id" {
 		t.Fatalf("container = %q, %v", id, err)
 	}
-	if _, err := engine.Exec(context.Background(), id, "sign"); err != nil {
+	if _, err := engine.Exec(context.Background(), id, "sign", nil); err != nil {
 		t.Fatal(err)
 	}
 	all := strings.Join(commands, "\n")

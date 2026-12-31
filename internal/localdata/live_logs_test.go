@@ -48,10 +48,12 @@ func TestLiveLogsAreReadWhileAStageRunsAndReplacedWhenItIsSaved(t *testing.T) {
 		t.Fatalf("a stage without a record was found: %v", err)
 	}
 
-	stage.Logs[phase] = "note\nall\n"
+	stage.Status, stage.Logs[phase] = "succeeded", "note\nall\n"
 	if err := store.SaveStage(ctx, stage); err != nil {
 		t.Fatal(err)
 	}
+	check("note\nall\n", 0)
+	save(4, 1, "late\n") // from a server that lost the stage
 	check("note\nall\n", 0)
 	if text, next, err := store.LiveLogAfter(ctx, "run", "build", phase, 3); err != nil || text != "" || next != 3 {
 		t.Fatalf("after the end = %q, %d, %v", text, next, err)

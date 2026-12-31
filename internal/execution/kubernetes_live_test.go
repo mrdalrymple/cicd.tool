@@ -76,7 +76,7 @@ func liveStageRoundTrip(t *testing.T, image string) {
 		}
 	})
 
-	output, err := runner.Exec(ctx, pod, "cat input.txt dir/nested.txt /inbox/dep/lib.txt; pwd; echo built > out.txt; rm stale.txt; echo to-stderr >&2")
+	output, err := runner.Exec(ctx, pod, "cat input.txt dir/nested.txt /inbox/dep/lib.txt; pwd; echo built > out.txt; rm stale.txt; echo to-stderr >&2", nil)
 	if err != nil {
 		t.Fatalf("Exec = %q, %v", output, err)
 	}
@@ -85,7 +85,7 @@ func liveStageRoundTrip(t *testing.T, image string) {
 			t.Errorf("output lacks %q:\n%s", want, output)
 		}
 	}
-	if output, err := runner.Exec(ctx, pod, "echo before-failure; exit 3"); err == nil || !strings.Contains(output, "before-failure") {
+	if output, err := runner.Exec(ctx, pod, "echo before-failure; exit 3", nil); err == nil || !strings.Contains(output, "before-failure") {
 		t.Errorf("a failing command: output = %q, err = %v; want the output and an error", output, err)
 	}
 
@@ -131,7 +131,7 @@ func TestLiveKubernetesStepThatKillsItsProcessGroupEnds(t *testing.T) {
 			if err := stage.Launch(ctx, pod, "trap 'kill 0' EXIT\necho hi", nil); err != nil {
 				t.Fatal(err)
 			}
-			if output, err := stage.Follow(ctx, pod); err == nil || !strings.Contains(err.Error(), "exit status 143") || output != "hi\n" {
+			if output, err := stage.Follow(ctx, pod, nil); err == nil || !strings.Contains(err.Error(), "exit status 143") || output != "hi\n" {
 				t.Fatalf("Follow = %q, %v; want it ended as killed", output, err)
 			}
 		})

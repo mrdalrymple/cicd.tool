@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,7 +44,7 @@ type fakePod struct {
 func (c *fakeCluster) ForPlatform(string) Docker        { return c }
 func (c *fakeCluster) Continues() bool                  { return true }
 func (c *fakeCluster) Handle(id string) (string, error) { return "handle of " + id, nil }
-func (c *fakeCluster) Exec(context.Context, string, string) (string, error) {
+func (c *fakeCluster) Exec(context.Context, string, string, io.Writer) (string, error) {
 	return "", errors.New("a stage that can be continued must be launched")
 }
 
@@ -61,16 +62,17 @@ func (c *fakeCluster) Launch(ctx context.Context, id, script string, env map[str
 	return nil
 }
 
-func (c *fakeCluster) Follow(ctx context.Context, id string) (string, error) {
+func (c *fakeCluster) Follow(ctx context.Context, id string, live io.Writer) (string, error) {
 	pod := c.launched[id]
 	if pod.command == c.running {
+		_, _ = io.WriteString(live, "partial")
 		if c.onFollow != nil {
 			c.onFollow()
 		}
 		<-ctx.Done()
 		return "partial", ctx.Err()
 	}
-	return pod.output, pod.err
+	return shownLive(live)(pod.output, pod.err)
 }
 
 func (c *fakeCluster) PickUp(_ context.Context, handle, source string) (string, map[string]string, error) {
@@ -548,4 +550,34 @@ func TestDockerStagesAreStillRunAgain(t *testing.T) {
 		t.Fatalf("second = %+v, %v; want a new run", second, err)
 	}
 	f.wantRan(t, "build", "build", "installer")
+}
+
+func TestOnlyTheServerThatHasTheStageSavesItsLiveOutput(t *testing.T) {
+	f := newContinueFixture(t)
+	live := &liveStore{}
+	f.service.LiveLogs = newTestLiveLogs(live, nil)
+	first := f.leave(t, "build")
+	for _, save := range live.saves {
+		if save[0].Phase == "stage_run" {
+			t.Fatalf("saved %+v after the stage was left to another server", save)
+		}
+	}
+	// The store gives what the first server saved as the log so far.
+	stage := f.store.history[first.ID]["build"]
+	stage.Logs["stage_run"] = "$ build\npart"
+	f.store.history[first.ID]["build"] = stage
+	f.cluster.onFollow = nil
+	ctx, cancel := context.WithCancelCause(context.Background())
+	stop := f.stopping(t, "build", cancel, nil)
+	f.cluster.running = "build"
+	f.cluster.onFollow = func() {
+		taken := f.store.history[first.ID]["build"]
+		if taken.Logs["stage_run"] != "" || !strings.Contains(taken.Phases[2].Detail, "picked it up again at") {
+			t.Errorf("stage = %+v, logs %q; want the old output gone and the pages told", taken, taken.Logs)
+		}
+		stop()
+	}
+	if _, err := f.service.TriggerRequest(ctx, f.request()); !errors.Is(err, ErrLeftRunning) {
+		t.Fatal(err)
+	}
 }

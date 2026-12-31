@@ -209,12 +209,12 @@ func (d *DockerCLI) Start(ctx context.Context, image, source, inbox string) (str
 	return d.ForPlatform("").Start(ctx, image, source, inbox)
 }
 
-func (d *DockerCLI) Exec(ctx context.Context, container, command string) (string, error) {
-	return d.ForPlatform("").Exec(ctx, container, command)
+func (d *DockerCLI) Exec(ctx context.Context, container, command string, live io.Writer) (string, error) {
+	return d.ForPlatform("").Exec(ctx, container, command, live)
 }
 
-func (d *DockerCLI) ExecEnv(ctx context.Context, container, command string, env map[string]string) (string, error) {
-	return dockerPlatform{cli: d}.ExecEnv(ctx, container, command, env)
+func (d *DockerCLI) ExecEnv(ctx context.Context, container, command string, env map[string]string, live io.Writer) (string, error) {
+	return dockerPlatform{cli: d}.ExecEnv(ctx, container, command, env, live)
 }
 
 func (d *DockerCLI) ReleaseWorkspace(ctx context.Context, container string) error {
@@ -272,6 +272,14 @@ func (d *DockerCLI) runWith(ctx context.Context, options runOptions, args ...str
 	return output, nil
 }
 
+// withLive returns a writer to output, and to live unless that is nil.
+func withLive(output, live io.Writer) io.Writer {
+	if live == nil {
+		return output
+	}
+	return io.MultiWriter(output, live)
+}
+
 // runHoldingStdin runs a command and returns its combined output, keeping the
 // child's standard input open until it exits. `docker exec -i` half-closes its
 // connection to the engine as soon as stdin reaches EOF; through the WSL relay
@@ -287,10 +295,7 @@ func runHoldingStdin(ctx context.Context, options runOptions, executable string,
 		return nil, err
 	}
 	var output bytes.Buffer
-	var target io.Writer = &output
-	if options.live != nil {
-		target = io.MultiWriter(&output, options.live)
-	}
+	target := withLive(&output, options.live)
 	// One writer for both keeps their lines in order.
 	cmd.Stdout = target
 	cmd.Stderr = target

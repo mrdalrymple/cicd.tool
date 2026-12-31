@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -36,8 +37,9 @@ type StageContinuer interface {
 	// the connection fails on the way.
 	Launch(ctx context.Context, id, script string, env map[string]string) error
 	// Follow waits for the script to end and returns its whole combined
-	// output, also when it fails.
-	Follow(ctx context.Context, id string) (string, error)
+	// output, also when it fails. It also writes it to live, unless that is
+	// nil, as it comes, from the start.
+	Follow(ctx context.Context, id string, live io.Writer) (string, error)
 	// PickUp takes over a container that another process launched. It returns
 	// its ID and the environment its script was given, whose values have to be
 	// hidden in the output. source is where the stage's source would be on
@@ -359,9 +361,9 @@ func (s *Service) closeAbandoned(ctx context.Context, stage AbandonedStage) erro
 	return nil
 }
 
-// runSteps runs a stage's script and returns its output, and the environment
-// whose values must be hidden in it.
-func (s *Service) runSteps(ctx context.Context, docker Docker, prepared preparedRun, stageRun *StageRun, platform, containerID, script string, env map[string]string) (string, error) {
+// runSteps runs a stage's script and returns its output, which it also writes to
+// live as it comes. The caller hides the environment's values in both.
+func (s *Service) runSteps(ctx context.Context, docker Docker, prepared preparedRun, stageRun *StageRun, platform, containerID, script string, env map[string]string, live io.Writer) (string, error) {
 	if runner, ok := continuerOf(docker); ok {
 		handle, err := runner.Handle(containerID)
 		if err != nil {
@@ -378,24 +380,24 @@ func (s *Service) runSteps(ctx context.Context, docker Docker, prepared prepared
 		if err := runner.Launch(ctx, containerID, script, env); err != nil {
 			return "", err
 		}
-		return runner.Follow(ctx, containerID)
+		return runner.Follow(ctx, containerID, live)
 	}
 	if len(env) == 0 {
-		return docker.Exec(ctx, containerID, script)
+		return docker.Exec(ctx, containerID, script, live)
 	}
 	runner, ok := docker.(EnvExecer)
 	if !ok {
 		return "", fmt.Errorf("this execution backend cannot give a stage its credentials yet")
 	}
-	return runner.ExecEnv(ctx, containerID, script, env)
+	return runner.ExecEnv(ctx, containerID, script, env, live)
 }
 
-func (s *Service) followTaken(ctx context.Context, platform, containerID string) (string, error) {
+func (s *Service) followTaken(ctx context.Context, platform, containerID string, live io.Writer) (string, error) {
 	runner, ok := s.continuer(platform)
 	if !ok {
 		return "", fmt.Errorf("stages on platform %q cannot be continued", platform)
 	}
-	return runner.Follow(ctx, containerID)
+	return runner.Follow(ctx, containerID, live)
 }
 
 // releaseDetached removes a stage's container after the stage's result was

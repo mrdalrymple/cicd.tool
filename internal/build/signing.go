@@ -200,6 +200,9 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 
 	if err := s.runStagePhase(ctx, stageRun, "stage_run", func() (string, error) {
 		stageRun.appendLog("stage_run", "$ "+resolved.Signer.Command)
+		live := s.LiveLogs.open(stageRun.RunID, stageRun.Name, "stage_run")
+		defer live.close()
+		_, _ = io.WriteString(live, "$ "+resolved.Signer.Command+"\n")
 		// Only the credentials are masked: hiding the profile or the
 		// certificate's name would make the log useless.
 		secrets := env
@@ -220,7 +223,7 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 		// does not leave it running. It is still recorded where its container
 		// would outlive a crash, because that container holds credentials.
 		prepared.returns = false
-		output, err := s.runSteps(ctx, docker, prepared, stageRun, stage.Platform, containerID, command, env)
+		output, err := s.runSteps(ctx, docker, prepared, stageRun, stage.Platform, containerID, command, env, maskTo(live, secrets))
 		stageRun.appendLog("stage_run", maskValues(output, secrets))
 		if err != nil {
 			// Not marked as a build failure: a signing service that is down says

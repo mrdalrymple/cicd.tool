@@ -233,7 +233,7 @@ func TestKubernetesStageLifecycleCopiesBackOnlyTheOutbox(t *testing.T) {
 		}
 		return "compiled\n", os.Remove(cluster.podPath("/workspace/gone.txt"))
 	}
-	output, err := runner.Exec(context.Background(), pod, "make all")
+	output, err := runner.Exec(context.Background(), pod, "make all", nil)
 	if err != nil || !strings.Contains(output, "compiled") {
 		t.Fatalf("Exec = %q, %v", output, err)
 	}
@@ -343,7 +343,7 @@ func TestKubernetesEveryCallNamesTheContextAndNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.Exec(context.Background(), pod, "true"); err != nil {
+	if _, err := runner.Exec(context.Background(), pod, "true", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := runner.Remove(context.Background(), pod); err != nil {
@@ -503,7 +503,7 @@ func TestKubernetesFailedExecReturnsItsOutput(t *testing.T) {
 	cluster.execHook = func(string) (string, error) {
 		return "test failed\n", errors.New("command terminated with exit code 2")
 	}
-	output, err := runner.Exec(context.Background(), pod, "make test")
+	output, err := runner.Exec(context.Background(), pod, "make test", nil)
 	if err == nil || !strings.Contains(output, "test failed") {
 		t.Fatalf("output = %q, err = %v; the log of a failing command must still come back", output, err)
 	}
@@ -648,7 +648,7 @@ func TestKubernetesInboxIsCopiedOnceBeforeTheFirstCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := runner.Exec(context.Background(), pod, "true"); err != nil {
+		if _, err := runner.Exec(context.Background(), pod, "true", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -661,7 +661,7 @@ func TestKubernetesInboxIsCopiedOnceBeforeTheFirstCommand(t *testing.T) {
 }
 
 func TestKubernetesExecOfAnUnknownPodIsAnError(t *testing.T) {
-	if _, err := newFakeCluster(t).kubernetes().ForPlatform("linux/amd64").Exec(context.Background(), "nope", "true"); err == nil {
+	if _, err := newFakeCluster(t).kubernetes().ForPlatform("linux/amd64").Exec(context.Background(), "nope", "true", nil); err == nil {
 		t.Fatal("running a command in a pod this program did not start was accepted")
 	}
 }
@@ -669,7 +669,7 @@ func TestKubernetesExecOfAnUnknownPodIsAnError(t *testing.T) {
 func TestKubernetesExecEnvKeepsValuesOutOfEveryCommandLine(t *testing.T) {
 	cluster := newFakeCluster(t)
 	runner := cluster.kubernetes().ForPlatform("linux/amd64").(interface {
-		ExecEnv(context.Context, string, string, map[string]string) (string, error)
+		ExecEnv(context.Context, string, string, map[string]string, io.Writer) (string, error)
 		Start(context.Context, string, string, string) (string, error)
 	})
 	pod, err := runner.Start(context.Background(), "registry.example/app:tag", hostDirectory(t, nil), hostDirectory(t, nil))
@@ -687,7 +687,7 @@ func TestKubernetesExecEnvKeepsValuesOutOfEveryCommandLine(t *testing.T) {
 		}
 		return "ok", nil
 	}
-	if _, err := runner.ExecEnv(context.Background(), pod, "make publish", map[string]string{"ART_TOKEN": secret}); err != nil {
+	if _, err := runner.ExecEnv(context.Background(), pod, "make publish", map[string]string{"ART_TOKEN": secret}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range cluster.calls {
@@ -721,7 +721,7 @@ func TestKubernetesPodsOnlyGetTheCredentialVolumeOnLinux(t *testing.T) {
 		t.Error("a Windows stage pod must not get a Linux mount path")
 	}
 	if _, err := cluster.kubernetes().ForPlatform("windows/amd64").(kubernetesPlatform).ExecEnv(
-		context.Background(), "pod", "dir", map[string]string{"A": "b"}); err == nil || !strings.Contains(err.Error(), "Windows") {
+		context.Background(), "pod", "dir", map[string]string{"A": "b"}, nil); err == nil || !strings.Contains(err.Error(), "Windows") {
 		t.Errorf("a Windows pod should refuse credentials clearly, got %v", err)
 	}
 }
