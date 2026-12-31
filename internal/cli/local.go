@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -8,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"app/internal/build"
 	"app/internal/config"
 	"app/internal/controlrepo"
 	"app/internal/localdata"
@@ -90,21 +93,67 @@ func openControlRepo(cfg config.Config) (*controlrepo.Repository, error) {
 	})
 }
 
-// prepareLocalControlRepo clones a control repo given by URL, checks that it
-// opens, and saves where it is when config.yaml does not say yet.
-func prepareLocalControlRepo(cfg config.Config, checkout func() error) error {
-	if !cfg.ReadsControlRepoFolder() {
-		if err := checkout(); err != nil {
-			return err
+// loadWithControlRepo loads a workspace's settings and puts the --control-repo
+// and --control-repo-url flags over them.
+func loadWithControlRepo(workspace, path, url string, lookup config.LookupEnv) (config.Config, error) {
+	cfg, err := config.Load(workspace, "", lookup)
+	if err != nil {
+		return config.Config{}, err
+	}
+	if path != "" {
+		if path, err = filepath.Abs(path); err != nil {
+			return config.Config{}, fmt.Errorf("resolve control repo path: %w", err)
 		}
 	}
-	if _, err := openControlRepo(cfg); err != nil {
-		return err
+	cfg.OverrideControlRepoURL(url)
+	cfg.OverrideControlRepo(path)
+	return cfg, nil
+}
+
+// prepareControlRepo makes sure that the configured control repo has a checkout
+// that opens, and saves where it is when config.yaml does not say yet. Outside
+// local mode a URL is not saved: it is a deployment setting, and a saved one
+// would only disagree with it later.
+func prepareControlRepo(ctx context.Context, cfg *config.Config, in io.Reader, out io.Writer) (*controlrepo.Repository, error) {
+	if err := os.MkdirAll(cfg.Workspace, 0o700); err != nil {
+		return nil, fmt.Errorf("create workspace %q: %w", cfg.Workspace, err)
 	}
-	if cfg.LocalOnce() {
-		return nil
+	if err := configureControlRepo(ctx, cfg, bufio.NewReader(in), out); err != nil {
+		return nil, err
 	}
-	return cfg.RememberControlRepo()
+	control, err := openControlRepo(*cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.LocalOnce() || !cfg.Local && cfg.ControlRepoURL != "" {
+		return control, nil
+	}
+	return control, cfg.RememberControlRepo()
+}
+
+// printWorkspace says where a workspace keeps its data.
+func printWorkspace(out io.Writer, cfg config.Config) {
+	lines := []string{"Workspace: " + cfg.Workspace}
+	if path := cfg.ControlRepoPath(); path != "" {
+		lines = append(lines, "Control repo: "+path)
+	}
+	lines = append(lines,
+		"Artifacts: "+filepath.Join(cfg.Workspace, "artifacts"),
+		"Database: "+filepath.Join(cfg.Workspace, localdata.DatabaseFile),
+		"Config: "+filepath.Join(cfg.Workspace, "config.yaml"))
+	for _, line := range lines {
+		fmt.Fprintln(out, "[workspace] "+line)
+	}
+}
+
+// notRegisteredError says how to add a repository, which only a change to the
+// control repo does.
+func notRegisteredError(cfg config.Config, repositoryURL string) error {
+	where := controlrepo.RegistryPath + " in the control repo, and push it"
+	if cfg.ReadsControlRepoFolder() {
+		where = filepath.Join(cfg.ControlRepoPath(), controlrepo.RegistryPath)
+	}
+	return fmt.Errorf("%s: %w; add \"- url: %s\" under repositories in %s", repositoryURL, build.ErrNotRegistered, repositoryURL, where)
 }
 
 // rememberEngine returns what saves the Linux engine found in WSL to a local
@@ -123,20 +172,9 @@ func rememberEngine(cfg config.Config, notice func(string)) func(contextName, di
 	}
 }
 
-// localRegisterError says how to add a repository without the tool, which does
-// not change a control repo in local mode.
-func localRegisterError(cfg config.Config, repositoryURL string) error {
-	file := filepath.Join(cfg.ControlRepoPath(), controlrepo.RegistryPath)
-	if cfg.ReadsControlRepoFolder() {
-		return fmt.Errorf("%w: add \"- url: %s\" under repositories in %s yourself", controlrepo.ErrLocalRegister, repositoryURL, file)
-	}
-	return fmt.Errorf("%w: add \"- url: %s\" under repositories in %s in your own checkout of it; --control-repo <that folder> uses the change before you push it",
-		controlrepo.ErrLocalRegister, repositoryURL, controlrepo.RegistryPath)
-}
-
 // localMode describes local mode as it applies here, one sentence each, or is
 // nil when it is off.
-func localMode(cfg config.Config, autoBuild bool) []string {
+func localMode(cfg config.Config) []string {
 	if !cfg.Local {
 		return nil
 	}
@@ -151,12 +189,21 @@ func localMode(cfg config.Config, autoBuild bool) []string {
 	lines := []string{
 		"Local mode is on (" + source + ").",
 		stages,
-		"Images are not pushed to a registry, and the control repo is never changed.",
+		"Images are not pushed to a registry.",
 	}
 	if cfg.ReadsControlRepoFolder() {
 		lines = append(lines, fmt.Sprintf("The control repo is read from %s as it is, with changes that are not committed, and is not synced.", cfg.ControlRepoPath()))
 	} else if cfg.ControlRepoURL != "" {
 		lines = append(lines, "The control repo is a clone of "+cfg.ControlRepoURL+", so changes count once they are pushed there.")
+	}
+	return lines
+}
+
+// localServer is localMode for a server, which also says what is built.
+func localServer(cfg config.Config, autoBuild bool) []string {
+	lines := localMode(cfg)
+	if lines == nil {
+		return nil
 	}
 	if autoBuild {
 		return append(lines, "New pushes are built (--auto-build), but release tags release nothing.")

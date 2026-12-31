@@ -61,15 +61,33 @@ func TestWorkerHealthReporterPersistsReadiness(t *testing.T) {
 	}
 }
 
-func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
-	var output bytes.Buffer
-	if err := Run([]string{"--help"}, strings.NewReader(""), &output, nil); err != nil {
-		t.Fatal(err)
+func TestNoCommandPrintsHelpAndCreatesNothing(t *testing.T) {
+	workspace := filepath.Join(t.TempDir(), "new")
+	for _, args := range [][]string{nil, {"-w", workspace}, {"--local", "-w", workspace}, {"--help"}, {"help"}} {
+		var output bytes.Buffer
+		if err := Run(args, strings.NewReader(""), &output, nil); err != nil {
+			t.Fatalf("Run(%q) = %v", args, err)
+		}
+		if !strings.HasPrefix(output.String(), "Usage:") || !strings.Contains(output.String(), product.Name+" -w <workspace> serve [components...] [flags]") {
+			t.Errorf("Run(%q) printed %q, want the help", args, output.String())
+		}
 	}
-	if !strings.Contains(output.String(), product.Name+" -w <workspace> [--local] [--control-repo PATH]") ||
-		!strings.Contains(output.String(), "--control-repo") ||
-		!strings.Contains(output.String(), product.Name+" -w <workspace> serve [components...] [flags]") {
-		t.Fatalf("help output does not describe startup options: %q", output.String())
+	err := Run([]string{"-w", workspace, "--control-repo", "x"}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "name the command first") {
+		t.Errorf("an option without a command = %v", err)
+	}
+	if _, err := os.Stat(workspace); !os.IsNotExist(err) {
+		t.Errorf("the workspace was created: %v", err)
+	}
+}
+
+func TestRunHelpNeedsNoWorkspace(t *testing.T) {
+	var output bytes.Buffer
+	if err := Run([]string{"run", "--help"}, strings.NewReader(""), &output, nil); err != nil || !strings.Contains(output.String(), "--control-repo PATH") {
+		t.Errorf("run --help = %v\n%s", err, output.String())
+	}
+	if err := Run([]string{"run", "--bogus", "a", "b"}, strings.NewReader(""), &output, nil); err == nil || !strings.Contains(err.Error(), "--bogus") {
+		t.Errorf("an unknown option = %v", err)
 	}
 }
 
@@ -373,91 +391,6 @@ func TestServeWorkerUsesWorkspaceResolutionAndValidatesConcurrency(t *testing.T)
 	}
 }
 
-func TestStartupUsesWorkspaceEnvironmentWhenArgumentIsOmitted(t *testing.T) {
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	controlRepo := filepath.Join(root, "control")
-	remote := filepath.Join(root, "control-remote.git")
-	if output, err := exec.Command("git", "init", "--bare", "--quiet", remote).CombinedOutput(); err != nil {
-		t.Fatalf("initialize test control-repo remote: %v: %s", err, output)
-	}
-	if output, err := exec.Command("git", "clone", "--quiet", remote, controlRepo).CombinedOutput(); err != nil {
-		t.Fatalf("clone test control repo: %v: %s", err, output)
-	}
-	lookup := testEnv(map[string]string{
-		product.EnvWorkspace:   workspace,
-		product.EnvControlRepo: controlRepo,
-	})
-	var output bytes.Buffer
-	if err := Run(nil, strings.NewReader(""), &output, lookup); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(workspace, localdata.DatabaseFile)); err != nil {
-		t.Fatalf("workspace from environment was not initialized: %v", err)
-	}
-	if !strings.Contains(output.String(), workspace) {
-		t.Fatalf("startup output %q does not report environment workspace %q", output.String(), workspace)
-	}
-	if strings.Contains(output.String(), "Control repo remote URL:") {
-		t.Fatalf("existing Git checkout unexpectedly prompted for a remote: %q", output.String())
-	}
-}
-
-func TestStartupInitializesWorkspaceWhenUnconfigured(t *testing.T) {
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	controlRepo := filepath.Join(root, "control")
-	remote := filepath.Join(root, "control-remote.git")
-	if output, err := exec.Command("git", "init", "--bare", "--quiet", remote).CombinedOutput(); err != nil {
-		t.Fatalf("initialize test control-repo remote: %v: %s", err, output)
-	}
-	var output bytes.Buffer
-	setupInput := strings.NewReader(controlRepo + "\n" + remote + "\n")
-	if err := Run([]string{"-w", workspace}, setupInput, &output, nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{
-		filepath.Join(workspace, "config.yaml"),
-		filepath.Join(workspace, localdata.DatabaseFile),
-		filepath.Join(workspace, "artifacts"),
-		filepath.Join(controlRepo, ".git"),
-	} {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("expected startup to create %q: %v", path, err)
-		}
-	}
-	if !strings.Contains(output.String(), "Local workspace ready.") {
-		t.Fatalf("startup output = %q, want workspace-ready confirmation", output.String())
-	}
-	if !strings.Contains(output.String(), "Control repo remote URL:") {
-		t.Fatalf("startup output = %q, want remote-repository prompt", output.String())
-	}
-	gotRemote, err := exec.Command("git", "-C", controlRepo, "remote", "get-url", "origin").Output()
-	if err != nil || strings.TrimSpace(string(gotRemote)) != remote {
-		t.Fatalf("control repo origin = %q, error = %v; want %q", gotRemote, err, remote)
-	}
-	output.Reset()
-	if err := Run([]string{"-w", workspace}, strings.NewReader(""), &output, nil); err != nil {
-		t.Fatalf("second startup should use saved workspace config: %v", err)
-	}
-	if strings.Contains(output.String(), "Control repo path") {
-		t.Fatalf("second startup unexpectedly prompted for setup: %q", output.String())
-	}
-}
-
-func TestStartupRequiresRemoteForNonGitControlRepo(t *testing.T) {
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	controlRepo := filepath.Join(root, "control")
-	err := Run([]string{"--control-repo", controlRepo, "-w", workspace}, strings.NewReader(""), &bytes.Buffer{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "control repo remote is required") {
-		t.Fatalf("Run error = %v, want required-remote error", err)
-	}
-	if _, statErr := os.Stat(controlRepo); !os.IsNotExist(statErr) {
-		t.Fatalf("control repo location was unexpectedly created: %v", statErr)
-	}
-}
-
 func TestServePromptsForRemoteWhenConfiguredControlRepoIsMissing(t *testing.T) {
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
@@ -474,20 +407,6 @@ func TestServePromptsForRemoteWhenConfiguredControlRepoIsMissing(t *testing.T) {
 	}
 	if strings.Contains(output.String(), product.DisplayName+" local web UI:") {
 		t.Fatalf("serve started before control-repo setup completed: %q", output.String())
-	}
-}
-
-func TestStartupRequiresWorkspace(t *testing.T) {
-	err := Run(nil, strings.NewReader(""), &bytes.Buffer{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "workspace is required") {
-		t.Fatalf("Run error = %v, want required-workspace error", err)
-	}
-}
-
-func TestInitSubcommandIsNotAvailable(t *testing.T) {
-	err := Run([]string{"init"}, strings.NewReader(""), &bytes.Buffer{}, nil)
-	if err == nil || !strings.Contains(err.Error(), "setup runs automatically") {
-		t.Fatalf("Run error = %v, want automatic-setup guidance", err)
 	}
 }
 
@@ -664,97 +583,95 @@ func TestRunsClearConfirmsAndPreservesActiveBuilds(t *testing.T) {
 	}
 }
 
-func TestRepoListUsesWorkspaceEnvironment(t *testing.T) {
-	workspace := t.TempDir()
-	var output bytes.Buffer
-	if err := Run([]string{"repo", "list"}, strings.NewReader(""), &output, testEnv(map[string]string{
-		product.EnvWorkspace: workspace,
-	})); err != nil {
-		t.Fatal(err)
+// pushControlRepo pushes a repositories.yaml that lists urls, from a checkout
+// other than the one under root.
+func pushControlRepo(t *testing.T, root string, urls ...string) {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "other")
+	registry := "repositories:\n"
+	for _, url := range urls {
+		registry += "  - url: " + url + "\n"
 	}
-	if !strings.Contains(output.String(), "No Git repositories registered.") {
-		t.Fatalf("repo list output = %q", output.String())
-	}
-}
-
-func TestRepoAddRegistersRepositoryInControlRepo(t *testing.T) {
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	controlRepo := initializeControlRepo(t, root)
-	remoteRepo := filepath.Join(root, "target.git")
-	if output, err := exec.Command("git", "init", "--bare", "--quiet", remoteRepo).CombinedOutput(); err != nil {
-		t.Fatalf("initialize target repo: %v: %s", err, output)
-	}
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("control_repo: "+controlRepo+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var output bytes.Buffer
-	if err := Run([]string{"-w", workspace, "repo", "add", remoteRepo}, strings.NewReader(""), &output, nil); err != nil {
-		t.Fatalf("repo add: %v", err)
-	}
-	registry, err := os.ReadFile(filepath.Join(controlRepo, controlrepo.RegistryPath))
-	if err != nil {
-		t.Fatalf("read control-repo registry: %v", err)
-	}
-	if !strings.Contains(string(registry), remoteRepo) {
-		t.Fatalf("control-repo registry %q does not contain target URL %q", registry, remoteRepo)
-	}
-	if !strings.Contains(output.String(), "Control repo updated and pushed") ||
-		!strings.Contains(output.String(), controlrepo.RegistryPath) {
-		t.Fatalf("repo add output %q does not report registry path", output.String())
-	}
-}
-
-func TestStartupSyncsExternalControlRepoAndRegistersItsTargets(t *testing.T) {
-	root := t.TempDir()
-	controlRepo := initializeControlRepo(t, root)
-	controlRemote := filepath.Join(root, "control-remote.git")
-	targetRemote := initializeTargetRepo(t, root)
-	externalControl := filepath.Join(root, "external-control")
-	if output, err := exec.Command("git", "clone", "--quiet", controlRemote, externalControl).CombinedOutput(); err != nil {
-		t.Fatalf("clone external control repo: %v: %s", err, output)
-	}
-	for _, args := range [][]string{
-		{"-C", externalControl, "config", "user.name", "External Editor"},
-		{"-C", externalControl, "config", "user.email", "external@example.com"},
-	} {
+	git := func(args ...string) {
+		t.Helper()
 		if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
 		}
 	}
+	git("clone", "--quiet", filepath.Join(root, "control-remote.git"), other)
+	if err := os.WriteFile(filepath.Join(other, controlrepo.RegistryPath), []byte(registry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("-C", other, "add", controlrepo.RegistryPath)
+	git("-C", other, "-c", "user.name=Editor", "-c", "user.email=editor@example.com", "commit", "-m", "List repositories")
+	git("-C", other, "push")
+}
+
+func TestRunSetsUpANewWorkspaceAndSyncsTheControlRepo(t *testing.T) {
+	root := t.TempDir()
+	folder := initializeControlRepo(t, root)
+	target := initializeTargetRepo(t, root)
 	// The second cannot be reached, which must not stop anything.
-	registry := "repositories:\n  - url: " + targetRemote + "\n  - url: " + filepath.Join(root, "missing.git") + "\n"
-	if err := os.WriteFile(filepath.Join(externalControl, controlrepo.RegistryPath), []byte(registry), 0o600); err != nil {
-		t.Fatal(err)
+	pushControlRepo(t, root, target, filepath.Join(root, "missing.git"))
+	workspace := filepath.Join(root, "workspace")
+
+	var output bytes.Buffer
+	err := Run([]string{"run", target, "HEAD", "--control-repo", folder, "-w", workspace}, strings.NewReader(""), &output, nil)
+	if err == nil || !strings.Contains(err.Error(), "pipeline") {
+		t.Fatalf("run = %v, want it to get as far as the missing pipeline\n%s", err, output.String())
 	}
-	for _, args := range [][]string{
-		{"-C", externalControl, "add", controlrepo.RegistryPath},
-		{"-C", externalControl, "commit", "-m", "Register target repository"},
-		{"-C", externalControl, "push"},
-	} {
-		if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, output)
+	for _, want := range []string{"[workspace] Workspace: " + workspace, "[workspace] Control repo: " + folder, "Resolved HEAD to "} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("the output does not say %q:\n%s", want, output.String())
 		}
 	}
-
-	workspace := filepath.Join(root, "workspace")
-	var output bytes.Buffer
-	if err := Run([]string{"-w", workspace}, strings.NewReader(""), &output, testEnv(map[string]string{
-		product.EnvControlRepo: controlRepo,
-	})); err != nil {
-		t.Fatalf("startup after external control-repo update: %v", err)
+	store, _, err := openStore(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repositories, err := store.Repositories(context.Background())
+	store.Close()
+	if err != nil || len(repositories) != 2 {
+		t.Errorf("repositories = %+v, %v; want both that the control repo lists", repositories, err)
 	}
 
-	output.Reset()
-	if err := Run([]string{"-w", workspace, "repo", "list"}, strings.NewReader(""), &output, nil); err != nil {
-		t.Fatalf("repo list: %v", err)
+	// The control repo is remembered, and another one is for one command only.
+	saved := savedConfig(t, workspace)
+	err = Run([]string{"run", target, "no-such-branch", "-w", workspace}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "no-such-branch") {
+		t.Errorf("run of an unknown ref = %v", err)
 	}
-	if !strings.Contains(output.String(), targetRemote) || !strings.Contains(output.String(), "missing.git") {
-		t.Fatalf("repository cache after startup sync = %q, want both targets", output.String())
+	other := initializeControlRepo(t, t.TempDir())
+	err = Run([]string{"run", target, "HEAD", "-w", workspace, "--control-repo=" + other}, strings.NewReader(""), &bytes.Buffer{}, nil)
+	if !errors.Is(err, build.ErrNotRegistered) || !strings.Contains(err.Error(), controlrepo.RegistryPath) {
+		t.Errorf("run of a repository that is not listed = %v", err)
+	}
+	if after := savedConfig(t, workspace); after != saved || !strings.Contains(saved, "control_repo: ") {
+		t.Errorf("config.yaml changed from\n%s\nto\n%s", saved, after)
+	}
+}
+
+func TestServeClonesFromTheRemoteAskedForAndRemembersThePath(t *testing.T) {
+	root := t.TempDir()
+	initializeControlRepo(t, root)
+	remote := filepath.Join(root, "control-remote.git")
+	workspace, checkout := filepath.Join(root, "workspace"), filepath.Join(root, "checkout")
+	args := []string{"serve", "ui", "--addr", "invalid-address", "-w", workspace}
+	for _, step := range []struct {
+		args  []string
+		input string
+	}{{append(args, "--control-repo", checkout), remote + "\n"}, {args, ""}} {
+		var output bytes.Buffer
+		err := Run(step.args, strings.NewReader(step.input), &output, nil)
+		if err == nil || !strings.Contains(err.Error(), "missing port in address") {
+			t.Fatalf("Run(%q) = %v\n%s", step.args, err, output.String())
+		}
+		if asked := strings.Contains(output.String(), "Control repo remote URL:"); asked != (step.input != "") {
+			t.Errorf("Run(%q) asked for a remote: %v", step.args, asked)
+		}
+		if !strings.Contains(output.String(), "[workspace] Control repo: "+checkout) {
+			t.Errorf("Run(%q) does not name the control repo:\n%s", step.args, output.String())
+		}
 	}
 }
 
@@ -816,15 +733,6 @@ func initializeTargetRepo(t *testing.T, root string) string {
 	return remote
 }
 
-func TestRunCommandUsesWorkspaceEnvironment(t *testing.T) {
-	workspace := t.TempDir()
-	err := Run([]string{"run", "https://github.com/acme/tool.git", strings.Repeat("a", 40)},
-		strings.NewReader(""), &bytes.Buffer{}, testEnv(map[string]string{product.EnvWorkspace: workspace, product.EnvControlRepo: emptyControlRepo(t)}))
-	if err == nil || !strings.Contains(err.Error(), "find repository") {
-		t.Fatalf("Run error = %v, want repository lookup error after opening environment workspace", err)
-	}
-}
-
 func TestExplicitWorkspaceTakesPrecedenceOverEnvironment(t *testing.T) {
 	workspace, err := resolveWorkspace("explicit-workspace", testEnv(map[string]string{
 		product.EnvWorkspace: "environment-workspace",
@@ -872,36 +780,6 @@ func testEnv(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, ok := values[key]
 		return value, ok
-	}
-}
-
-func TestRunCommandResolvesBranchToFullCommit(t *testing.T) {
-	remote := initializeTargetRepo(t, t.TempDir())
-	want, err := exec.Command("git", "--git-dir", remote, "rev-parse", "--verify", "refs/heads/master").CombinedOutput()
-	branch := "master"
-	if err != nil {
-		branch = "main"
-		want, err = exec.Command("git", "--git-dir", remote, "rev-parse", "--verify", "refs/heads/main").CombinedOutput()
-		if err != nil {
-			t.Fatalf("find pushed branch: %v: %s", err, want)
-		}
-	}
-	commit := strings.TrimSpace(string(want))
-
-	var output bytes.Buffer
-	_ = Run([]string{"run", remote, branch}, strings.NewReader(""), &output,
-		testEnv(map[string]string{product.EnvWorkspace: t.TempDir(), product.EnvControlRepo: emptyControlRepo(t)}))
-	if !strings.Contains(output.String(), "Resolved "+branch+" to "+commit) {
-		t.Fatalf("output = %q, want the branch resolved to %s", output.String(), commit)
-	}
-}
-
-func TestRunCommandReportsUnknownRef(t *testing.T) {
-	remote := initializeTargetRepo(t, t.TempDir())
-	err := Run([]string{"run", remote, "no-such-branch"}, strings.NewReader(""), &bytes.Buffer{},
-		testEnv(map[string]string{product.EnvWorkspace: t.TempDir(), product.EnvControlRepo: emptyControlRepo(t)}))
-	if err == nil || !strings.Contains(err.Error(), "no-such-branch") {
-		t.Fatalf("Run error = %v, want an unknown-ref error", err)
 	}
 }
 

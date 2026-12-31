@@ -2,7 +2,6 @@ package controlrepo
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -54,21 +53,6 @@ func TestLocalModeNamesImagesWithoutTheRegistry(t *testing.T) {
 		check(location, err, test.local)
 		location, err = local.SignerImageLocation(context.Background())
 		check(location, err, test.signer)
-	}
-}
-
-func TestLocalModeNeverChangesTheControlRepo(t *testing.T) {
-	_, path := newControlRepo(t)
-	repo, err := OpenWith(path, Options{Local: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := runGit(t, path, "rev-parse", "HEAD")
-	if _, err := repo.Register(context.Background(), "https://example.com/a/b"); !errors.Is(err, ErrLocalRegister) {
-		t.Fatalf("Register = %v", err)
-	}
-	if runGit(t, path, "rev-parse", "HEAD") != before || runGit(t, path, "status", "--porcelain") != "" {
-		t.Error("the control repo was changed")
 	}
 }
 

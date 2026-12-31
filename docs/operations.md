@@ -41,7 +41,7 @@ Both run one of two setups, each with its own workspace, so neither sees the oth
 | Workspace | `.dev\local` | `.dev\kubernetes` |
 | Control repo | `lab\control` as it is, with uncommitted changes | Its own clone, `.dev\control`, which only sees what is pushed |
 
-Run `.\dev.ps1` once with no arguments to set up the workspace. To run both servers at once, give one another address, such as `--addr 127.0.0.1:8081`.
+`serve` and `run` set up the workspace the first time. To run both servers at once, give one another address, such as `--addr 127.0.0.1:8081`.
 
 **Before the first `-Kubernetes` run**, name the cluster in `.dev\kubernetes\config.yaml` (see [Execution backend](#execution-backend)):
 
@@ -51,7 +51,7 @@ kubernetes:
   namespace: ci-builds
 ```
 
-Then set the registry login in that workspace, if the control repo names one: `.\dev.ps1 -Kubernetes secret set internal/registry-push/username`, and the same for `password`. If `.dev\control` is not a Git checkout, startup asks for a remote to clone. Do not edit it by hand: the app manages it, and reports a dirty or divergent checkout rather than overwriting it.
+Then set the registry login in that workspace, if the control repo names one: `.\dev.ps1 -Kubernetes secret set internal/registry-push/username`, and the same for `password`. This needs the control repo's checkout: if `.dev\control` is not there yet, run `.\dev.ps1 -Kubernetes serve` first, which asks for a remote to clone. Do not edit it by hand: the app manages it, and reports a dirty or divergent checkout rather than overwriting it.
 
 Outside the dev wrappers, set `CICD_WORKSPACE` to omit the workspace argument and `CICD_CONTROL_REPO` to select the control repo. Explicit command-line values take precedence.
 
@@ -60,12 +60,12 @@ Outside the dev wrappers, set `CICD_WORKSPACE` to omit the workspace argument an
 Run any control repo on your own machine, whatever it says about shared resources:
 
 ```text
-cicd -w C:\cicd-local --local --control-repo C:\src\control
-cicd -w C:\cicd-local serve
+cicd -w C:\cicd-local serve --local --control-repo C:\src\control
+cicd -w C:\cicd-local serve     # from then on
 ```
 
 - **Stages** run in this machine's Docker, also when `execution_backend` says otherwise.
-- **Nothing is written to shared systems:** images are not pushed, and the control repo is not changed. `repo add` tells you what to edit instead.
+- **Nothing is written to shared systems:** images are not pushed.
 - **Image names** leave out the registry host of `images.prefix`: with `registry.example.com/ci`, images are named `ci/...` here.
 - **What a pipeline does itself is not limited:** a stage whose own steps upload or deploy something still does so, if it has the secrets for it.
 - **The control repo** can be a folder (`--control-repo`), which is used as it is, so you can try a change before you commit it. A repository you add there is listed after the next [regular check](#webhooks-and-polling) or a restart. With `--control-repo-url` it is cloned and synced as usual.
@@ -92,13 +92,13 @@ repositories:
   - url: https://github.com/owner/repository
 ```
 
-- **Sync:** external changes are fast-forwarded into the local checkout at startup and when its GitHub push webhook arrives. That only updates the list of repositories; each is fetched when it is [checked](#webhooks-and-polling), built, or opened for the first time in the web UI.
+- **Sync:** external changes are fast-forwarded into the local checkout when `serve` starts, before each `run`, and when its GitHub push webhook arrives. That only updates the list of repositories; each is fetched when it is [checked](#webhooks-and-polling), built, or opened for the first time in the web UI.
 - **Duplicates:** entries that resolve to the same remote (for example, with and without a trailing `.git`) produce a warning and are checked once.
 - **Full example:** [`examples/repositories.yaml`](examples/repositories.yaml) shows every setting the file supports.
 - **Removal:** repositories removed from `repositories.yaml` leave the local repository list and polling snapshots on the next sync. Build history is retained. A future cleanup could add a grace period, an archive state, and a UI for reviewing and deleting archived repositories.
-- **`repo add`:** a development convenience. It adds the URL to `repositories.yaml`, commits the change, and pushes it to the control repo's remote. Configure Git credentials and a commit identity for that checkout. A failed push is reported and the local commit is kept.
-- **First startup:** choose a local control-repo location. If it is not a Git checkout, the CLI asks for its remote URL and clones it there. Setting `CICD_CONTROL_REPO` chooses the location non-interactively; a remote is still required when the location is not a checkout.
-- **By URL:** set `control_repo_url` in `config.yaml`, `CICD_CONTROL_REPO_URL`, or `--control-repo-url` (on `serve` and the bare startup command, which also take `--control-repo` for a path). With no `control_repo` path, the checkout is `<workspace>/control`; with both, the URL is cloned into that path. Precedence is flag, then environment, then `config.yaml`. A flag or environment URL that differs from the saved one is used, with a warning naming both on every start, and the saved one is left as it is.
+- **Adding a repository:** change `repositories.yaml` and push it. That is the only way: no command does it, and the app never changes the control repo. `run` refuses a repository that is not listed, and says what to add.
+- **First start:** `serve` and `run` set up a new workspace themselves. Name the control repo's checkout with `--control-repo` or `CICD_CONTROL_REPO`; when it is not a Git checkout, they ask for its remote URL on the terminal and clone it there. The path is saved when `config.yaml` names no control repo yet; after that, another one given as a flag or in the environment is for that command only.
+- **By URL:** set `control_repo_url` in `config.yaml`, `CICD_CONTROL_REPO_URL`, or `--control-repo-url` (on `serve` and `run`, which also take `--control-repo` for a path). With no `control_repo` path, the checkout is `<workspace>/control`; with both, the URL is cloned into that path. Precedence is flag, then environment, then `config.yaml`. A flag or environment URL that differs from the saved one is used, with a warning naming both on every start, and the saved one is left as it is.
 - **Setup in the browser:** `serve` with no control repo path or URL, and with the `ui` component, serves only a setup page. Builds, Packages and the API answer "not configured"; the Status tab and `/healthz` keep working, and the worker, polling, webhook and maintenance wait. The log prints a one-time setup code. Paste the control repo's Git URL (https, ssh, git or `git@host:path`; no local paths and no credentials in the URL) and the code (or the `CICD_AUTH_TOKEN` value). The server clones it, checks that `repositories.yaml` reads, saves the URL to `config.yaml`, and starts everything else without a restart. A clone that fails shows Git's error on the page and saves nothing. The page is for first-time setup only: change the repository later through the flag, the environment or `config.yaml`. Without the `ui` component, `serve` stops with an error saying what to set.
 - **A different URL:** when the checkout's `origin` is not the configured URL, it is replaced with a fresh clone if it has no uncommitted changes and no unpushed commits, with a warning; otherwise startup stops with an error naming the path. A non-empty directory that is not a checkout is never touched. Only public repositories can be cloned by URL without further setup; for a private one, give Git credentials through a credential helper or a mounted Git configuration.
 - **Source links:** the web UI links to commits, to files and to the changes between two commits on the hosting service. The links start with the repository's own address and go on as on GitHub: `/commit/{sha}`, `/blob/{sha}/{file}#L{line}` and `/compare/{from}...{to}`. That is a guess for other hosts. If the links do not work on yours, define its URLs in `repositories.yaml`; what you leave out keeps the default:
@@ -829,7 +829,7 @@ A repository that names no store can use no credentials, and no repository can n
 
 **Master key.** The `builtin` stores share one key. It comes from `CICD_MASTER_KEY` (base64, 32 bytes), else from the file named by `CICD_MASTER_KEY_FILE`, else from `master.key` in the workspace. The first `secret set` creates `master.key` when no key and no store exist; reading never creates one. If the store exists and no key can be found, the command fails and says the values cannot be recovered; it never generates a new key over an existing store. A store may instead set its own key (`key: {env: VAR}` or `key: {file: PATH}`), which it then uses exclusively: it never reads or creates `master.key`, so one store can be backed up and rotated apart from the rest. Back up the key separately from the workspace, and keep `credentials-*.json` and `master.key` out of Git. Go's file mode does not restrict access on Windows, so rely on the workspace directory's ACLs there. `secret rotate-key` is not built yet.
 
-**Git read credential.** Name a token or basic credential in an internal store under `internal_credentials.git_read` and the controller uses it whenever it clones or fetches a target repository over `http(s)`. Git receives it as an `Authorization` header in its environment, scoped to that repository's host, so it is in no URL, command line or mirror config; a token is sent with the username `x-access-token`. Every use is audited like any other resolve. Without `internal_credentials.git_read`, nothing changes: Git uses the host's own credential helpers and `~/.gitconfig`. SSH remotes always use your SSH keys, and the control repo's own checkout (including `repo add`'s push) still uses the host's Git configuration. One credential serves every repository, so it must be able to read them all.
+**Git read credential.** Name a token or basic credential in an internal store under `internal_credentials.git_read` and the controller uses it whenever it clones or fetches a target repository over `http(s)`. Git receives it as an `Authorization` header in its environment, scoped to that repository's host, so it is in no URL, command line or mirror config; a token is sent with the username `x-access-token`. Every use is audited like any other resolve. Without `internal_credentials.git_read`, nothing changes: Git uses the host's own credential helpers and `~/.gitconfig`. SSH remotes always use your SSH keys, and the control repo's own checkout still uses the host's Git configuration. One credential serves every repository, so it must be able to read them all.
 
 **Web UI.** The read-only **Credentials** tab (on the `ui` component) shows each credential with its store, whether each field has a value, when it was last used and the recent audit events. It cannot set, change or reveal a value; use `secret set`. An `env` store's state is checked against the web server's own environment, so a variable set only for another component reads as `not set` there.
 

@@ -16,21 +16,32 @@ Download the executable for your platform from the project's GitHub releases, or
 .\build.ps1
 ```
 
-If Docker is not set up yet, or you want to build Linux and Windows stages together, see [Docker setup](#docker-setup) first. Choose a folder for local data (the workspace) and set `CICD_WORKSPACE` to it once, so later commands can omit it. Then, with the executable (`.\.dev\bin\cicd.exe` after building; called `cicd` below), set up, register a repository, and build a branch:
+If Docker is not set up yet, or you want to build Linux and Windows stages together, see [Docker setup](#docker-setup) first. Choose a folder for local data (the workspace) and set `CICD_WORKSPACE` to it once, so later commands can omit it. Then, with the executable (`.\.dev\bin\cicd.exe` after building; called `cicd` below), start the server with your **control repo**, the Git repository that lists what to build:
 
 ```text
 $env:CICD_WORKSPACE = "C:\cicd-data"
-cicd
-cicd repo add https://github.com/owner/repository
+cicd serve --control-repo C:\src\control
+```
+
+`--control-repo` is a checkout of it, which is remembered. Without it, the web UI asks for the control repo's Git URL the first time. List the repositories to build in the control repo's `repositories.yaml`, then commit and push it:
+
+```yaml
+repositories:
+  - url: https://github.com/owner/repository
+```
+
+Build from the web UI, or in your terminal:
+
+```text
 cicd run https://github.com/owner/repository main
 cicd runs
 ```
 
-The first `cicd` command asks you to choose a control repo, either an existing checkout or a remote to clone. Instead of setting the variable, pass `-w <workspace>` (or `--workspace`) to any command, for example `cicd -w C:\cicd-data runs`. `run` accepts a branch, tag, `HEAD`, or commit SHA.
+`run` sets up a new workspace too, so it also works without `serve`; it takes the same `--control-repo`. `cicd` alone prints the help. Instead of setting the variable, pass `-w <workspace>` (or `--workspace`) to any command, for example `cicd -w C:\cicd-data runs`. `run` accepts a branch, tag, `HEAD`, or commit SHA.
 
-Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener. Builds update on screen as they run, and the **Packages** tab lets you browse and download what they published.
+`cicd serve` starts the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener. Builds update on screen as they run, and the **Packages** tab lets you browse and download what they published.
 
-**Try an existing control repo on your machine.** Add `--local` the first time: `cicd -w C:\cicd-local --local --control-repo <folder>`, then `cicd -w C:\cicd-local serve`. Stages run in your Docker and nothing is pushed to shared systems, whatever the control repo says. See [Local mode](docs/operations.md#local-mode).
+**Try an existing control repo on your machine.** Add `--local` the first time: `cicd -w C:\cicd-local serve --local --control-repo <folder>`; after that, `cicd -w C:\cicd-local serve` is enough. Stages run in your Docker and nothing is pushed to shared systems, whatever the control repo says. See [Local mode](docs/operations.md#local-mode).
 
 To host it instead, run the standalone image, which holds the server and its own Docker engine in one privileged container: `docker run -d --privileged -p 8080:8080 -v cicd-workspace:/workspace -v cicd-docker:/var/lib/docker ghcr.io/mrdalrymple/cicd-standalone:0.1.0`, then open port 8080 and give it your control repo's URL. See [Run in a container](docs/operations.md#run-in-a-container).
 

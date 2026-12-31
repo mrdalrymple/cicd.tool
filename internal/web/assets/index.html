@@ -614,7 +614,7 @@ fetch('__BASE_PATH__/api/repositories')
     watchBlocked();
     watchReleases();
     if (repositories.length === 0) {
-      status.textContent = 'No repositories registered. Add one with __COMMAND__ repo add.';
+      status.textContent = 'No repositories registered. List them in repositories.yaml in the control repo.';
       return;
     }
     renderRepositories();

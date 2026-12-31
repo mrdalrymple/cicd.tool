@@ -162,7 +162,7 @@ something is not (the lines say which and how to fix it).`)
 	}
 	workspace, cfg, configError := statusSettings(workspaceArg, lookup)
 	if cfg.Local {
-		fmt.Fprintf(out, "Mode\n  %s\n\n", strings.Join(localMode(cfg, false)[:3], "\n  "))
+		fmt.Fprintf(out, "Mode\n  %s\n\n", strings.Join(localMode(cfg)[:3], "\n  "))
 	}
 	if cfg.ExecutionBackend == config.ExecutionKubernetes {
 		return reportKubernetes(out, workspace, cfg)

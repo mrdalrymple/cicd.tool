@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -42,20 +43,18 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		fmt.Fprintln(out, product.Name+" "+product.BuildDescription())
 		return nil
 	}
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		if len(args) > 0 && isHelpArg(args[0]) {
-			printUsage(out)
-			return nil
-		}
-		return runStartup(args, workspace, in, out, lookup)
+	if len(args) == 0 || isHelpArg(args[0]) {
+		printUsage(out)
+		return nil
+	}
+	if strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("option %s comes before a command; name the command first, such as '"+product.Name+" serve', and see '"+product.Name+" help'", args[0])
 	}
 	switch args[0] {
 	case "validate":
 		return runValidate(args[1:], out)
-	case "repo":
-		return runRepo(args[1:], workspace, out, lookup)
 	case "run":
-		return runBuild(args[1:], workspace, out, lookup)
+		return runBuild(args[1:], workspace, in, out, lookup)
 	case "promote":
 		return runPromote(args[1:], workspace, out, lookup)
 	case "package":
@@ -76,101 +75,9 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 		return runServe(args[1:], workspace, in, out, lookup)
 	case "webhook", "ui", "poll", "worker":
 		return fmt.Errorf("use '"+product.Name+" serve %s' to start this server", args[0])
-	case "help":
-		printUsage(out)
-		return nil
-	case "init":
-		return fmt.Errorf("first-time setup runs automatically at startup; use '" + product.Name + " -w <workspace>' or set " + product.EnvWorkspace)
 	default:
 		return fmt.Errorf("unknown command %q; run '"+product.Name+" help'", args[0])
 	}
-}
-
-func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
-	flags := flag.NewFlagSet(product.Name, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.Usage = func() {
-		fmt.Fprintln(out, "Usage: "+product.Name+" -w <workspace> [--local] [--control-repo PATH] [--control-repo-url URL]")
-		flags.VisitAll(func(option *flag.Flag) {
-			fmt.Fprintf(out, "  --%s: %s\n", option.Name, option.Usage)
-		})
-	}
-	var controlRepo, controlRepoURL string
-	flags.StringVar(&controlRepo, "control-repo", "", "local control-repo checkout path")
-	flags.StringVar(&controlRepoURL, "control-repo-url", "", "control repo's Git URL, cloned when there is no checkout")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
-	}
-	if flags.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q; the workspace is given with -w/--workspace", flags.Arg(0))
-	}
-	workspacePath, err := resolveWorkspace(workspaceFlag, lookup)
-	if err != nil {
-		return err
-	}
-	workspace, err := filepath.Abs(workspacePath)
-	if err != nil {
-		return fmt.Errorf("resolve workspace path: %w", err)
-	}
-	cfg, err := config.Load(workspace, controlRepo, lookup)
-	if err != nil {
-		return err
-	}
-	cfg.OverrideControlRepoURL(controlRepoURL)
-	if saved, err := rememberLocal(workspace, lookup); err != nil {
-		return err
-	} else if saved {
-		cfg.SavedLocal = true
-	}
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		return fmt.Errorf("create workspace %q: %w", workspace, err)
-	}
-	setupInput := bufio.NewReader(in)
-	if err := configureControlRepo(&cfg, setupInput, out); err != nil {
-		return err
-	}
-	controlRepository, err := openControlRepo(cfg)
-	if err != nil {
-		return err
-	}
-	if err := controlRepository.Sync(context.Background()); err != nil {
-		return err
-	}
-	databasePath := filepath.Join(workspace, localdata.DatabaseFile)
-	artifactDir := filepath.Join(workspace, "artifacts")
-	if err := localdata.Initialize(context.Background(), databasePath, artifactDir); err != nil {
-		return err
-	}
-	if !cfg.LocalOnce() {
-		if err := config.Save(cfg); err != nil {
-			return err
-		}
-	}
-	if cfg.SavedLocal {
-		if err := cfg.RememberControlRepo(); err != nil {
-			return err
-		}
-	}
-	store, err := localdata.OpenStore(context.Background(), databasePath)
-	if err != nil {
-		return err
-	}
-	indexPackages(context.Background(), cfg, store, out)
-	if err := (&registrar{control: controlRepository, store: store, out: out}).Register(context.Background()); err != nil {
-		store.Close()
-		return err
-	}
-	if err := store.Close(); err != nil {
-		return err
-	}
-
-	fmt.Fprintf(out, "Local workspace ready.\nWorkspace: %s\nControl repo: %s\nArtifacts: %s\nSQLite cache: %s\nConfig: %s\n",
-		workspace, cfg.ControlRepoPath(), artifactDir, databasePath, filepath.Join(workspace, "config.yaml"))
-	printLocalMode(out, localMode(cfg, false))
-	return nil
 }
 
 func runValidate(args []string, out io.Writer) error {
@@ -196,159 +103,121 @@ func runValidate(args []string, out io.Writer) error {
 	return nil
 }
 
-func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: " + product.Name + " -w <workspace> repo <add|refresh|list> [repository-url]")
-	}
-	action := args[0]
-	var repositoryURL string
-	switch action {
-	case "list":
-		if len(args) != 1 {
-			return fmt.Errorf("usage: " + product.Name + " -w <workspace> repo list")
-		}
-	case "add", "refresh":
-		if len(args) != 2 {
-			return fmt.Errorf("usage: "+product.Name+" -w <workspace> repo %s <repository-url>", action)
-		}
-		repositoryURL = args[1]
-	default:
-		return fmt.Errorf("unknown repo command %q", action)
-	}
-	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
-	if err != nil {
-		return err
-	}
-	var controlRepository *controlrepo.Repository
-	if action == "add" {
-		cfg, err := config.Load(workspacePath, "", lookup)
-		if err != nil {
-			return err
-		}
-		if !cfg.ControlRepoConfigured() {
-			return fmt.Errorf("control repo is not configured; run '"+product.Name+" -w %s' or set "+product.EnvControlRepo+" or "+product.EnvControlRepoURL, workspacePath)
-		}
-		if cfg.Local {
-			return localRegisterError(cfg, repositoryURL)
-		}
-		controlRepository, err = openControlRepo(cfg)
-		if err != nil {
-			return err
-		}
-		if err := controlRepository.Sync(context.Background()); err != nil {
-			return err
-		}
-	}
-	store, workspace, err := openWorkspace(workspacePath, lookup)
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-	switch action {
-	case "list":
-		repositories, err := store.Repositories(context.Background())
-		if err != nil {
-			return err
-		}
-		if len(repositories) == 0 {
-			fmt.Fprintln(out, "No Git repositories registered.")
-			return nil
-		}
-		for _, repo := range repositories {
-			fmt.Fprintf(out, "%s\t%s\t%d branches\n", repo.FullName, repo.URL, len(repo.Branches))
-			for _, branch := range repo.Branches {
-				fmt.Fprintf(out, "  %s\t%s\n", branch.Name, branch.Head)
-			}
-		}
-		return nil
-	case "add", "refresh":
-		// A nil *Repository must not become a non-nil interface.
-		var settings credentialDefiner
-		if controlRepository != nil {
-			settings = controlRepository
-		}
-		service := build.Service{
-			Store: store,
-			Git:   newGit(workspace, false, settings, lookup, store, out, nil),
-		}
-		repo, err := service.RefreshRepository(context.Background(), repositoryURL)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "Repository %s refreshed (%d branches).\n", repo.FullName, len(repo.Branches))
-		if action == "add" {
-			changed, err := controlRepository.Register(context.Background(), repo.URL)
-			if err != nil {
-				return err
-			}
-			if changed {
-				fmt.Fprintf(out, "Control repo updated and pushed: %s\n", filepath.Join(controlRepository.Path(), controlrepo.RegistryPath))
-			} else {
-				fmt.Fprintf(out, "Repository already registered in control repo: %s\n", filepath.Join(controlRepository.Path(), controlrepo.RegistryPath))
-			}
-		}
-		return nil
-	}
-	return nil
+// buildOptions is what the run command was asked to do.
+type buildOptions struct {
+	repositoryURL, ref          string
+	rebuild                     bool
+	rebuildReason               string
+	controlRepo, controlRepoURL string
 }
 
-func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.LookupEnv) error {
-	usage := fmt.Errorf("usage: " + product.Name + " -w <workspace> run <repository-url> <ref> [--rebuild <reason>]")
+func parseBuildOptions(args []string) (buildOptions, error) {
+	var options buildOptions
 	var positional []string
-	rebuild, rebuildReason := false, ""
 	for index := 0; index < len(args); index++ {
-		switch argument := args[index]; {
-		case argument == "--rebuild":
-			if index+1 >= len(args) {
-				return usage
-			}
-			index++
-			rebuild, rebuildReason = true, args[index]
-		case strings.HasPrefix(argument, "--rebuild="):
-			rebuild, rebuildReason = true, strings.TrimPrefix(argument, "--rebuild=")
+		name, value, hasValue := strings.Cut(args[index], "=")
+		var target *string
+		switch name {
+		case "--rebuild":
+			target, options.rebuild = &options.rebuildReason, true
+		case "--control-repo":
+			target = &options.controlRepo
+		case "--control-repo-url":
+			target = &options.controlRepoURL
 		default:
-			positional = append(positional, argument)
+			if strings.HasPrefix(name, "-") {
+				return options, fmt.Errorf("unknown option %q; run '"+product.Name+" run --help'", name)
+			}
+			positional = append(positional, args[index])
+			continue
 		}
+		if !hasValue {
+			if index++; index == len(args) {
+				return options, fmt.Errorf("option %s requires a value", name)
+			}
+			value = args[index]
+		}
+		*target = value
 	}
 	if len(positional) != 2 {
-		return usage
+		return options, fmt.Errorf("usage: " + product.Name + " -w <workspace> run <repository-url> <ref> [flags]")
 	}
-	if rebuild {
+	options.repositoryURL, options.ref = positional[0], positional[1]
+	return options, nil
+}
+
+func runBuild(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+	if len(args) == 1 && isHelpArg(args[0]) {
+		printBuildUsage(out)
+		return nil
+	}
+	options, err := parseBuildOptions(args)
+	if err != nil {
+		return err
+	}
+	rebuildReason := options.rebuildReason
+	if options.rebuild {
 		reason, err := build.CheckRebuildReason(rebuildReason)
 		if err != nil {
 			return err
 		}
 		rebuildReason = reason
 	}
-	repositoryURL, commit := positional[0], positional[1]
+	repositoryURL, commit := options.repositoryURL, options.ref
 	workspacePath, err := resolveWorkspace(workspaceArg, lookup)
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(workspacePath, "", lookup)
+	workspace, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return fmt.Errorf("resolve workspace path: %w", err)
+	}
+	cfg, err := loadWithControlRepo(workspace, options.controlRepo, options.controlRepoURL, lookup)
 	if err != nil {
 		return err
 	}
-	images, err := buildSettings(cfg)
+	if !cfg.ControlRepoConfigured() {
+		return fmt.Errorf("the control repo is not configured; name its folder with --control-repo or " + product.EnvControlRepo +
+			", or its Git URL with --control-repo-url or " + product.EnvControlRepoURL)
+	}
+	if saved, err := rememberLocal(workspace, lookup); err != nil {
+		return err
+	} else if saved {
+		cfg.SavedLocal = true
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	control, err := prepareControlRepo(ctx, &cfg, in, out)
 	if err != nil {
 		return err
 	}
-	store, workspace, err := openWorkspace(workspacePath, lookup)
+	if err := control.Sync(ctx); err != nil {
+		return err
+	}
+	store, _, err := openStore(workspace)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	service := newBuildService(cfg, workspace, store, images, lookup, out, "[run]", nil)
+	if err := (&registrar{control: control, store: store, out: out}).Register(ctx); err != nil {
+		return err
+	}
+	printWorkspace(out, cfg)
+	printLocalMode(out, localMode(cfg))
+	service := newBuildService(cfg, workspace, store, control, lookup, out, "[run]", nil)
+	if _, err := service.RegisteredURL(ctx, repositoryURL); errors.Is(err, sql.ErrNoRows) {
+		return notRegisteredError(cfg, repositoryURL)
+	} else if err != nil {
+		return err
+	}
 	if !isFullCommitSHA(commit) {
-		resolved, err := newGit(workspace, cfg.Local, images, lookup, store, out, nil).ResolveRef(context.Background(), repositoryURL, commit)
+		resolved, err := newGit(workspace, cfg.Local, control, lookup, store, out, nil).ResolveRef(ctx, repositoryURL, commit)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Resolved %s to %s\n", commit, resolved)
 		commit = resolved
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	run, err := runInline(ctx, service, store, build.TriggerRequest{
 		RepositoryURL: repositoryURL, Commit: commit, Trigger: "manual", RebuildReason: rebuildReason,
 	})
@@ -802,22 +671,6 @@ func env(lookup config.LookupEnv, key string) string {
 	return value
 }
 
-func promptControlRepo(in *bufio.Reader, out io.Writer) (string, error) {
-	fmt.Fprint(out, "Control repo path (existing Git checkout or location for cloning): ")
-	line, err := in.ReadString('\n')
-	if err != nil && !(errors.Is(err, io.EOF) && line != "") {
-		if errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("control repo is required; rerun with --control-repo")
-		}
-		return "", fmt.Errorf("read control repo path: %w", err)
-	}
-	path := strings.TrimSpace(line)
-	if path == "" {
-		return "", fmt.Errorf("control repo path must not be empty")
-	}
-	return path, nil
-}
-
 func promptControlRepoRemote(in *bufio.Reader, out io.Writer) (string, error) {
 	fmt.Fprint(out, "Control repo remote URL: ")
 	line, err := in.ReadString('\n')
@@ -835,18 +688,11 @@ func promptControlRepoRemote(in *bufio.Reader, out io.Writer) (string, error) {
 }
 
 // configureControlRepo makes sure the control repo has a checkout: cloned from
-// its URL when one is set, otherwise prompting for a path (and a remote to clone
-// when the path holds no checkout).
-func configureControlRepo(cfg *config.Config, in *bufio.Reader, out io.Writer) error {
+// its URL when one is set, otherwise from a remote asked for on the terminal
+// when the path holds none.
+func configureControlRepo(ctx context.Context, cfg *config.Config, in *bufio.Reader, out io.Writer) error {
 	if cfg.ControlRepoURL != "" && !cfg.ReadsControlRepoFolder() {
-		return checkoutControlRepo(context.Background(), *cfg, out)
-	}
-	if cfg.ControlRepo == "" {
-		path, err := promptControlRepo(in, out)
-		if err != nil {
-			return err
-		}
-		cfg.ControlRepo = path
+		return checkoutControlRepo(ctx, *cfg, out)
 	}
 	absolutePath, err := filepath.Abs(cfg.ControlRepo)
 	if err != nil {
@@ -917,13 +763,11 @@ func queueLimit(cfg config.Config) int {
 
 func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  `+product.Name+` -w <workspace> [--local] [--control-repo PATH] [--control-repo-url URL]
   `+product.Name+` version
   `+product.Name+` validate <pipeline.yaml>
   `+product.Name+` -w <workspace> setup docker [flags]
   `+product.Name+` [-w <workspace>] status [category]
-  `+product.Name+` -w <workspace> repo <add|refresh|list> [github-url]
-  `+product.Name+` -w <workspace> run <repository-url> <ref> [--rebuild <reason>]
+  `+product.Name+` -w <workspace> run <repository-url> <ref> [flags]
   `+product.Name+` -w <workspace> runs [run-id]
   `+product.Name+` -w <workspace> promote <run-id> <promotion>
   `+product.Name+` -w <workspace> package <list|label|transfer>
@@ -940,14 +784,16 @@ stages run in this machine's Docker and nothing is written to shared systems. A
 new workspace remembers it, so only the first command needs it; --local=false
 turns it off for one command. With --control-repo, that folder is used as it is.
 
+'serve' and 'run' set up a new workspace by themselves. Repositories are added in
+the control repo, under repositories in `+controlrepo.RegistryPath+`.
+
 Commands:
-  (none)       Run first-time setup for the workspace when needed
   version      Print the program's version and the commit it was built from
   validate     Validate pipeline stage dependencies and print one possible order
   setup        One-time machine setup; '`+product.Name+` setup' lists the topics
   status       Read-only report of what was detected and whether it is ready; '`+product.Name+` status --help' lists the categories
-  repo         Add Git repositories and refresh branches and head commits using Git
-  run          Build a branch, tag, HEAD, or commit of a repository in local Docker
+  run          Build a branch, tag, HEAD, or commit of a repository that the control
+               repo lists; '`+product.Name+` run --help' lists its flags
   runs         List, delete, or clear completed run history and stored artifacts
   promote      Release a finished build, signed with another profile, without building it again
   package      List published packages, label them, or transfer ownership
@@ -955,6 +801,27 @@ Commands:
   maintenance  Clean up data past its retention once (serve does it daily)
   reliability  Delete days of the reliability summary of build failures
   serve        Start all services or the selected components; use '`+product.Name+` serve --help' for details`)
+}
+
+func printBuildUsage(out io.Writer) {
+	fmt.Fprintln(out, `Usage:
+  `+product.Name+` -w <workspace> run <repository-url> <ref> [flags]
+
+Build a branch, tag, HEAD, or commit in this terminal. The control repo must list
+the repository. A new workspace is set up first.
+
+Flags:
+  --rebuild REASON          Build again although the same inputs were built before
+  --local                   Local mode: use this machine's Docker and push nothing;
+                            a new workspace remembers it
+  --control-repo PATH       Control repo's checkout; in local mode the folder is
+                            used as it is, with uncommitted changes
+  --control-repo-url URL    Control repo's Git URL, cloned into <workspace>/control
+                            when there is no checkout (or `+product.EnvControlRepoURL+`)
+
+Examples:
+  `+product.Name+` run https://github.com/owner/repository main
+  `+product.Name+` run https://github.com/owner/repository main --local --control-repo C:\src\control`)
 }
 
 func printRunsUsage(out io.Writer) {

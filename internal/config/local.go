@@ -118,22 +118,25 @@ func SaveLocal(workspace string) error {
 	return change(workspace, func(saved *Config) { saved.SavedLocal = true })
 }
 
-// RememberControlRepo saves the control repo in use, when config.yaml names
-// none, so that later commands on a local workspace find it.
+// RememberControlRepo saves the control repo in use, its folder or otherwise
+// its URL, so that later commands find it. It leaves the file alone when that
+// names one already.
 func (c Config) RememberControlRepo() error {
+	saved, err := readConfig(filepath.Join(c.Workspace, "config.yaml"))
+	if err != nil {
+		return err
+	}
+	if saved.ControlRepo != "" || saved.ControlRepoURL != "" {
+		return nil
+	}
+	if c.ControlRepoURL != "" && !c.ReadsControlRepoFolder() {
+		return SaveControlRepoURL(c.Workspace, c.ControlRepoURL)
+	}
 	path, err := filepath.Abs(c.ControlRepo)
 	if err != nil {
 		return fmt.Errorf("resolve control repo path: %w", err)
 	}
-	return change(c.Workspace, func(saved *Config) {
-		switch {
-		case saved.ControlRepo != "" || saved.SavedControlRepoURL != "":
-		case c.ReadsControlRepoFolder():
-			saved.ControlRepo = path
-		default:
-			saved.SavedControlRepoURL = c.ControlRepoURL
-		}
-	})
+	return change(c.Workspace, func(saved *Config) { saved.ControlRepo = path })
 }
 
 // RememberLinuxEngine saves the Docker context and WSL distro of the Linux

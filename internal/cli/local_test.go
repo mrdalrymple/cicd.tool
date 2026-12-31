@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"app/internal/build"
 	"app/internal/config"
 	"app/internal/controlrepo"
 	"app/internal/credentials"
@@ -97,19 +98,36 @@ func TestANewWorkspaceRemembersLocalModeAndItsControlRepo(t *testing.T) {
 	}
 }
 
+func TestRunAsTheFirstCommandOfALocalWorkspace(t *testing.T) {
+	folder := initializeControlRepo(t, t.TempDir())
+	target := initializeTargetRepo(t, t.TempDir())
+	if err := os.WriteFile(filepath.Join(folder, controlrepo.RegistryPath), []byte("repositories:\n  - url: "+target+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(t.TempDir(), "new")
+	for _, flags := range [][]string{{"--local", "--control-repo", folder}, nil} {
+		output, err := runLocal(t, nil, append([]string{"run", target, "HEAD", "-w", workspace}, flags...)...)
+		if err == nil || !strings.Contains(err.Error(), "pipeline") || !strings.Contains(output, "Local mode is on (saved in config.yaml)") {
+			t.Errorf("run %q = %v\n%s", flags, err, output)
+		}
+	}
+	_, err := runLocal(t, nil, "run", "https://example.com/a/b", "main", "-w", workspace)
+	if !errors.Is(err, build.ErrNotRegistered) || !strings.Contains(err.Error(), filepath.Join(folder, controlrepo.RegistryPath)) {
+		t.Errorf("run of a repository that is not listed = %v", err)
+	}
+}
+
 func TestLocalForOneCommandSavesNothing(t *testing.T) {
 	root := t.TempDir()
 	folder := initializeControlRepo(t, root)
 	workspace := filepath.Join(root, "workspace")
-	if _, err := runLocal(t, nil, "-w", workspace, "--control-repo", folder); err != nil {
-		t.Fatal(err)
-	}
+	serveOnce(t, "--workspace", workspace, "--control-repo", folder)
 	before := savedConfig(t, workspace)
 	other := initializeControlRepo(t, t.TempDir())
 	if output := serveOnce(t, "--local", "--workspace", workspace, "--control-repo", other); !strings.Contains(output, "for this command only") {
 		t.Errorf("log = %s", output)
 	}
-	if _, err := runLocal(t, nil, "-w", workspace, "--local", "--control-repo", other); err != nil {
+	if _, err := runLocal(t, nil, "run", "https://example.com/a/b", "main", "-w", workspace, "--local", "--control-repo", other); !errors.Is(err, build.ErrNotRegistered) {
 		t.Fatal(err)
 	}
 	if after := savedConfig(t, workspace); after != before || strings.Contains(after, "local:") {
@@ -120,7 +138,7 @@ func TestLocalForOneCommandSavesNothing(t *testing.T) {
 func TestEveryCommandThatCreatesAWorkspaceRemembersLocalMode(t *testing.T) {
 	control := emptyControlRepo(t)
 	for _, args := range [][]string{
-		{"runs"}, {"repo", "list"}, {"package", "list"}, {"serve", "status", "--addr", "invalid-address"},
+		{"runs"}, {"package", "list"}, {"serve", "status", "--addr", "invalid-address"},
 		{"run", "https://example.com/a/b", strings.Repeat("a", 40)},
 	} {
 		workspace := filepath.Join(t.TempDir(), "new")
@@ -154,14 +172,6 @@ func TestLocalServeOptions(t *testing.T) {
 	output := serveOnce(t, "--local", "--auto-build", "--workspace", t.TempDir(), "--control-repo", control)
 	if !strings.Contains(output, "New pushes are built") {
 		t.Errorf("log = %s", output)
-	}
-}
-
-func TestRepoAddInLocalModeSaysWhatToEdit(t *testing.T) {
-	folder := initializeControlRepo(t, t.TempDir())
-	_, err := runLocal(t, map[string]string{product.EnvControlRepo: folder}, "repo", "add", "https://example.com/a/b", "--local", "-w", t.TempDir())
-	if !errors.Is(err, controlrepo.ErrLocalRegister) || !strings.Contains(err.Error(), filepath.Join(folder, controlrepo.RegistryPath)) {
-		t.Fatalf("error = %v", err)
 	}
 }
 
@@ -204,7 +214,7 @@ func TestLocalModeNamesTheBackendItReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := strings.Join(localMode(cfg, false), "\n"); !strings.Contains(lines, "kubernetes, is not used") {
+	if lines := strings.Join(localMode(cfg), "\n"); !strings.Contains(lines, "kubernetes, is not used") {
 		t.Errorf("lines = %s", lines)
 	}
 }

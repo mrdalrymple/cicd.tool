@@ -85,7 +85,7 @@ func openCredentialSettings(workspacePath string, lookup config.LookupEnv) (cred
 		return nil, err
 	}
 	if !cfg.ControlRepoConfigured() {
-		return nil, fmt.Errorf("control repo is not configured, and credentials are declared there; run '"+product.Name+" -w %s' or set "+product.EnvControlRepo+" or "+product.EnvControlRepoURL, workspacePath)
+		return nil, fmt.Errorf("control repo is not configured, and credentials are declared there; start '"+product.Name+" -w %s serve' to set one up, or set "+product.EnvControlRepo+" or "+product.EnvControlRepoURL, workspacePath)
 	}
 	repository, err := openControlRepo(cfg)
 	if err != nil {

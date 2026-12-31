@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -85,17 +84,10 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	if err != nil {
 		return fmt.Errorf("resolve workspace path: %w", err)
 	}
-	cfg, err := config.Load(workspacePath, "", lookup)
+	cfg, err := loadWithControlRepo(workspacePath, options.controlRepo, options.controlRepoURL, lookup)
 	if err != nil {
 		return err
 	}
-	if options.controlRepo != "" {
-		if options.controlRepo, err = filepath.Abs(options.controlRepo); err != nil {
-			return fmt.Errorf("resolve control repo path: %w", err)
-		}
-	}
-	cfg.OverrideControlRepoURL(options.controlRepoURL)
-	cfg.OverrideControlRepo(options.controlRepo)
 	if err := options.applyLocal(cfg); err != nil {
 		return err
 	}
@@ -150,23 +142,10 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		}
 		return serveSetupThenAll(ctx, options, cfg, store, lookup, authToken, out, live, log)
 	}
-	switch {
-	case cfg.Local && needsControlRepo:
-		if err := prepareLocalControlRepo(cfg, func() error { return checkoutControlRepo(ctx, cfg, out) }); err != nil {
-			return err
-		}
-	case cfg.Local:
-	case cfg.ControlRepoURL != "" && needsControlRepo:
-		if err := checkoutControlRepo(ctx, cfg, out); err != nil {
-			return err
-		}
-	case options.components["ui"]:
-		// A path with no URL works as it always has: a missing checkout is
-		// cloned from a remote asked for on the terminal.
-		if err := configureControlRepo(&cfg, bufio.NewReader(in), out); err != nil {
-			return err
-		}
-		if err := config.Save(cfg); err != nil {
+	// Without the ui, a path that holds no checkout is an error rather than a
+	// question on the terminal.
+	if needsControlRepo && (cfg.Local || cfg.ControlRepoURL != "" || options.components["ui"]) {
+		if _, err := prepareControlRepo(ctx, &cfg, in, out); err != nil {
 			return err
 		}
 	}
@@ -232,12 +211,10 @@ func serveSetupThenAll(
 				return ctx.Err()
 			case <-setup.Done():
 			}
-			cfg, err := config.Load(workspace, "", lookup)
+			cfg, err := loadWithControlRepo(workspace, options.controlRepo, options.controlRepoURL, lookup)
 			if err != nil {
 				return err
 			}
-			cfg.OverrideControlRepoURL(options.controlRepoURL)
-			cfg.OverrideControlRepo(options.controlRepo)
 			plan, err := prepareServe(options, cfg, store, workspace, lookup, authToken, out, live, log)
 			if err != nil {
 				return err
@@ -282,7 +259,10 @@ func prepareServe(
 	log *activity.Log,
 ) (servePlan, error) {
 	var err error
-	printLocalMode(out, localMode(cfg, options.autoBuild))
+	if store != nil {
+		printWorkspace(out, cfg)
+	}
+	printLocalMode(out, localServer(cfg, options.autoBuild))
 	needsControlRepo := options.components["ui"] || options.components["packages"] ||
 		options.components["webhook"] || options.components["poll"]
 	var controlRepository *controlrepo.Repository
@@ -739,7 +719,7 @@ func statusHandler(
 		ShowNavigation:  options.components["ui"] && options.statusSurface != web.StatusAPI,
 		ShowCredentials: credentialsShown,
 		ShowReliability: showReliability,
-		LocalMode:       localMode(cfg, options.autoBuild),
+		LocalMode:       localServer(cfg, options.autoBuild),
 	}
 }
 

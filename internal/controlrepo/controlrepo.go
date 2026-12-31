@@ -160,7 +160,7 @@ func containsURL(urls []string, candidate string) bool {
 // Options limit what is done with a control repo.
 type Options struct {
 	// Local is local mode: images are not pushed to the registry the control
-	// repo names, nor named after it, and the control repo itself is never committed to or pushed.
+	// repo names, nor named after it.
 	Local bool
 	// AsIs reads the checkout with whatever it holds, uncommitted changes
 	// included: Sync leaves it alone.
@@ -168,9 +168,6 @@ type Options struct {
 	// IgnoreBaseRegistries and IgnoreProxy leave out those image settings.
 	IgnoreBaseRegistries, IgnoreProxy bool
 }
-
-// ErrLocalRegister refuses to change a control repo in local mode.
-var ErrLocalRegister = errors.New("local mode never changes a control repo")
 
 func Open(path string) (*Repository, error) { return OpenWith(path, Options{}) }
 
@@ -342,65 +339,6 @@ func (r *Repository) sync(ctx context.Context) error {
 		return fmt.Errorf("fast-forward control repo from %q: %w", upstreamName, err)
 	}
 	return nil
-}
-
-func (r *Repository) Register(ctx context.Context, repositoryURL string) (bool, error) {
-	if r.options.Local {
-		return false, ErrLocalRegister
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	repositoryURL = strings.TrimSpace(repositoryURL)
-	if repositoryURL == "" {
-		return false, fmt.Errorf("repository URL is empty")
-	}
-	if err := r.ensureClean(ctx); err != nil {
-		return false, err
-	}
-
-	registryPath := filepath.Join(r.path, RegistryPath)
-	registry, err := readRegistry(registryPath)
-	if err != nil {
-		return false, err
-	}
-	for _, registered := range registry.Repositories {
-		if normalizeRemote(registered.URL) == normalizeRemote(repositoryURL) {
-			return false, nil
-		}
-	}
-	registry.Repositories = append(registry.Repositories, Registration{URL: repositoryURL})
-	data, err := yaml.Marshal(registry)
-	if err != nil {
-		return false, fmt.Errorf("encode control repo registry: %w", err)
-	}
-	if err := os.WriteFile(registryPath, data, 0o600); err != nil {
-		return false, fmt.Errorf("write control repo registry %q: %w", registryPath, err)
-	}
-	if output, err := r.run(ctx, "diff", "--check"); err != nil {
-		return false, fmt.Errorf("validate control repo change: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	if _, err := r.run(ctx, "add", "--", RegistryPath); err != nil {
-		return false, fmt.Errorf("stage control repo registry: %w", err)
-	}
-	if output, err := r.run(ctx, "diff", "--cached", "--check"); err != nil {
-		return false, fmt.Errorf("validate staged control repo change: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	message := "Track repository " + repositoryURL
-	if _, err := r.run(ctx, "commit", "-m", message, "--only", "--", RegistryPath); err != nil {
-		return false, fmt.Errorf("commit control repo registry: %w", err)
-	}
-	if _, err := r.run(ctx, "push"); err != nil {
-		if _, upstreamErr := r.run(ctx, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); upstreamErr != nil {
-			if _, pushErr := r.run(ctx, "push", "--set-upstream", "origin", "HEAD"); pushErr == nil {
-				return true, nil
-			} else {
-				return false, fmt.Errorf("push control repo commit (local commit is retained): %w", pushErr)
-			}
-		}
-		return false, fmt.Errorf("push control repo commit (local commit is retained): %w", err)
-	}
-	return true, nil
 }
 
 func (r *Repository) ensureClean(ctx context.Context) error {

@@ -84,44 +84,6 @@ func TestSyncRejectsDivergentHistoryWithoutDiscardingLocalCommit(t *testing.T) {
 	}
 }
 
-func TestRegisterCommitsAndPushesControlRepoChange(t *testing.T) {
-	remote, local := newControlRepo(t)
-	repo, err := Open(local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	targetURL := "https://github.com/acme/tool.git"
-	changed, err := repo.Register(context.Background(), targetURL)
-	if err != nil {
-		t.Fatalf("register repository: %v", err)
-	}
-	if !changed {
-		t.Fatal("first registration did not report a change")
-	}
-	headBeforeDuplicate := runGit(t, local, "rev-parse", "HEAD")
-	changed, err = repo.Register(context.Background(), "HTTPS://GITHUB.COM/acme/tool")
-	if err != nil {
-		t.Fatalf("register duplicate repository: %v", err)
-	}
-	if changed {
-		t.Fatal("duplicate registration reported a change")
-	}
-	headAfterDuplicate := runGit(t, local, "rev-parse", "HEAD")
-	if headBeforeDuplicate != headAfterDuplicate {
-		t.Fatalf("duplicate registration created another commit: %s != %s", headBeforeDuplicate, headAfterDuplicate)
-	}
-
-	observer := filepath.Join(t.TempDir(), "observer")
-	runGit(t, "", "clone", "--quiet", remote, observer)
-	registry, err := os.ReadFile(filepath.Join(observer, RegistryPath))
-	if err != nil {
-		t.Fatalf("read pushed registry: %v", err)
-	}
-	if strings.Count(string(registry), targetURL) != 1 {
-		t.Fatalf("pushed registry = %q, want target URL exactly once", registry)
-	}
-}
-
 func TestNormalizeRemoteMatchesHTTPSAndSSHForms(t *testing.T) {
 	https := normalizeRemote("https://github.com/acme/tool.git")
 	ssh := normalizeRemote("git@github.com:acme/tool")
