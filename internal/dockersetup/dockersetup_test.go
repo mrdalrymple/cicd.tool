@@ -427,8 +427,8 @@ func TestSetupReportsUnreachableLinuxEngine(t *testing.T) {
 }
 
 func TestParseDistros(t *testing.T) {
-	distros := parseDistros(distroList)
-	if len(distros) != 3 || !distros[0].isDflt || distros[0].name != "Ubuntu-24.04" || distros[2].version != "1" {
+	distros := execution.ParseWSLDistros(distroList)
+	if len(distros) != 3 || !distros[0].Default || distros[0].Name != "Ubuntu-24.04" || distros[2].Version != "1" {
 		t.Fatalf("distros = %+v", distros)
 	}
 }

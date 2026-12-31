@@ -43,9 +43,9 @@ type DockerCLI struct {
 	BuildWaiting func(context.Context) (bool, error)
 	// OnNotice is told what was chosen when the settings leave a choice.
 	OnNotice func(string)
-	// OnDistroFound is told which WSL distro hosts the engine of a context, when
-	// the settings do not say. A stopped engine cannot be recognized, so whoever
-	// saves this lets a later start bring it back.
+	// OnDistroFound is told, once, which WSL distro hosts an engine that builds
+	// use, when the settings do not say. Whoever saves this spares a later start
+	// from searching the distros for it.
 	OnDistroFound func(contextName, distro string)
 
 	runCommand    func(context.Context, string, ...string) ([]byte, error)
@@ -55,6 +55,10 @@ type DockerCLI struct {
 	lookedAt      time.Time         // when an idle worker last looked for a Linux engine
 	distrosMu     sync.Mutex
 	distros       map[string]wslLookup // by engine host
+	distrosTold   map[string]bool      // by engine host: OnDistroFound was called
+	searchMu      sync.Mutex           // held while WSL distros are searched
+	searchedAt    time.Time            // when a search last found nothing
+	searchErr     error                // what that search said
 	wslCommand    func(ctx context.Context, args ...string) (string, error)
 	startsMu      sync.Mutex
 	starts        map[string]*dockerStartAttempt

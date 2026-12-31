@@ -375,6 +375,20 @@ func (d *DockerCLI) Supports(targetOS string) bool {
 
 func (d *DockerCLI) checkOSReady(ctx context.Context, targetOS string) error {
 	engine, err := d.contextForPlatform(ctx, targetOS)
+	inWSL := false
+	if err != nil || engine.why == "" {
+		// Nothing that runs serves it. An engine that WSL stopped comes before
+		// the stopped current context, which may well serve another OS.
+		stopped, found, searchErr := d.findInWSL(ctx, targetOS)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if found {
+			engine, err, inWSL = stopped, nil, true
+		} else if err != nil && searchErr != nil {
+			err = fmt.Errorf("%w\n%w", err, searchErr)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -413,13 +427,16 @@ func (d *DockerCLI) checkOSReady(ctx context.Context, targetOS string) error {
 		return fmt.Errorf("Docker context %q serves %s containers, but this stage requires %s; %s",
 			engine.name, serverOS, targetOS, d.platformInstructions(targetOS, engine.name))
 	}
+	if inWSL {
+		engine = d.cacheResolvedContext(targetOS, engine)
+	}
 	return d.keepWSLRunning(ctx, engine, serverOS)
 }
 
 // keepWSLRunning keeps the distro of an engine that answers running, and finds
 // out which one that is when the settings do not say.
 func (d *DockerCLI) keepWSLRunning(ctx context.Context, engine dockerEngineContext, serverOS string) error {
-	d.findDistro(ctx, engine, serverOS)
+	d.tellDistro(engine, d.findDistro(ctx, engine, serverOS))
 	return d.holdDistroOf(engine)
 }
 
@@ -771,13 +788,31 @@ func (d *DockerCLI) checkAnyEngine(ctx context.Context) error {
 	// someone is repairing it. A waiting build needs the engine, though, and no
 	// worker claims it, and so checks its engine, before one is ready.
 	var retryAfter time.Duration
+	needed := d.BuildWaiting == nil
 	if d.BuildWaiting != nil {
 		waiting, err := d.BuildWaiting(ctx)
 		if err != nil {
 			failures = append(failures, err)
 		}
 		if waiting {
+			needed = true
 			retryAfter = dockerStartRetryAfter
+		}
+	}
+	if needed {
+		// Before anything else is started: the engine that WSL stopped needs no
+		// guess, while starting an unknown one means starting Docker Desktop.
+		_, found, err := d.findInWSL(ctx, "linux")
+		if found {
+			if err = d.checkOSReady(ctx, "linux"); err == nil {
+				return nil
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			failures = append(failures, err)
 		}
 	}
 	for _, engine := range engines {

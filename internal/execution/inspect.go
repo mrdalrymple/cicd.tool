@@ -36,6 +36,9 @@ type Resolution struct {
 	// Desktop is true for Docker Desktop's Linux engine, which cannot run beside
 	// its Windows engine.
 	Desktop bool
+	// StartedByBuild is true when no Linux engine runs, but a build would look
+	// for a stopped one in the WSL distros and start it.
+	StartedByBuild bool
 	// Err is why no engine could be chosen, or why the chosen one cannot serve
 	// this OS. Engine.Name is empty when nothing was chosen.
 	Err string
@@ -96,6 +99,13 @@ func (d *DockerCLI) inspectEngine(ctx context.Context, name string, current bool
 func (d *DockerCLI) ResolveEngine(ctx context.Context, targetOS string) Resolution {
 	result := Resolution{TargetOS: targetOS, Configured: strings.TrimSpace(d.Contexts[targetOS]) != ""}
 	engine, err := d.contextForPlatform(ctx, targetOS)
+	if (err != nil || engine.why == "") && d.searchesWSL(targetOS) {
+		if stopped, _ := d.stoppedTCPContexts(ctx); len(stopped) > 0 {
+			result.Err = fmt.Sprintf("no running engine serves linux containers; a build would look in your WSL distros for the engine of context %q and start it", stopped[0].name)
+			result.StartedByBuild = true
+			return result
+		}
+	}
 	if err != nil {
 		result.Err = firstLine(err.Error())
 		return result

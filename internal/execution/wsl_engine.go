@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // A Docker Engine inside a WSL distro is reached from Windows over loopback TCP,
@@ -59,9 +60,6 @@ func (d *DockerCLI) findDistro(ctx context.Context, engine dockerEngineContext, 
 	d.distros[engine.host] = found
 	if found.distro != "" {
 		d.notice(fmt.Sprintf("Docker context %q is the engine in WSL distro %q.", engine.name, found.distro))
-		if d.OnDistroFound != nil {
-			d.OnDistroFound(engine.name, found.distro)
-		}
 	}
 	return found.distro
 }
@@ -135,7 +133,11 @@ func (d *DockerCLI) unknownDistroHint(engine dockerEngineContext) string {
 }
 
 func (d *DockerCLI) wsl(ctx context.Context, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, dockerContextTimeout)
+	return d.wslWithin(ctx, dockerContextTimeout, args...)
+}
+
+func (d *DockerCLI) wslWithin(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if d.wslCommand != nil {
 		return d.wslCommand(ctx, args...)

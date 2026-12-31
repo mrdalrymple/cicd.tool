@@ -474,68 +474,35 @@ func (s *setup) require(question, declined string) error {
 	return nil
 }
 
-type distroInfo struct {
-	name    string
-	state   string // Running or Stopped
-	version string
-	isDflt  bool
-}
-
-func parseDistros(output string) []distroInfo {
-	var distros []distroInfo
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimRight(line, "\r")
-		isDefault := strings.HasPrefix(strings.TrimSpace(line), "*")
-		fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "*"))
-		if len(fields) != 3 || fields[0] == "NAME" {
-			continue
-		}
-		distros = append(distros, distroInfo{name: fields[0], state: fields[1], version: fields[2], isDflt: isDefault})
-	}
-	return distros
-}
-
 func (s *setup) selectDistro(ctx context.Context) (string, error) {
 	output, err := s.Runner.Run(ctx, "", "wsl.exe", "--list", "--verbose")
 	if err != nil {
 		return "", fmt.Errorf("WSL is unavailable: %w\nInstall it from an administrator prompt with `wsl --install`, then retry", err)
 	}
-	distro, err := pickDistro(parseDistros(string(output)), s.Distro)
+	distro, err := pickDistro(execution.ParseWSLDistros(string(output)), s.Distro)
 	if err != nil {
 		return "", err
 	}
-	return distro.name, nil
+	return distro.Name, nil
 }
 
 // pickDistro chooses the WSL 2 distro that hosts the Linux engine: the one
 // named, or else the default WSL 2 distro, or else the first. Docker Desktop's
 // own distros and WSL 1 distros are never candidates.
-func pickDistro(distros []distroInfo, wanted string) (distroInfo, error) {
-	var candidates []distroInfo
-	for _, distro := range distros {
-		if strings.HasPrefix(distro.name, "docker-desktop") || distro.version != "2" {
-			continue
-		}
-		if wanted != "" {
-			if strings.EqualFold(distro.name, wanted) {
+func pickDistro(distros []execution.WSLDistroInfo, wanted string) (execution.WSLDistroInfo, error) {
+	candidates := execution.EngineDistros(distros)
+	if wanted != "" {
+		for _, distro := range candidates {
+			if strings.EqualFold(distro.Name, wanted) {
 				return distro, nil
 			}
-			continue
 		}
-		candidates = append(candidates, distro)
-	}
-	if wanted != "" {
-		return distroInfo{}, fmt.Errorf("WSL 2 distro %q was not found; run `wsl --list --verbose` to see installed distros", wanted)
-	}
-	for _, distro := range candidates {
-		if distro.isDflt {
-			return distro, nil
-		}
+		return execution.WSLDistroInfo{}, fmt.Errorf("WSL 2 distro %q was not found; run `wsl --list --verbose` to see installed distros", wanted)
 	}
 	if len(candidates) > 0 {
 		return candidates[0], nil
 	}
-	return distroInfo{}, errors.New("no WSL 2 Linux distro is installed; run `wsl --install -d Ubuntu`, then retry")
+	return execution.WSLDistroInfo{}, errors.New("no WSL 2 Linux distro is installed; run `wsl --install -d Ubuntu`, then retry")
 }
 
 // probeScript prints key=value facts about the distro. It changes nothing.

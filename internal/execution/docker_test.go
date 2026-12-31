@@ -485,7 +485,8 @@ func TestContextsThatDoNotAnswerAreNamed(t *testing.T) {
 		"desktop": {host: "npipe:////./pipe/w", os: "windows"},
 		"mine":    {host: "tcp://127.0.0.1:2375"},
 	}
-	docker := &DockerCLI{goos: "windows", runCommand: fakeContexts("desktop", contexts)}
+	docker := &DockerCLI{goos: "windows", runCommand: fakeContexts("desktop", contexts),
+		wslCommand: func(context.Context, ...string) (string, error) { return "", errors.New("WSL is not installed") }}
 	err := docker.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background())
 	if err == nil || !strings.Contains(err.Error(), `"mine"`) || !strings.Contains(err.Error(), "docker.wsl_distro") {
 		t.Fatalf("error = %v; it should name the stopped context and the settings that help", err)

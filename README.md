@@ -79,7 +79,7 @@ If you build no Windows stages, use `cicd setup docker --linux-only`. The setup 
        windows: my-windows
    ```
 
-4. If your Linux engine runs inside a WSL distro, also set `docker.wsl_distro: <distro name>`. The tool finds the distro itself while it is running, but needs the name to start it when it is stopped. It keeps that distro running while a worker runs, which uses memory even when nothing is building.
+4. If your Linux engine runs inside a WSL distro, you can also set `docker.wsl_distro: <distro name>`. Without it, the tool finds the distro itself, and starts it when a build needs it. It keeps that distro running while a worker runs, which uses memory even when nothing is building.
 
 5. Optional: if your engine runs as a service, name it so the tool can start it when it is stopped. Name one per container OS: the Windows service, or the systemd unit (on Linux, or inside the WSL distro):
 

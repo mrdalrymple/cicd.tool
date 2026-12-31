@@ -294,22 +294,22 @@ func (d *diagnosis) wslEngine(ctx context.Context) wslState {
 		d.add("WSL (Linux engine)", "not available: "+firstLine(err.Error()), "fix: run `wsl --install` in an Administrator terminal, or "+windowsScript)
 		return wslState{}
 	}
-	distros := parseDistros(string(output))
+	distros := execution.ParseWSLDistros(string(output))
 	state := wslState{Available: true}
 	var lines []string
 	for _, distro := range distros {
 		note := ""
 		switch {
-		case strings.HasPrefix(distro.name, "docker-desktop"):
+		case strings.HasPrefix(distro.Name, "docker-desktop"):
 			note = " (Docker Desktop's own; never used)"
-		case distro.version != "2":
+		case distro.Version != "2":
 			note = " (WSL 1; not usable)"
 		}
 		mark := " "
-		if distro.isDflt {
+		if distro.Default {
 			mark = "*"
 		}
-		lines = append(lines, fmt.Sprintf("%s %s: %s, WSL %s%s", mark, distro.name, strings.ToLower(distro.state), distro.version, note))
+		lines = append(lines, fmt.Sprintf("%s %s: %s, WSL %s%s", mark, distro.Name, strings.ToLower(distro.State), distro.Version, note))
 	}
 	if len(distros) == 0 {
 		lines = append(lines, "no distros installed; install one with `wsl --install -d Ubuntu`")
@@ -320,19 +320,19 @@ func (d *diagnosis) wslEngine(ctx context.Context) wslState {
 		d.add("WSL (Linux engine)", lines...)
 		return state
 	}
-	state.Distro = chosen.name
+	state.Distro = chosen.Name
 	which := "the distro setup would choose"
 	if d.Config.Docker.WSLDistro != "" {
 		which = "the configured distro"
 	}
-	lines = append(lines, fmt.Sprintf("engine distro: %s (%s)", chosen.name, which))
-	if !strings.EqualFold(chosen.state, "running") {
+	lines = append(lines, fmt.Sprintf("engine distro: %s (%s)", chosen.Name, which))
+	if !strings.EqualFold(chosen.State, "running") {
 		lines = append(lines, "not read: it is stopped, and looking inside would start it")
 		d.add("WSL (Linux engine)", lines...)
 		return state
 	}
 	state.Running = true
-	facts, err := probeDistro(ctx, d.Runner, chosen.name, d.Port)
+	facts, err := probeDistro(ctx, d.Runner, chosen.Name, d.Port)
 	if err != nil {
 		lines = append(lines, "could not read it: "+firstLine(err.Error()))
 		d.add("WSL (Linux engine)", lines...)
@@ -491,6 +491,9 @@ func (d *diagnosis) verdict(ctx context.Context, targetOS string, expected bool,
 		verdict.Fix = d.linuxFix(wsl)
 	} else {
 		verdict.Fix = d.windowsFix(native)
+	}
+	if resolution.StartedByBuild {
+		verdict.Fix = "nothing to do if that engine is set up: the first build that needs it starts it. Otherwise: " + verdict.Fix
 	}
 	// An engine that is set up but simply stopped is started by the runner when a
 	// build needs it, so say that instead of sending the user back through setup.
