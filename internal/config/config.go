@@ -16,7 +16,12 @@ import (
 )
 
 type Config struct {
-	Workspace   string `yaml:"-"`
+	Workspace string `yaml:"-"`
+	// Local is local mode: run in this machine's Docker and write to nothing
+	// shared, whatever else is configured (see local.go). It is the effective
+	// value; SavedLocal is the one in config.yaml, which Save writes.
+	Local       bool   `yaml:"local,omitempty"`
+	SavedLocal  bool   `yaml:"-"`
 	ControlRepo string `yaml:"control_repo,omitempty"`
 	// ControlRepoURL is the control repo's remote, cloned to ControlRepoPath
 	// when there is no checkout there. It is the effective value: a flag or
@@ -57,13 +62,19 @@ type Config struct {
 	Reliability ReliabilityConfig `yaml:"reliability,omitempty"`
 	// PackageStorage holds this server's ceiling on package conversions.
 	PackageStorage PackageStorageConfig `yaml:"package_storage,omitempty"`
-	// IgnoreControlRepo names settings the control repo may not narrow here.
+	// IgnoreControlRepo names control-repo settings that do not apply here.
 	IgnoreControlRepo []string `yaml:"ignore_control_repo,omitempty"`
 	// Maintenance says how often data is cleaned up and what is cleaned up
 	// outside this application.
 	Maintenance MaintenanceConfig `yaml:"maintenance,omitempty"`
 	// Operational sets how long small operational records are kept.
 	Operational OperationalConfig `yaml:"operational,omitempty"`
+
+	// How explicitly the control repo's path and URL were given.
+	pathGiven, urlGiven int
+	// replacedBackend is the backend that local mode overrides, which Save
+	// writes back.
+	replacedBackend string
 }
 
 // KubernetesConfig says which cluster and namespace run stage pods. Both are
@@ -165,8 +176,10 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	cfg := fileConfig
 	cfg.Workspace = workspace
 	controlRepo := controlRepoOverride
-	if controlRepo == "" {
-		controlRepo = environment(lookup, product.EnvControlRepo)
+	if controlRepo != "" {
+		cfg.pathGiven = givenAsFlag
+	} else if controlRepo = environment(lookup, product.EnvControlRepo); controlRepo != "" {
+		cfg.pathGiven = givenInEnvironment
 	}
 	if controlRepo == "" {
 		controlRepo = cfg.ControlRepo
@@ -178,6 +191,7 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	}
 	if value := environment(lookup, product.EnvControlRepoURL); value != "" {
 		cfg.ControlRepoURL, cfg.ControlRepoURLSource = value, product.EnvControlRepoURL
+		cfg.urlGiven = givenInEnvironment
 	}
 	if value := environment(lookup, product.EnvBaseURL); value != "" {
 		cfg.BaseURL = value
@@ -214,6 +228,9 @@ func Load(workspace, controlRepoOverride string, lookup LookupEnv) (Config, erro
 	}
 	if value := environment(lookup, product.EnvKubernetesNamespace); value != "" {
 		cfg.Kubernetes.Namespace = value
+	}
+	if err := cfg.applyLocal(lookup); err != nil {
+		return Config{}, err
 	}
 	if err := validateBaseURL(cfg.BaseURL); err != nil {
 		return Config{}, err
@@ -323,15 +340,18 @@ const ControlRepoDir = "control"
 // environment and config.yaml.
 func (c *Config) OverrideControlRepoURL(value string) {
 	if value != "" {
-		c.ControlRepoURL, c.ControlRepoURLSource = value, "--control-repo-url"
+		c.ControlRepoURL, c.ControlRepoURLSource, c.urlGiven = value, "--control-repo-url", givenAsFlag
 	}
 }
 
 // ControlRepoPath is where the control repo's checkout is: control_repo when
 // set, otherwise <workspace>/control when a URL is set, otherwise "" (not
-// configured).
+// configured). Local mode never clones into a path that was given: see
+// ReadsControlRepoFolder.
 func (c Config) ControlRepoPath() string {
 	switch {
+	case c.Local && c.ControlRepo != "" && !c.ReadsControlRepoFolder():
+		return filepath.Join(c.Workspace, ControlRepoDir)
 	case c.ControlRepo != "":
 		return c.ControlRepo
 	case c.ControlRepoURL != "":
@@ -357,16 +377,9 @@ func (c Config) ControlRepoURLWarning() string {
 }
 
 // SaveControlRepoURL saves url as control_repo_url in the workspace's
-// config.yaml, leaving the rest of the file as it is. It reads the file itself
-// rather than a loaded Config, so no flag or environment value is written.
+// config.yaml, leaving the rest of the file as it is.
 func SaveControlRepoURL(workspace, url string) error {
-	saved, err := readConfig(filepath.Join(workspace, "config.yaml"))
-	if err != nil {
-		return err
-	}
-	saved.Workspace = workspace
-	saved.SavedControlRepoURL = url
-	return Save(saved)
+	return change(workspace, func(saved *Config) { saved.SavedControlRepoURL = url })
 }
 
 func Save(cfg Config) error {
@@ -374,7 +387,12 @@ func Save(cfg Config) error {
 		return fmt.Errorf("workspace path is empty")
 	}
 	configPath := filepath.Join(cfg.Workspace, "config.yaml")
+	backend := cfg.ExecutionBackend
+	if cfg.replacedBackend != "" {
+		backend = cfg.replacedBackend
+	}
 	data, err := yaml.Marshal(struct {
+		Local             bool                  `yaml:"local,omitempty"`
 		ControlRepo       string                `yaml:"control_repo,omitempty"`
 		ControlRepoURL    string                `yaml:"control_repo_url,omitempty"`
 		BaseURL           string                `yaml:"base_url,omitempty"`
@@ -397,13 +415,14 @@ func Save(cfg Config) error {
 		Maintenance       MaintenanceConfig     `yaml:"maintenance,omitempty"`
 		Operational       OperationalConfig     `yaml:"operational,omitempty"`
 	}{
+		Local:       cfg.SavedLocal,
 		ControlRepo: cfg.ControlRepo, ControlRepoURL: cfg.SavedControlRepoURL, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef,
 		DatabaseURL:  cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
 		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize, CloneConcurrency: cfg.CloneConcurrency,
 		ActivityRetention: cfg.ActivityRetention,
-		ExecutionBackend:  cfg.ExecutionBackend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
+		ExecutionBackend:  backend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
 		CredentialAudit: cfg.CredentialAudit,
 		Reliability:     cfg.Reliability, PackageStorage: cfg.PackageStorage,
 		IgnoreControlRepo: cfg.IgnoreControlRepo, Maintenance: cfg.Maintenance,
@@ -440,6 +459,7 @@ func readConfig(path string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("parse trailing YAML in config file %q: %w", path, err)
 	}
+	cfg.SavedLocal = cfg.Local
 	return cfg, nil
 }
 

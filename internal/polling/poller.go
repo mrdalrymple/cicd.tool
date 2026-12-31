@@ -89,6 +89,8 @@ type Poller struct {
 	Register func(context.Context) error
 	// OnChecked is told of each repository whose local copy is up to date.
 	OnChecked func(ctx context.Context, repositoryURL string) error
+	// RefreshOnly keeps repositories up to date without building what changed.
+	RefreshOnly bool
 
 	mu     sync.Mutex
 	active map[string]bool
@@ -401,7 +403,7 @@ func (p *Poller) queueChanged(ctx context.Context, repositoryURL string, current
 	var invalid []error
 	for _, branch := range current.Branches {
 		// The heads of a new repository are where it starts, not changes.
-		if !seen || branch.Head == "" || previous[branch.Name] == branch.Head {
+		if p.RefreshOnly || !seen || branch.Head == "" || previous[branch.Name] == branch.Head {
 			continue
 		}
 		ref := "refs/heads/" + branch.Name

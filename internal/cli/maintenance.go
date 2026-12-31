@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"app/internal/config"
-	"app/internal/controlrepo"
 	"app/internal/localdata"
 	"app/internal/product"
 )
@@ -269,7 +268,7 @@ func runMaintenance(args []string, workspaceArg string, out io.Writer, lookup co
 	if err != nil {
 		return err
 	}
-	store, workspace, err := openStore(workspacePath)
+	store, workspace, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}
@@ -280,7 +279,7 @@ func runMaintenance(args []string, workspaceArg string, out io.Writer, lookup co
 	}
 	var control reliabilitySource
 	if cfg.ControlRepoConfigured() {
-		opened, err := controlrepo.Open(cfg.ControlRepoPath())
+		opened, err := openControlRepo(cfg)
 		if err != nil {
 			return err
 		}

@@ -66,7 +66,7 @@ func TestStartupHelpPrintsUsageAndOptions(t *testing.T) {
 	if err := Run([]string{"--help"}, strings.NewReader(""), &output, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), product.Name+" -w <workspace> [--control-repo PATH]") ||
+	if !strings.Contains(output.String(), product.Name+" -w <workspace> [--local] [--control-repo PATH]") ||
 		!strings.Contains(output.String(), "--control-repo") ||
 		!strings.Contains(output.String(), product.Name+" -w <workspace> serve [components...] [flags]") {
 		t.Fatalf("help output does not describe startup options: %q", output.String())

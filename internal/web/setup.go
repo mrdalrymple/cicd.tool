@@ -44,6 +44,8 @@ type SetupHandler struct {
 	BasePath string
 	// Status serves the Status tab and its API; nil leaves them out.
 	Status http.Handler
+	// Local is as in Handler.
+	Local bool
 }
 
 func (h SetupHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -71,7 +73,7 @@ func (h SetupHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	case strings.HasPrefix(path, "/assets/") && request.Method == http.MethodGet:
 		serveAsset(writer, request, h.BasePath)
 	case request.Method == http.MethodGet:
-		Handler{ShowStatus: h.Status != nil, BasePath: h.BasePath}.servePage(writer, setupPage, "builds")
+		Handler{ShowStatus: h.Status != nil, BasePath: h.BasePath, Local: h.Local}.servePage(writer, setupPage, "builds")
 	default:
 		http.NotFound(writer, request)
 	}

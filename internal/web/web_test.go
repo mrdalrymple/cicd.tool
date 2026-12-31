@@ -611,10 +611,38 @@ func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 		}
 	}
 	response := httptest.NewRecorder()
-	serveStatusPage(response, navigationTabs{status: true})
+	serveStatusPage(response, navigationTabs{status: true}, nil)
 	body := response.Body.String()
 	if strings.Count(body, "max-width:1250px") != 1 {
 		t.Error("status page should get its width only from the shared layout")
+	}
+}
+
+func TestEveryPageSaysWhenTheServerIsInLocalMode(t *testing.T) {
+	const label = `class="serve-mode"`
+	get := func(handler http.Handler, path string) string {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		return response.Body.String()
+	}
+	for _, local := range []bool{true, false} {
+		var lines []string
+		if local {
+			lines = []string{"Read from <C:/control> 100%d."}
+		}
+		pages := Handler{Store: testStore{}, Packages: packagestore.Local{Root: t.TempDir()}, Local: local}
+		status := StatusHandler{LocalMode: lines}
+		for path, handler := range map[string]http.Handler{
+			"/": pages, "/packages": pages, "/api/docs": pages, StatusPath: status, ActivityPath: status,
+			"/setup-page": SetupHandler{Local: local},
+		} {
+			if strings.Contains(get(handler, path), label) != local {
+				t.Errorf("%s: labeled as local = %v, want %v", path, !local, local)
+			}
+		}
+		if strings.Contains(get(status, StatusPath), "Read from &lt;C:/control&gt; 100%d.") != local {
+			t.Errorf("local = %v: the status page does not match", local)
+		}
 	}
 }
 

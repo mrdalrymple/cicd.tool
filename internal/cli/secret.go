@@ -15,7 +15,6 @@ import (
 	"golang.org/x/term"
 
 	"app/internal/config"
-	"app/internal/controlrepo"
 	"app/internal/credentials"
 	"app/internal/localdata"
 	"app/internal/product"
@@ -88,7 +87,7 @@ func openCredentialSettings(workspacePath string, lookup config.LookupEnv) (cred
 	if !cfg.ControlRepoConfigured() {
 		return nil, fmt.Errorf("control repo is not configured, and credentials are declared there; run '"+product.Name+" -w %s' or set "+product.EnvControlRepo+" or "+product.EnvControlRepoURL, workspacePath)
 	}
-	repository, err := controlrepo.Open(cfg.ControlRepoPath())
+	repository, err := openControlRepo(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +109,11 @@ func runSecret(args []string, workspaceArg string, in io.Reader, out io.Writer, 
 	settings, err := openCredentialSettings(workspace, lookup)
 	if err != nil {
 		return err
+	}
+	if args[0] == "set" {
+		if _, err := rememberLocal(workspace, lookup); err != nil {
+			return err
+		}
 	}
 	return secretCommand(args, workspace, settings, in, out, lookup)
 }

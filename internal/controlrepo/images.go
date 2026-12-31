@@ -37,8 +37,11 @@ type ImagePush struct {
 }
 
 // ImagePush returns where images are pushed, and false when the control repo
-// does not ask for pushing.
+// does not ask for pushing or local mode turns it off.
 func (r *Repository) ImagePush(_ context.Context) (imagename.Push, bool, error) {
+	if r.options.Local {
+		return imagename.Push{}, false, nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	registry, err := readRegistry(filepath.Join(r.path, RegistryPath))
@@ -78,7 +81,14 @@ func (r *Repository) ImageArguments(context.Context) (imageargs.Settings, error)
 	if err != nil {
 		return imageargs.Settings{}, err
 	}
-	return registry.Images.arguments()
+	images := registry.Images
+	if r.options.IgnoreBaseRegistries {
+		images.BaseRegistries = nil
+	}
+	if r.options.IgnoreProxy {
+		images.Proxy = imageargs.Proxy{}
+	}
+	return images.arguments()
 }
 
 // ImageLocation returns where a repository's images are named: under the

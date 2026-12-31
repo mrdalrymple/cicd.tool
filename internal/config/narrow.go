@@ -27,7 +27,14 @@ const (
 	SettingMaxConversions = "package_storage.max_conversions"
 )
 
-var narrowableSettings = []string{SettingReliability, SettingMaxConversions}
+// Names of the settings only the control repo has, which a deployment that
+// cannot reach what they name can ignore with ignore_control_repo.
+const (
+	SettingBaseRegistries = "images.base_registries"
+	SettingImageProxy     = "images.proxy"
+)
+
+var ignorableSettings = []string{SettingReliability, SettingMaxConversions, SettingBaseRegistries, SettingImageProxy}
 
 // Setting is a resolved value and where it came from.
 type Setting[T any] struct {
@@ -91,9 +98,9 @@ func (c Config) Locked(name string) bool { return slices.Contains(c.IgnoreContro
 
 func validateIgnoreControlRepo(names []string) error {
 	for _, name := range names {
-		if !slices.Contains(narrowableSettings, name) {
-			return fmt.Errorf("ignore_control_repo: %q is not a setting the control repo can set; use one of %s",
-				name, strings.Join(narrowableSettings, ", "))
+		if !slices.Contains(ignorableSettings, name) {
+			return fmt.Errorf("ignore_control_repo: %q cannot be ignored; use one of %s",
+				name, strings.Join(ignorableSettings, ", "))
 		}
 	}
 	return nil

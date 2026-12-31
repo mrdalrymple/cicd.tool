@@ -68,7 +68,7 @@ func runPackage(args []string, workspaceArg string, out io.Writer, lookup config
 	if err != nil {
 		return err
 	}
-	database, workspace, err := openStore(workspacePath)
+	database, workspace, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}

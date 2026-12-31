@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -113,8 +114,10 @@ const (
 	gitTokenUser = "x-access-token"
 )
 
-// gitAuthorization resolves the Git read credential for source.Git.
-func gitAuthorization(live credentials.Live, settings credentialDefiner) func(string) (string, string, bool, error) {
+// gitAuthorization resolves the Git read credential for source.Git. In local
+// mode a credential that has no value is left to the host's configuration too:
+// a developer has their own login, not the server's.
+func gitAuthorization(live credentials.Live, settings credentialDefiner, local bool) func(string) (string, string, bool, error) {
 	return func(string) (string, string, bool, error) {
 		if settings == nil {
 			return "", "", false, nil
@@ -142,6 +145,13 @@ func gitAuthorization(live credentials.Live, settings credentialDefiner) func(st
 		if credential.Type != credentials.TypeToken && credential.Type != credentials.TypeBasic {
 			return "", "", false, fmt.Errorf("credential %s is a %s credential; the Git read credential must be a token or basic credential", ref, credential.Type)
 		}
+		if local {
+			// Without the audit trail, or every fetch would record a failure.
+			look := credentials.Live{Config: live.Config, Provider: live.Provider}
+			if _, err := look.Internal(gitReadRole, ref, credential.Type); errors.Is(err, credentials.ErrNotSet) {
+				return "", "", false, nil
+			}
+		}
 		values, err := live.Internal(gitReadRole, ref, credential.Type)
 		if err != nil {
 			return "", "", false, err
@@ -155,11 +165,11 @@ func gitAuthorization(live credentials.Live, settings credentialDefiner) func(st
 
 // newGit builds the Git adapter with the control repo's Git read credential,
 // if any. settings may be nil, and so may log.
-func newGit(workspace string, settings credentialDefiner, lookup config.LookupEnv, store *localdata.Store, out io.Writer, log *activity.Log) *source.Git {
+func newGit(workspace string, local bool, settings credentialDefiner, lookup config.LookupEnv, store *localdata.Store, out io.Writer, log *activity.Log) *source.Git {
 	live := liveCredentials(workspace, settings, lookup, auditRecorder(store, out))
 	return &source.Git{
 		Root:          filepath.Join(workspace, "repositories"),
-		Authorization: gitAuthorization(live, settings),
+		Authorization: gitAuthorization(live, settings, local),
 		Activity:      log,
 	}
 }

@@ -27,7 +27,7 @@ func (e Environment) Resolve(ref string) (string, error) {
 	}
 	value, ok := lookup(ref)
 	if !ok || value == "" {
-		return "", fmt.Errorf("environment variable %s is not set", ref)
+		return "", fmt.Errorf("environment variable %s is not set (%w)", ref, ErrNotSet)
 	}
 	return value, nil
 }

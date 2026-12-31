@@ -29,7 +29,8 @@ type Repository struct {
 	path string
 	mu   sync.Mutex
 	// OnSync, when set, is told how each Sync ended. Set it before first use.
-	OnSync func(context.Context, error)
+	OnSync  func(context.Context, error)
+	options Options
 
 	// The settings last read for pages and publishing, and the file they came
 	// from. They have their own lock so that neither waits for a fetch or push.
@@ -156,7 +157,25 @@ func containsURL(urls []string, candidate string) bool {
 	return false
 }
 
-func Open(path string) (*Repository, error) {
+// Options limit what is done with a control repo.
+type Options struct {
+	// Local is local mode: images are not pushed to the registry the control
+	// repo names, and the control repo itself is never committed to or pushed.
+	Local bool
+	// AsIs reads the checkout with whatever it holds, uncommitted changes
+	// included: Sync leaves it alone.
+	AsIs bool
+	// IgnoreBaseRegistries and IgnoreProxy leave out those image settings.
+	IgnoreBaseRegistries, IgnoreProxy bool
+}
+
+// ErrLocalRegister refuses to change a control repo in local mode.
+var ErrLocalRegister = errors.New("local mode never changes a control repo")
+
+func Open(path string) (*Repository, error) { return OpenWith(path, Options{}) }
+
+// OpenWith opens the checkout at path.
+func OpenWith(path string, options Options) (*Repository, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, fmt.Errorf("control repo path is empty")
 	}
@@ -164,7 +183,7 @@ func Open(path string) (*Repository, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve control repo path: %w", err)
 	}
-	repo := &Repository{path: absolutePath}
+	repo := &Repository{path: absolutePath, options: options}
 	if _, err := repo.run(context.Background(), "rev-parse", "--is-inside-work-tree"); err != nil {
 		return nil, fmt.Errorf("control repo path %q is not a Git checkout: %w", absolutePath, err)
 	}
@@ -285,9 +304,13 @@ func (r *Repository) cachedRegistry() (registry Registry, fresh bool, err error)
 	return r.settings, fresh, r.settingsErr
 }
 
-// Sync fetches the control repo and fast-forwards the checkout to it.
+// Sync fetches the control repo and fast-forwards the checkout to it. It does
+// neither for a checkout that is read as it is.
 func (r *Repository) Sync(ctx context.Context) error {
-	err := r.sync(ctx)
+	var err error
+	if !r.options.AsIs {
+		err = r.sync(ctx)
+	}
 	if r.OnSync != nil {
 		r.OnSync(ctx, err)
 	}
@@ -322,6 +345,9 @@ func (r *Repository) sync(ctx context.Context) error {
 }
 
 func (r *Repository) Register(ctx context.Context, repositoryURL string) (bool, error) {
+	if r.options.Local {
+		return false, ErrLocalRegister
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

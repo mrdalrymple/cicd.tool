@@ -117,6 +117,10 @@ Image push is built and off by default: the control repo's `images.push` (with a
 
 Not built: file-type injection; remote worker agents; the CyberArk provider; `secret rotate-key`; and applying the Git read credential to the control repo's own checkout and to SSH remotes. Credential values for the `env` provider are read from the controller's process environment. Names, YAML keys and the CLI are provisional, like the rest of the pipeline syntax.
 
+## Local mode
+
+Built (`internal/config/local.go`, `internal/cli/local.go`, `controlrepo.Options`): everything under "Local mode" in the requirements. Run on Windows with a Linux stage in Docker, an uncommitted control-repo folder and `images.push` set. Not tried: a Windows stage, signing, `promote` and the webhook with `--auto-build` in local mode, which use the same code as without it. A repository added to a control-repo folder is listed after the next regular check (`--poll-interval`) or a restart; other changes to the file apply at once.
+
 ## Settings ownership
 
 Built (`internal/config/narrow.go`, `internal/cli/settings.go`): `config.Narrow`, the one resolver for settings the control repo may narrow, with `ignore_control_repo` in the workspace `config.yaml` to lock them; the deployment ceiling for `package_storage.max_conversions` (control-repo values above it are ignored with a warning, logged once); and a `[settings]` startup line per such setting with its value and source. Not built: showing every effective setting on the Status page, environment-variable sources for these settings, and the command that prints the effective deployment settings as YAML.

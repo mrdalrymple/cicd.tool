@@ -524,3 +524,28 @@ func (l *lockedLog) String() string {
 	defer l.mu.Unlock()
 	return l.text.String()
 }
+
+func TestRefreshOnlyKeepsUpWithoutBuilding(t *testing.T) {
+	store := &memoryStore{}
+	git := &fakeGit{repos: map[string]build.Repository{toolURL: repository(toolURL, "main=one")}}
+	queue := &recordingQueue{}
+	poller := newPoller(store, git, queue)
+	poller.RefreshOnly = true
+	check := func(want int) {
+		t.Helper()
+		if queued, err := poller.check(context.Background(), toolURL); err != nil || queued != want {
+			t.Fatalf("queued %d builds, %v; want %d", queued, err, want)
+		}
+	}
+	check(0)
+	git.repos[toolURL] = repository(toolURL, "main=two")
+	check(0)
+	if head := store.repositories[toolURL].Branches[0].Head; head != "two" {
+		t.Errorf("the branch is at %q; it was not refreshed", head)
+	}
+	// What was pushed meanwhile is not built when building is turned on.
+	poller.RefreshOnly = false
+	check(0)
+	git.repos[toolURL] = repository(toolURL, "main=three")
+	check(1)
+}

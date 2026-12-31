@@ -143,7 +143,7 @@ func runReliability(args []string, workspaceArg string, in io.Reader, out io.Wri
 	if err != nil {
 		return err
 	}
-	store, _, err := openStore(workspacePath)
+	store, _, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}

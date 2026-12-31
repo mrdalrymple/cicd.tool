@@ -30,6 +30,8 @@ The first `cicd` command asks you to choose a control repo, either an existing c
 
 Run `cicd serve` to start the web UI at `http://127.0.0.1:8080`, along with the worker, polling, and the optional webhook listener. Builds update on screen as they run, and the **Packages** tab lets you browse and download what they published.
 
+**Try an existing control repo on your machine.** Add `--local` the first time: `cicd -w C:\cicd-local --local --control-repo <folder>`, then `cicd -w C:\cicd-local serve`. Stages run in your Docker and nothing is pushed to shared systems, whatever the control repo says. See [Local mode](docs/operations.md#local-mode).
+
 To host it instead, run the standalone image, which holds the server and its own Docker engine in one privileged container: `docker run -d --privileged -p 8080:8080 -v cicd-workspace:/workspace -v cicd-docker:/var/lib/docker ghcr.io/mrdalrymple/cicd-standalone:0.1.0`, then open port 8080 and give it your control repo's URL. See [Run in a container](docs/operations.md#run-in-a-container).
 
 ## Docker setup

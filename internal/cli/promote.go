@@ -45,11 +45,11 @@ func runPromote(args []string, workspaceArg string, out io.Writer, lookup config
 	if err != nil {
 		return err
 	}
-	control, err := buildSettings(cfg.ControlRepoPath())
+	control, err := buildSettings(cfg)
 	if err != nil {
 		return err
 	}
-	store, workspace, err := openStore(workspacePath)
+	store, workspace, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}

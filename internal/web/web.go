@@ -69,6 +69,8 @@ type Handler struct {
 	// BasePath is the path browsers reach this server under, such as "/app";
 	// empty is the root. Every link on the pages starts with it.
 	BasePath string
+	// Local labels the pages as those of a server in local mode.
+	Local bool
 	// ShowStatus adds the Status tab, when the status page is served.
 	ShowStatus bool
 	// Links is optional; without it links have the default format.

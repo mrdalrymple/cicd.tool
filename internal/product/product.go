@@ -32,8 +32,10 @@ const (
 	// EnvControlRepoURL is the control repo's remote, cloned when there is no
 	// checkout yet.
 	EnvControlRepoURL = EnvPrefix + "CONTROL_REPO_URL"
-	EnvBaseURL        = EnvPrefix + "BASE_URL"
-	EnvAuthToken      = EnvPrefix + "AUTH_TOKEN"
+	// EnvLocal turns local mode on or off, as --local does.
+	EnvLocal     = EnvPrefix + "LOCAL"
+	EnvBaseURL   = EnvPrefix + "BASE_URL"
+	EnvAuthToken = EnvPrefix + "AUTH_TOKEN"
 	// EnvCredentialNamespace is the only part of the environment a pipeline
 	// credential store may read: every variable such a store reads starts with
 	// it, however the store's prefix and references are written.

@@ -56,6 +56,10 @@ type serveOptions struct {
 	// controlRepoURL is --control-repo-url, which wins over the environment
 	// and config.yaml.
 	controlRepoURL string
+	// controlRepo is --control-repo, which wins in the same way.
+	controlRepo string
+	// autoBuild builds new pushes in local mode, as is done without it.
+	autoBuild bool
 }
 
 func runServeComponents(args []string, workspaceFlag string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
@@ -85,7 +89,16 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	if err != nil {
 		return err
 	}
+	if options.controlRepo != "" {
+		if options.controlRepo, err = filepath.Abs(options.controlRepo); err != nil {
+			return fmt.Errorf("resolve control repo path: %w", err)
+		}
+	}
 	cfg.OverrideControlRepoURL(options.controlRepoURL)
+	cfg.OverrideControlRepo(options.controlRepo)
+	if err := options.applyLocal(cfg); err != nil {
+		return err
+	}
 	options.basePath = cfg.BasePath()
 	authToken := ""
 	if cfg.AuthTokenRef == "env:"+product.EnvAuthToken {
@@ -93,6 +106,12 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 	}
 	if err := validateStatusAPIToken(*options, lookup, authToken); err != nil {
 		return err
+	}
+
+	if saved, err := rememberLocal(workspacePath, lookup); err != nil {
+		return err
+	} else if saved {
+		cfg.SavedLocal = true
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -132,6 +151,11 @@ func runServeComponents(args []string, workspaceFlag string, in io.Reader, out i
 		return serveSetupThenAll(ctx, options, cfg, store, lookup, authToken, out, live, log)
 	}
 	switch {
+	case cfg.Local && needsControlRepo:
+		if err := prepareLocalControlRepo(cfg, func() error { return checkoutControlRepo(ctx, cfg, out) }); err != nil {
+			return err
+		}
+	case cfg.Local:
 	case cfg.ControlRepoURL != "" && needsControlRepo:
 		if err := checkoutControlRepo(ctx, cfg, out); err != nil {
 			return err
@@ -194,7 +218,7 @@ func serveSetupThenAll(
 		status = statusHandler(options, store, unconfigured, lookup, authToken, nil, false, nil)
 	}
 	handler := &swappableHandler{}
-	handler.set(web.SetupHandler{Setup: setup, AuthToken: authToken, BasePath: options.basePath, Status: status})
+	handler.set(web.SetupHandler{Setup: setup, AuthToken: authToken, BasePath: options.basePath, Status: status, Local: unconfigured.Local})
 	fmt.Fprintf(out, "[setup] No control repo is configured. Open %s to set one up, with this setup code: %s\n", browseAddress(options.addr), setup.code)
 	fmt.Fprintln(out, "[setup] Or restart with "+product.EnvControlRepoURL+" or --control-repo-url set.")
 	fmt.Fprintln(out, "Press Ctrl+C to exit.")
@@ -213,6 +237,7 @@ func serveSetupThenAll(
 				return err
 			}
 			cfg.OverrideControlRepoURL(options.controlRepoURL)
+			cfg.OverrideControlRepo(options.controlRepo)
 			plan, err := prepareServe(options, cfg, store, workspace, lookup, authToken, out, live, log)
 			if err != nil {
 				return err
@@ -257,6 +282,7 @@ func prepareServe(
 	log *activity.Log,
 ) (servePlan, error) {
 	var err error
+	printLocalMode(out, localMode(cfg, options.autoBuild))
 	needsControlRepo := options.components["ui"] || options.components["packages"] ||
 		options.components["webhook"] || options.components["poll"]
 	var controlRepository *controlrepo.Repository
@@ -264,7 +290,7 @@ func prepareServe(
 		if !cfg.ControlRepoConfigured() {
 			return servePlan{}, fmt.Errorf("control repo is not configured; set "+product.EnvControlRepoURL+" or "+product.EnvControlRepo+" for workspace %s", workspace)
 		}
-		controlRepository, err = controlrepo.Open(cfg.ControlRepoPath())
+		controlRepository, err = openControlRepo(cfg)
 		if err != nil {
 			return servePlan{}, err
 		}
@@ -297,7 +323,7 @@ func prepareServe(
 	var repositoryGit *source.Git
 	var queue *pipelineValidatingQueue
 	if store != nil {
-		repositoryGit = newGit(workspace, credentialSettings, lookup, store, out, log)
+		repositoryGit = newGit(workspace, cfg.Local, credentialSettings, lookup, store, out, log)
 		queue = &pipelineValidatingQueue{Store: store, validator: repositoryGit, activity: log}
 	}
 	registered := &registrar{control: controlRepository, store: store, out: out}
@@ -314,7 +340,8 @@ func prepareServe(
 		fmt.Fprintf(out, "[webhook] Warning: webhook listener disabled because the webhook secret is unavailable (%v); regular checks will continue. Name the webhook secret under internal_credentials.webhook_secret in the control repo to enable webhooks.\n", webhookReason)
 	}
 	var releaser *release.Releaser
-	if options.components["poll"] || options.components["webhook"] {
+	noticesPushes := options.components["poll"] || options.components["webhook"]
+	if noticesPushes && !cfg.Local {
 		// The components that notice pushes also notice release tags.
 		releaser = &release.Releaser{
 			Store: store, Git: repositoryGit, Settings: controlRepository, Queue: queue, QueueLimit: queueLimit(cfg), Log: out,
@@ -366,10 +393,13 @@ func prepareServe(
 			Activity:    log,
 			Status:      live.Status,
 			Register:    registered.Register,
-			OnChecked:   releaser.Checked,
+			RefreshOnly: cfg.Local && !options.autoBuild,
 
 			ControlRepoURL:   controlRepoURL,
 			CloneConcurrency: cfg.CloneConcurrency,
+		}
+		if releaser != nil {
+			poller.OnChecked = releaser.Checked
 		}
 		clones := cfg.CloneConcurrency
 		if clones == 0 {
@@ -378,7 +408,7 @@ func prepareServe(
 		fmt.Fprintf(out, "[poll] Checking every repository for changes at the start and then once every %s, up to %d at a time; cloning new ones up to %d at a time (clone_concurrency).\n",
 			interval, polling.DefaultConcurrency, clones)
 		plan.runners = append(plan.runners, poller.Run)
-	} else if releaser != nil {
+	} else if noticesPushes {
 		fmt.Fprintln(out, "[poll] Regular checks are off (--poll-interval 0); a change that no webhook reports is not noticed.")
 	}
 	if options.components["worker"] {
@@ -393,7 +423,7 @@ func prepareServe(
 		if err != nil {
 			return servePlan{}, fmt.Errorf("read worker hostname: %w", err)
 		}
-		images, err := buildSettings(cfg.ControlRepoPath())
+		images, err := buildSettings(cfg)
 		if err != nil {
 			return servePlan{}, err
 		}
@@ -407,7 +437,7 @@ func prepareServe(
 			control = controlRepository
 		} else if cfg.ControlRepoConfigured() {
 			// Maintenance needs only the control repo's narrowing of retention.
-			opened, err := controlrepo.Open(cfg.ControlRepoPath())
+			opened, err := openControlRepo(cfg)
 			if err != nil {
 				return servePlan{}, err
 			}
@@ -438,7 +468,7 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	valueFlags := map[string]bool{
 		"addr": true, "poll-interval": true, "worker-concurrency": true,
 		"status-surface": true, "status-api-url": true, "status-api-token-env": true,
-		"control-repo-url": true,
+		"control-repo-url": true, "control-repo": true,
 	}
 	var selected []string
 	var positional []string
@@ -475,6 +505,8 @@ func parseServeOptions(args []string) (*serveOptions, error) {
 	flags.StringVar(&options.statusAPIURL, "status-api-url", "", "status API a page-only status component reads")
 	flags.StringVar(&options.statusAPITokenEnv, "status-api-token-env", "", "environment variable containing the upstream status API bearer token")
 	flags.StringVar(&options.controlRepoURL, "control-repo-url", "", "control repo's Git URL, cloned into the workspace when there is no checkout")
+	flags.StringVar(&options.controlRepo, "control-repo", "", "control repo's local checkout")
+	flags.BoolVar(&options.autoBuild, "auto-build", false, "build new pushes in local mode")
 	if err := flags.Parse(flagArgs); err != nil {
 		return nil, err
 	}
@@ -597,6 +629,7 @@ func serveMux(
 		handler := web.Handler{
 			Store: store, Queue: queue, QueueLimit: queueLimit(cfg), AuthToken: authToken,
 			BasePath:        options.basePath,
+			Local:           cfg.Local,
 			Git:             repositoryGit,
 			ShowStatus:      options.components["status"] && options.statusSurface != web.StatusAPI,
 			Cache:           web.NewResponseCache(time.Second),
@@ -605,7 +638,9 @@ func serveMux(
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {
 			handler.Links = controlRepository
-			handler.ReleaseTags = controlRepository
+			if !cfg.Local { // No tag releases anything there.
+				handler.ReleaseTags = controlRepository
+			}
 		}
 		return handler
 	}
@@ -645,12 +680,16 @@ func serveMux(
 	}
 	var webhookHandler http.Handler
 	if options.components["webhook"] {
-		webhookHandler = github.WebhookHandler{
+		handler := github.WebhookHandler{
 			Secret: options.webhookSecret, Queue: queue, QueueLimit: queueLimit(cfg), Store: store,
-			ControlRepo: controlRepository, OnTag: releaser.Pushed,
+			ControlRepo:       controlRepository,
 			OnControlRepoSync: registered.Register,
 			Activity:          log,
 		}
+		if releaser != nil {
+			handler.OnTag = releaser.Pushed
+		}
+		webhookHandler = handler
 	}
 	return composeServeMux(options, uiHandler, packagesHandler, status, webhookHandler)
 }
@@ -661,7 +700,7 @@ func serveMux(
 func activityLinks(cfg config.Config, opened *controlrepo.Repository, out io.Writer) web.ActivityLinks {
 	if opened == nil && cfg.ControlRepoConfigured() {
 		var err error
-		if opened, err = controlrepo.Open(cfg.ControlRepoPath()); err != nil {
+		if opened, err = openControlRepo(cfg); err != nil {
 			fmt.Fprintf(out, "[status] The Activity page has fewer links: %v\n", err)
 			return nil
 		}
@@ -700,6 +739,7 @@ func statusHandler(
 		ShowNavigation:  options.components["ui"] && options.statusSurface != web.StatusAPI,
 		ShowCredentials: credentialsShown,
 		ShowReliability: showReliability,
+		LocalMode:       localMode(cfg, options.autoBuild),
 	}
 }
 

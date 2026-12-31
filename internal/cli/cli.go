@@ -34,6 +34,10 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 	if err != nil {
 		return err
 	}
+	args, lookup, err = extractLocal(args, lookup)
+	if err != nil {
+		return err
+	}
 	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
 		fmt.Fprintln(out, product.Name+" "+product.BuildDescription())
 		return nil
@@ -86,7 +90,7 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 	flags := flag.NewFlagSet(product.Name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {
-		fmt.Fprintln(out, "Usage: "+product.Name+" -w <workspace> [--control-repo PATH] [--control-repo-url URL]")
+		fmt.Fprintln(out, "Usage: "+product.Name+" -w <workspace> [--local] [--control-repo PATH] [--control-repo-url URL]")
 		flags.VisitAll(func(option *flag.Flag) {
 			fmt.Fprintf(out, "  --%s: %s\n", option.Name, option.Usage)
 		})
@@ -111,19 +115,24 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 	if err != nil {
 		return fmt.Errorf("resolve workspace path: %w", err)
 	}
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		return fmt.Errorf("create workspace %q: %w", workspace, err)
-	}
 	cfg, err := config.Load(workspace, controlRepo, lookup)
 	if err != nil {
 		return err
 	}
 	cfg.OverrideControlRepoURL(controlRepoURL)
+	if saved, err := rememberLocal(workspace, lookup); err != nil {
+		return err
+	} else if saved {
+		cfg.SavedLocal = true
+	}
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		return fmt.Errorf("create workspace %q: %w", workspace, err)
+	}
 	setupInput := bufio.NewReader(in)
 	if err := configureControlRepo(&cfg, setupInput, out); err != nil {
 		return err
 	}
-	controlRepository, err := controlrepo.Open(cfg.ControlRepoPath())
+	controlRepository, err := openControlRepo(cfg)
 	if err != nil {
 		return err
 	}
@@ -135,8 +144,15 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 	if err := localdata.Initialize(context.Background(), databasePath, artifactDir); err != nil {
 		return err
 	}
-	if err := config.Save(cfg); err != nil {
-		return err
+	if !cfg.LocalOnce() {
+		if err := config.Save(cfg); err != nil {
+			return err
+		}
+	}
+	if cfg.SavedLocal {
+		if err := cfg.RememberControlRepo(); err != nil {
+			return err
+		}
 	}
 	store, err := localdata.OpenStore(context.Background(), databasePath)
 	if err != nil {
@@ -153,6 +169,7 @@ func runStartup(args []string, workspaceFlag string, in io.Reader, out io.Writer
 
 	fmt.Fprintf(out, "Local workspace ready.\nWorkspace: %s\nControl repo: %s\nArtifacts: %s\nSQLite cache: %s\nConfig: %s\n",
 		workspace, cfg.ControlRepoPath(), artifactDir, databasePath, filepath.Join(workspace, "config.yaml"))
+	printLocalMode(out, localMode(cfg, false))
 	return nil
 }
 
@@ -211,7 +228,10 @@ func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.Lo
 		if !cfg.ControlRepoConfigured() {
 			return fmt.Errorf("control repo is not configured; run '"+product.Name+" -w %s' or set "+product.EnvControlRepo+" or "+product.EnvControlRepoURL, workspacePath)
 		}
-		controlRepository, err = controlrepo.Open(cfg.ControlRepoPath())
+		if cfg.Local {
+			return localRegisterError(cfg, repositoryURL)
+		}
+		controlRepository, err = openControlRepo(cfg)
 		if err != nil {
 			return err
 		}
@@ -219,7 +239,7 @@ func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.Lo
 			return err
 		}
 	}
-	store, workspace, err := openStore(workspacePath)
+	store, workspace, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}
@@ -249,7 +269,7 @@ func runRepo(args []string, workspaceArg string, out io.Writer, lookup config.Lo
 		}
 		service := build.Service{
 			Store: store,
-			Git:   newGit(workspace, settings, lookup, store, out, nil),
+			Git:   newGit(workspace, false, settings, lookup, store, out, nil),
 		}
 		repo, err := service.RefreshRepository(context.Background(), repositoryURL)
 		if err != nil {
@@ -309,18 +329,18 @@ func runBuild(args []string, workspaceArg string, out io.Writer, lookup config.L
 	if err != nil {
 		return err
 	}
-	images, err := buildSettings(cfg.ControlRepoPath())
+	images, err := buildSettings(cfg)
 	if err != nil {
 		return err
 	}
-	store, workspace, err := openStore(workspacePath)
+	store, workspace, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
 	service := newBuildService(cfg, workspace, store, images, lookup, out, "[run]", nil)
 	if !isFullCommitSHA(commit) {
-		resolved, err := newGit(workspace, images, lookup, store, out, nil).ResolveRef(context.Background(), repositoryURL, commit)
+		resolved, err := newGit(workspace, cfg.Local, images, lookup, store, out, nil).ResolveRef(context.Background(), repositoryURL, commit)
 		if err != nil {
 			return err
 		}
@@ -353,7 +373,7 @@ func newBuildService(cfg config.Config, workspace string, store *localdata.Store
 	return &build.Service{
 		Workspace: workspace,
 		Store:     store,
-		Git:       newGit(workspace, control, lookup, store, out, log),
+		Git:       newGit(workspace, cfg.Local, control, lookup, store, out, log),
 		Docker: newExecutionBackend(cfg, func() {
 			fmt.Fprintln(out, prefix+" Docker daemon is unavailable; attempting to start it.")
 		}, store.BuildWaiting, func(message string) { fmt.Fprintln(out, prefix+" "+message) }),
@@ -472,7 +492,7 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 	if err != nil {
 		return err
 	}
-	store, _, err := openStore(workspacePath)
+	store, _, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}
@@ -554,7 +574,7 @@ func runDeleteRun(args []string, workspaceArg string, out io.Writer, lookup conf
 	if err != nil {
 		return err
 	}
-	store, workspace, err := openStore(workspacePath)
+	store, workspace, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}
@@ -590,7 +610,7 @@ func runClearRuns(args []string, workspaceArg string, in io.Reader, out io.Write
 	if err != nil {
 		return err
 	}
-	store, workspace, err := openStore(workspacePath)
+	store, workspace, err := openWorkspace(workspacePath, lookup)
 	if err != nil {
 		return err
 	}
@@ -679,11 +699,11 @@ type controlSettings interface {
 
 // buildSettings reads image naming and package storage settings from the
 // control repo checkout, so a command that builds refuses to start without one.
-func buildSettings(controlRepoPath string) (controlSettings, error) {
-	if controlRepoPath == "" {
+func buildSettings(cfg config.Config) (controlSettings, error) {
+	if !cfg.ControlRepoConfigured() {
 		return nil, fmt.Errorf("naming container images needs the control repo; set control_repo in the workspace config or " + product.EnvControlRepo)
 	}
-	controlRepository, err := controlrepo.Open(controlRepoPath)
+	controlRepository, err := openControlRepo(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -818,7 +838,7 @@ func promptControlRepoRemote(in *bufio.Reader, out io.Writer) (string, error) {
 // its URL when one is set, otherwise prompting for a path (and a remote to clone
 // when the path holds no checkout).
 func configureControlRepo(cfg *config.Config, in *bufio.Reader, out io.Writer) error {
-	if cfg.ControlRepoURL != "" {
+	if cfg.ControlRepoURL != "" && !cfg.ReadsControlRepoFolder() {
 		return checkoutControlRepo(context.Background(), *cfg, out)
 	}
 	if cfg.ControlRepo == "" {
@@ -833,6 +853,9 @@ func configureControlRepo(cfg *config.Config, in *bufio.Reader, out io.Writer) e
 		return fmt.Errorf("resolve control repo path: %w", err)
 	}
 	cfg.ControlRepo = absolutePath
+	if cfg.Local {
+		return nil // The folder is read as it is; opening it reports a missing one.
+	}
 	return ensureControlRepo(cfg.ControlRepo, in, out)
 }
 
@@ -894,7 +917,7 @@ func queueLimit(cfg config.Config) int {
 
 func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
-  `+product.Name+` -w <workspace> [--control-repo PATH] [--control-repo-url URL]
+  `+product.Name+` -w <workspace> [--local] [--control-repo PATH] [--control-repo-url URL]
   `+product.Name+` version
   `+product.Name+` validate <pipeline.yaml>
   `+product.Name+` -w <workspace> setup docker [flags]
@@ -911,6 +934,11 @@ func printUsage(out io.Writer) {
 
 Every command that uses a workspace takes it as -w/--workspace <path>, or from
 `+product.EnvWorkspace+` when the option is omitted.
+
+--local (or `+product.EnvLocal+`=true) is local mode: whatever the control repo says,
+stages run in this machine's Docker and nothing is written to shared systems. A
+new workspace remembers it, so only the first command needs it; --local=false
+turns it off for one command. With --control-repo, that folder is used as it is.
 
 Commands:
   (none)       Run first-time setup for the workspace when needed
@@ -985,6 +1013,11 @@ Flags:
   --status-api-url URL      Upstream status API for --status-surface page
   --status-api-token-env NAME
                             Environment variable with the upstream API token
+  --local                   Local mode: use this machine's Docker, push nothing
+                            and build only on request; a new workspace remembers it
+  --auto-build              Build new pushes in local mode too
+  --control-repo PATH       Control repo's checkout; in local mode the folder is
+                            used as it is, with uncommitted changes
   --control-repo-url URL    Control repo's Git URL, cloned into <workspace>/control
                             when there is no checkout (or `+product.EnvControlRepoURL+`)
 
@@ -994,6 +1027,7 @@ page instead: paste the control repo's URL and the setup code from the log.
 Examples:
   `+product.Name+` serve
   `+product.Name+` serve worker webhook --workspace C:\`+product.Name+`-data --poll-interval 6h
+  `+product.Name+` serve --local --workspace C:\`+product.Name+`-local --control-repo C:\src\control
   `+product.Name+` serve ui status --addr 127.0.0.1:8080`)
 }
 

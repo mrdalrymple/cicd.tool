@@ -5,6 +5,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 ## Contents
 
 - [Develop locally on Windows](#develop-locally-on-windows)
+- [Local mode](#local-mode)
 - [Control repo](#control-repo)
 - [Who owns which setting](#who-owns-which-setting)
 - [Image names](#image-names)
@@ -31,14 +32,53 @@ Build with `.\build.ps1` (or `.\build.bat`) to produce `.dev\bin\cicd.exe`. Two 
 | `.\dev.ps1 <args>` | Runs the executable directly in the current console. |
 | `.\dev.bat <args>` | Starts the executable in a separate console window. |
 
-Both set `CICD_WORKSPACE` to `.dev\workspace` and `CICD_CONTROL_REPO` to `.dev\control`. Running `.\dev.ps1` with no arguments initializes the dev workspace and sets up its control repo; starting `ui` performs the same check. If `.dev\control` is not a Git checkout, startup asks for a remote to clone.
+Both run one of two setups, each with its own workspace, so neither sees the other's builds, packages or secrets:
 
-The running app uses its own clone of the control repo at `.dev\control`; it never reads or writes the workspace's `lab\control` checkout. Edit and push control-repo changes from `lab\control` (or any other clone). The app's clone picks them up by fast-forward when it next syncs: at startup, on a control-repo push webhook, or during polling.
+| | Default | With `-Kubernetes` as the first argument |
+| --- | --- | --- |
+| Example | `.\dev.ps1 serve` | `.\dev.ps1 -Kubernetes serve` |
+| Mode | [Local mode](#local-mode): Docker on this machine, nothing pushed | Stages run in a cluster, images are pushed to the registry the control repo names, and new pushes are built |
+| Workspace | `.dev\local` | `.dev\kubernetes` |
+| Control repo | `lab\control` as it is, with uncommitted changes | Its own clone, `.dev\control`, which only sees what is pushed |
 
-- Commits that are not pushed are not seen.
-- Do not edit `.dev\control` by hand. The app manages it and reports a dirty or divergent checkout rather than overwriting it.
+Run `.\dev.ps1` once with no arguments to set up the workspace. To run both servers at once, give one another address, such as `--addr 127.0.0.1:8081`.
+
+**Before the first `-Kubernetes` run**, name the cluster in `.dev\kubernetes\config.yaml` (see [Execution backend](#execution-backend)):
+
+```yaml
+kubernetes:
+  context: my-cluster
+  namespace: ci-builds
+```
+
+Then set the registry login in that workspace, if the control repo names one: `.\dev.ps1 -Kubernetes secret set internal/registry-push/username`, and the same for `password`. If `.dev\control` is not a Git checkout, startup asks for a remote to clone. Do not edit it by hand: the app manages it, and reports a dirty or divergent checkout rather than overwriting it.
 
 Outside the dev wrappers, set `CICD_WORKSPACE` to omit the workspace argument and `CICD_CONTROL_REPO` to select the control repo. Explicit command-line values take precedence.
+
+## Local mode
+
+Run any control repo on your own machine, whatever it says about shared resources:
+
+```text
+cicd -w C:\cicd-local --local --control-repo C:\src\control
+cicd -w C:\cicd-local serve
+```
+
+- **Stages** run in this machine's Docker, also when `execution_backend` says otherwise.
+- **Nothing is written to shared systems:** images are not pushed, and the control repo is not changed. `repo add` tells you what to edit instead.
+- **The control repo** can be a folder (`--control-repo`), which is used as it is, so you can try a change before you commit it. A repository you add there is listed after the next [regular check](#webhooks-and-polling) or a restart. With `--control-repo-url` it is cloned and synced as usual.
+- **New pushes** are not built; build from the UI or with `run`. `serve --auto-build` builds them. Release tags release nothing, but `promote` works.
+- **Secrets** are your own: the server starts without them, and a stage that needs one fails and names it. Set it with `secret set`. Git uses your own login when `internal_credentials.git_read` has no value here.
+- **Remembered:** a new workspace saves `local: true`, so only the first command needs `--local`. On a workspace that is not local, `--local` applies to that command and saves nothing. `CICD_LOCAL` does the same as the flag, and `--local=false` turns the mode off for one command.
+- **Not together with shared stores:** `database_url`, or a `package_store` outside the workspace, is an error.
+
+Base registries and the image proxy still apply. If this machine cannot reach them, ignore them in `config.yaml`:
+
+```yaml
+ignore_control_repo: [images.base_registries, images.proxy]
+```
+
+Every page shows a "Local" label, and the Status page lists what the mode does.
 
 ## Control repo
 
@@ -55,7 +95,7 @@ repositories:
 - **Removal:** repositories removed from `repositories.yaml` leave the local repository list and polling snapshots on the next sync. Build history is retained. A future cleanup could add a grace period, an archive state, and a UI for reviewing and deleting archived repositories.
 - **`repo add`:** a development convenience. It adds the URL to `repositories.yaml`, commits the change, and pushes it to the control repo's remote. Configure Git credentials and a commit identity for that checkout. A failed push is reported and the local commit is kept.
 - **First startup:** choose a local control-repo location. If it is not a Git checkout, the CLI asks for its remote URL and clones it there. Setting `CICD_CONTROL_REPO` chooses the location non-interactively; a remote is still required when the location is not a checkout.
-- **By URL:** set `control_repo_url` in `config.yaml`, `CICD_CONTROL_REPO_URL`, or `--control-repo-url` (on `serve` and the bare startup command). With no `control_repo` path, the checkout is `<workspace>/control`; with both, the URL is cloned into that path. Precedence is flag, then environment, then `config.yaml`. A flag or environment URL that differs from the saved one is used, with a warning naming both on every start, and the saved one is left as it is.
+- **By URL:** set `control_repo_url` in `config.yaml`, `CICD_CONTROL_REPO_URL`, or `--control-repo-url` (on `serve` and the bare startup command, which also take `--control-repo` for a path). With no `control_repo` path, the checkout is `<workspace>/control`; with both, the URL is cloned into that path. Precedence is flag, then environment, then `config.yaml`. A flag or environment URL that differs from the saved one is used, with a warning naming both on every start, and the saved one is left as it is.
 - **Setup in the browser:** `serve` with no control repo path or URL, and with the `ui` component, serves only a setup page. Builds, Packages and the API answer "not configured"; the Status tab and `/healthz` keep working, and the worker, polling, webhook and maintenance wait. The log prints a one-time setup code. Paste the control repo's Git URL (https, ssh, git or `git@host:path`; no local paths and no credentials in the URL) and the code (or the `CICD_AUTH_TOKEN` value). The server clones it, checks that `repositories.yaml` reads, saves the URL to `config.yaml`, and starts everything else without a restart. A clone that fails shows Git's error on the page and saves nothing. The page is for first-time setup only: change the repository later through the flag, the environment or `config.yaml`. Without the `ui` component, `serve` stops with an error saying what to set.
 - **A different URL:** when the checkout's `origin` is not the configured URL, it is replaced with a fresh clone if it has no uncommitted changes and no unpushed commits, with a warning; otherwise startup stops with an error naming the path. A non-empty directory that is not a checkout is never touched. Only public repositories can be cloned by URL without further setup; for a private one, give Git credentials through a credential helper or a mounted Git configuration.
 - **Source links:** the web UI links to commits, to files and to the changes between two commits on the hosting service. The links start with the repository's own address and go on as on GitHub: `/commit/{sha}`, `/blob/{sha}/{file}#L{line}` and `/compare/{from}...{to}`. That is a guess for other hosts. If the links do not work on yours, define its URLs in `repositories.yaml`; what you leave out keeps the default:
@@ -85,6 +125,8 @@ Where both can set something, the control repo can only narrow the deployment's 
 # config.yaml
 ignore_control_repo: [reliability, package_storage.max_conversions]
 ```
+
+The same list takes `images.base_registries` and `images.proxy`, for a machine that cannot reach them.
 
 `serve` logs each of these settings at startup with its value and source (`default`, `config.yaml` or `control repo`):
 
@@ -998,7 +1040,7 @@ cicd -w <workspace> runs clear --yes         # same, without the prompt
 
 Active runs are preserved and cannot be deleted individually.
 
-For local development, `.\clean.ps1` clears the dev workspace (`.dev\workspace`) with no prompt. It currently clears all completed runs; `.\clean.ps1 builds` selects just that target and `.\clean.ps1 -Prompt` asks for confirmation first. Run `.\build.ps1` beforehand so `.dev\bin\cicd.exe` exists.
+For local development, `.\clean.ps1` clears the local dev workspace (`.dev\local`) with no prompt, and with `-Kubernetes` the other one (`.dev\kubernetes`). It currently clears all completed runs; `.\clean.ps1 builds` selects just that target and `.\clean.ps1 -Prompt` asks for confirmation first. Run `.\build.ps1` beforehand so `.dev\bin\cicd.exe` exists.
 
 ## Operational information
 

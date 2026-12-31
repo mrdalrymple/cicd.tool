@@ -77,6 +77,9 @@ Safe to re-run; it only changes what is missing. Omit -w when `+product.EnvWorks
 	if err != nil {
 		return fmt.Errorf("resolve workspace path: %w", err)
 	}
+	if _, err := rememberLocal(workspace, lookup); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(workspace, 0o700); err != nil {
 		return fmt.Errorf("create workspace %q: %w", workspace, err)
 	}

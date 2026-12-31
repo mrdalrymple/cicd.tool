@@ -121,7 +121,7 @@ func (h Handler) serveRepository(writer http.ResponseWriter, request *http.Reque
 func (h Handler) servePage(writer http.ResponseWriter, page, active string) {
 	writePage(writer, page, active, navigationTabs{
 		status: h.ShowStatus, credentials: h.Credentials != nil || h.ShowCredentials,
-		reliability: h.reliabilityShown(), basePath: h.BasePath,
+		reliability: h.reliabilityShown(), basePath: h.BasePath, local: h.Local,
 	})
 }
 
@@ -150,6 +150,8 @@ type navigationTabs struct {
 	// statusOnly leaves out all but the status component's own tabs, on a
 	// server without the other pages.
 	statusOnly bool
+	// local labels every page as one of a server in local mode.
+	local bool
 	// basePath precedes every link.
 	basePath string
 }
@@ -175,10 +177,15 @@ func writeNavigation(writer http.ResponseWriter, active string, tabs navigationT
 		navigationLink(writer, tabs.basePath+ActivityPath, "Activity", active == "activity")
 		navigationLink(writer, tabs.basePath+StatusPath, "Status", active == "status")
 	}
+	if tabs.local {
+		_, _ = writer.Write([]byte(`<span class="serve-mode" title="Local mode: nothing is written to shared systems">Local</span>
+`))
+	}
 	_, _ = writer.Write([]byte(`<style>
 html{overflow-y:scroll}body{max-width:1250px;margin:2rem auto;padding:0 1rem}
 .serve-tabs{display:flex;flex-wrap:wrap;gap:0 1rem;border-bottom:1px solid #bbb;margin-bottom:1.5rem}
 .serve-tabs a{padding:.5rem .25rem;color:inherit;text-decoration:none}
 .serve-tabs a[aria-current=page]{border-bottom:3px solid #2463a6;font-weight:600}
+.serve-mode{margin-left:auto;align-self:center;padding:0 .6rem;border:1px solid #9a6700;border-radius:1rem;background:#fff8c5;color:#633c01;font-size:.85rem;font-weight:600}
 </style></nav>`))
 }

@@ -113,7 +113,7 @@ func TestGitReadCredentialComesFromAnInternalStore(t *testing.T) {
 			cfg:      credentials.Config{Stores: []credentials.StoreDefinition{vars}},
 			internal: controlrepo.InternalCredentials{GitRead: use},
 		}
-		return gitAuthorization(liveCredentials(t.TempDir(), settings, env, nil), settings)("https://git.example.com/acme/tool")
+		return gitAuthorization(liveCredentials(t.TempDir(), settings, env, nil), settings, false)("https://git.example.com/acme/tool")
 	}
 	if _, _, ok, err := ask(nil); ok || err != nil {
 		t.Fatalf("no git_read: ok = %v, %v; Git should be left to the host", ok, err)

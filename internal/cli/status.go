@@ -161,6 +161,9 @@ something is not (the lines say which and how to fix it).`)
 		return fmt.Errorf("unexpected argument %q; usage: "+product.Name+" status agent [--port N]", flags.Arg(0))
 	}
 	workspace, cfg, configError := statusSettings(workspaceArg, lookup)
+	if cfg.Local {
+		fmt.Fprintf(out, "Mode\n  %s\n\n", strings.Join(localMode(cfg, false)[:3], "\n  "))
+	}
 	if cfg.ExecutionBackend == config.ExecutionKubernetes {
 		return reportKubernetes(out, workspace, cfg)
 	}

@@ -60,6 +60,9 @@ type StatusHandler struct {
 	ShowCredentials bool
 	// ShowReliability adds the Reliability tab, as on the other pages.
 	ShowReliability func() bool
+	// LocalMode says what local mode means on this server, a sentence each;
+	// it is empty when local mode is off.
+	LocalMode []string
 }
 
 func (h StatusHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -83,7 +86,7 @@ func (h StatusHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 	case request.URL.Path == "/healthz" && request.Method == http.MethodGet:
 		writeJSON(writer, http.StatusOK, map[string]string{"status": "ok"})
 	case request.URL.Path == StatusPath && request.Method == http.MethodGet && servesUI:
-		serveStatusPage(writer, h.tabs())
+		serveStatusPage(writer, h.tabs(), h.LocalMode)
 	case request.URL.Path == ActivityPath && request.Method == http.MethodGet && servesUI:
 		h.serveActivityPage(writer)
 	case request.URL.Path == ActivityAPIPath && request.Method == http.MethodGet:
@@ -97,7 +100,7 @@ func (h StatusHandler) ServeHTTP(writer http.ResponseWriter, request *http.Reque
 
 func (h StatusHandler) tabs() navigationTabs {
 	return navigationTabs{status: true, statusOnly: !h.ShowNavigation, credentials: h.ShowCredentials,
-		reliability: h.ShowReliability != nil && h.ShowReliability(), basePath: h.BasePath}
+		reliability: h.ShowReliability != nil && h.ShowReliability(), basePath: h.BasePath, local: len(h.LocalMode) > 0}
 }
 
 func (h StatusHandler) status(writer http.ResponseWriter, request *http.Request) {
@@ -170,7 +173,15 @@ func (h StatusHandler) proxy(writer http.ResponseWriter, request *http.Request, 
 	}
 }
 
-func serveStatusPage(writer http.ResponseWriter, tabs navigationTabs) {
+func serveStatusPage(writer http.ResponseWriter, tabs navigationTabs, localMode []string) {
+	local := ""
+	if len(localMode) > 0 {
+		local = `<section id="local-mode"><h2>Local mode</h2><ul>`
+		for _, line := range localMode {
+			local += "<li>" + html.EscapeString(line) + "</li>"
+		}
+		local += "</ul></section>\n"
+	}
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.WriteHeader(http.StatusOK)
 	_, _ = writer.Write([]byte(`<!doctype html>
@@ -203,7 +214,7 @@ th,td{text-align:left;padding:.45rem;border-bottom:1px solid #ddd}
 <input id="auth-token" type="password" autocomplete="off">
 <button type="submit">Authenticate</button>
 </form>
-<section id="control-repo"><h2>Control repository</h2><div id="control-repo-details"></div></section>
+%s<section id="control-repo"><h2>Control repository</h2><div id="control-repo-details"></div></section>
 <section><h2>Components</h2>
 <table id="components"><thead><tr><th>Component</th><th>Status</th><th>Details</th><th>Last checked</th></tr></thead>
 <tbody id="component-rows"></tbody></table></section>
@@ -374,5 +385,5 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 30000);
-</script></main></body></html>`, tabs.basePath+StatusAPIPath, build.ComponentControlRepo)
+</script></main></body></html>`, local, tabs.basePath+StatusAPIPath, build.ComponentControlRepo)
 }

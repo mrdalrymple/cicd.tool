@@ -1,0 +1,150 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"app/internal/product"
+)
+
+// Local mode runs a control repo on one machine, whatever the control repo or
+// the other deployment settings say: stages run in this machine's Docker, and
+// nothing is written to a system that others share. Anything that writes to a
+// shared system must be off when Config.Local is set. Reading is allowed.
+
+// Where the control repo's path or URL was given, weakest first.
+const (
+	givenInFile = iota
+	givenInEnvironment
+	givenAsFlag
+)
+
+// LocalRequested returns what the environment (or the --local flag, which is
+// passed on as the environment variable) says about local mode. given is false
+// when it says nothing and config.yaml decides.
+func LocalRequested(lookup LookupEnv) (local, given bool, err error) {
+	value := environment(lookup, product.EnvLocal)
+	if value == "" {
+		return false, false, nil
+	}
+	if local, err = strconv.ParseBool(value); err != nil {
+		return false, false, fmt.Errorf("%s (or --local) is %q; use true or false", product.EnvLocal, value)
+	}
+	return local, true, nil
+}
+
+// applyLocal puts local mode's rules over the loaded settings.
+func (c *Config) applyLocal(lookup LookupEnv) error {
+	requested, given, err := LocalRequested(lookup)
+	if err != nil {
+		return err
+	}
+	if given {
+		c.Local = requested
+	}
+	if !c.Local {
+		return nil
+	}
+	if c.ExecutionBackend != "" && c.ExecutionBackend != ExecutionDocker {
+		c.replacedBackend, c.ExecutionBackend = c.ExecutionBackend, ExecutionDocker
+	}
+	// Another store in place of the configured one would look like lost history.
+	if c.DatabaseURL != "" {
+		return fmt.Errorf("local mode keeps its database in the workspace, but database_url (or %s) is set; remove it, or run without local mode to use that database", product.EnvDatabaseURL)
+	}
+	if c.PackageStore != "" && !c.inWorkspace(c.PackageStoreDir()) {
+		return fmt.Errorf("local mode keeps packages in the workspace, but package_store (or %s) is %q; remove it, or run without local mode to use that store", product.EnvPackageStore, c.PackageStore)
+	}
+	return nil
+}
+
+func (c Config) inWorkspace(path string) bool {
+	workspace, err := filepath.Abs(c.Workspace)
+	if err != nil {
+		return false
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return false
+	}
+	relative, err := filepath.Rel(workspace, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+// LocalOnce says that local mode applies to this command only: the workspace
+// is not a local one, so nothing may be saved to it.
+func (c Config) LocalOnce() bool { return c.Local && !c.SavedLocal }
+
+// ReplacedBackend is the execution backend that local mode replaced with
+// Docker, or "".
+func (c Config) ReplacedBackend() string { return c.replacedBackend }
+
+// ReadsControlRepoFolder says that the control repo is a folder to read as it
+// is, uncommitted changes included, and never to sync, commit to or push. That
+// is what a path means in local mode. A URL given more explicitly than the path
+// wins, and is then cloned into the workspace, never into that folder.
+func (c Config) ReadsControlRepoFolder() bool {
+	return c.Local && c.ControlRepo != "" && (c.ControlRepoURL == "" || c.pathGiven >= c.urlGiven)
+}
+
+// OverrideControlRepo applies a --control-repo flag, which wins over the
+// environment and config.yaml.
+func (c *Config) OverrideControlRepo(path string) {
+	if path != "" {
+		c.ControlRepo, c.pathGiven = path, givenAsFlag
+	}
+}
+
+// NewWorkspace says that a workspace holds neither settings nor data yet.
+func NewWorkspace(workspace string) (bool, error) {
+	for _, name := range []string{"config.yaml", "data.db"} {
+		_, err := os.Stat(filepath.Join(workspace, name))
+		if err == nil {
+			return false, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("inspect workspace %q: %w", workspace, err)
+		}
+	}
+	return true, nil
+}
+
+// SaveLocal makes a workspace a local one. Like SaveControlRepoURL it changes
+// nothing else in config.yaml.
+func SaveLocal(workspace string) error {
+	return change(workspace, func(saved *Config) { saved.SavedLocal = true })
+}
+
+// RememberControlRepo saves the control repo in use, when config.yaml names
+// none, so that later commands on a local workspace find it.
+func (c Config) RememberControlRepo() error {
+	path, err := filepath.Abs(c.ControlRepo)
+	if err != nil {
+		return fmt.Errorf("resolve control repo path: %w", err)
+	}
+	return change(c.Workspace, func(saved *Config) {
+		switch {
+		case saved.ControlRepo != "" || saved.SavedControlRepoURL != "":
+		case c.ReadsControlRepoFolder():
+			saved.ControlRepo = path
+		default:
+			saved.SavedControlRepoURL = c.ControlRepoURL
+		}
+	})
+}
+
+// change edits config.yaml. It reads the file itself rather than a loaded
+// Config, so no flag or environment value is written.
+func change(workspace string, edit func(*Config)) error {
+	saved, err := readConfig(filepath.Join(workspace, "config.yaml"))
+	if err != nil {
+		return err
+	}
+	saved.Workspace = workspace
+	saved.SavedControlRepoURL = saved.ControlRepoURL
+	edit(&saved)
+	return Save(saved)
+}

@@ -87,5 +87,10 @@ func logEffectiveSettings(out io.Writer, cfg config.Config, control narrowableSe
 	if conversions.Note != "" {
 		fmt.Fprintf(out, "[settings] Warning: %s\n", conversions.Note)
 	}
+	for _, name := range []string{config.SettingBaseRegistries, config.SettingImageProxy} {
+		if cfg.Locked(name) {
+			fmt.Fprintf(out, "[settings] %s: ignored (ignore_control_repo in config.yaml)\n", name)
+		}
+	}
 	return nil
 }
