@@ -3,16 +3,19 @@ param(
     [string]$Target = 'all',
 
     # Ask for confirmation before deleting. Off by default for speed.
-    [switch]$Prompt
+    [switch]$Prompt,
+
+    # Clean the workspace of dev.ps1 -Kubernetes instead of the local one.
+    [switch]$Kubernetes
 )
 
 $ErrorActionPreference = 'Stop'
 
-# Cleans up development state in the dev workspace (.dev/workspace).
+# Cleans up development state in a dev workspace (.dev/local or .dev/kubernetes).
 # Add a new cleanup by writing a Clear-<Name> function and a switch case below.
 
 $devRoot = Join-Path $PSScriptRoot '.dev'
-$workspace = Join-Path $devRoot 'workspace'
+$workspace = Join-Path $devRoot ($Kubernetes ? 'kubernetes' : 'local')
 $executable = Join-Path $devRoot 'bin/cicd.exe'
 
 function Clear-Builds {
