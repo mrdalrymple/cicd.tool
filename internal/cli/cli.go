@@ -368,6 +368,7 @@ func newBuildService(cfg config.Config, workspace string, store *localdata.Store
 		Registry:          registryLogins{liveCredentials(workspace, control, lookup, auditRecorder(store, out))},
 		Summary:           newSummaryRecorder(store, cfg, control, out, prefix),
 		ImageUses:         store,
+		LiveLogs:          build.NewLiveLogs(store, func(err error) { fmt.Fprintf(out, "%s %v\n", prefix, err) }),
 	}
 }
 

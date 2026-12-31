@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -192,8 +193,8 @@ func (d *DockerCLI) ImageExists(ctx context.Context, image string) (bool, error)
 	return d.ForPlatform("").ImageExists(ctx, image)
 }
 
-func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string) (string, error) {
-	return d.ForPlatform("").Build(ctx, contextDir, dockerfile, image, labels, args)
+func (d *DockerCLI) Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string, live io.Writer) (string, error) {
+	return d.ForPlatform("").Build(ctx, contextDir, dockerfile, image, labels, args, live)
 }
 
 func (d *DockerCLI) Tag(ctx context.Context, image, reference string) error {
@@ -236,14 +237,21 @@ func executableMissing(err error) bool {
 }
 
 func (d *DockerCLI) run(ctx context.Context, args ...string) ([]byte, error) {
-	return d.runEnv(ctx, nil, args...)
+	return d.runWith(ctx, runOptions{}, args...)
 }
 
-// runEnv is run with extra KEY=value entries in the docker process's own
-// environment. That is how a credential reaches `docker exec -e KEY` without
-// its value appearing in an argument list, which other local users can read.
-// A runCommand test hook cannot see the environment.
-func (d *DockerCLI) runEnv(ctx context.Context, env []string, args ...string) ([]byte, error) {
+// runOptions is what a docker command is run with. A runCommand test hook
+// cannot see it.
+type runOptions struct {
+	// env has extra KEY=value entries for the docker process's own environment.
+	// That is how a credential reaches `docker exec -e KEY` without its value
+	// appearing in an argument list, which other local users can read.
+	env []string
+	// live, if set, is written the output as it comes. It must not fail.
+	live io.Writer
+}
+
+func (d *DockerCLI) runWith(ctx context.Context, options runOptions, args ...string) ([]byte, error) {
 	executable := d.Executable
 	if executable == "" {
 		executable = "docker"
@@ -253,7 +261,7 @@ func (d *DockerCLI) runEnv(ctx context.Context, env []string, args ...string) ([
 	if d.runCommand != nil {
 		output, err = d.runCommand(ctx, executable, args...)
 	} else {
-		output, err = runHoldingStdin(ctx, env, executable, args...)
+		output, err = runHoldingStdin(ctx, options, executable, args...)
 	}
 	if d.Output != nil && len(output) > 0 {
 		d.Output(string(output))
@@ -270,17 +278,22 @@ func (d *DockerCLI) runEnv(ctx context.Context, env []string, args ...string) ([
 // that tears the stream down while the command is still running, so the CLI
 // returns early with exit code 0 and no output. Holding stdin open makes the
 // CLI wait for the real exit status. Go closes the pipe after Wait.
-func runHoldingStdin(ctx context.Context, env []string, executable string, args ...string) ([]byte, error) {
+func runHoldingStdin(ctx context.Context, options runOptions, executable string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, executable, args...)
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
+	if len(options.env) > 0 {
+		cmd.Env = append(os.Environ(), options.env...)
 	}
 	if _, err := cmd.StdinPipe(); err != nil {
 		return nil, err
 	}
 	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	var target io.Writer = &output
+	if options.live != nil {
+		target = io.MultiWriter(&output, options.live)
+	}
+	// One writer for both keeps their lines in order.
+	cmd.Stdout = target
+	cmd.Stderr = target
 	err := cmd.Run()
 	return output.Bytes(), err
 }

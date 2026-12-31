@@ -21,7 +21,10 @@ type Store interface {
 	LatestRunStatuses(context.Context, string) (map[string]string, error)
 	RecentRunStatuses(context.Context, string, int) (map[string]string, error)
 	Stages(context.Context, string) ([]build.StageRun, error)
-	StageLogs(context.Context, string, string) (map[string]string, bool, error)
+	// StageLogsNow returns a stage's output by phase, and the number of the
+	// last chunk of live output in it, from which LiveLogAfter goes on.
+	StageLogsNow(ctx context.Context, runID, stage string) (map[string]string, map[string]int, bool, error)
+	LiveLogAfter(ctx context.Context, runID, stage, phase string, after int) (string, int, error)
 	RunPackages(context.Context, string) ([]build.RunPackage, error)
 	ReleaseTags(ctx context.Context, repositoryURL string) ([]release.Tag, error)
 	RetryReleaseTag(ctx context.Context, repositoryURL, promotion, tag string) (bool, error)

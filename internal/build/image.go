@@ -62,14 +62,12 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 	}
 	detail := "Image already exists; reusing " + image + "."
 	if !exists {
-		stageRun.appendLog("container_setup", args.String())
-		output, err := docker.Build(ctx, contextDir, dockerfile, image, map[string]string{
+		err := s.buildImage(ctx, docker, contextDir, dockerfile, image, map[string]string{
 			ImageHashLabel:       hash,
 			ImageDockerfileLabel: path.Clean(stage.Dockerfile),
 			imageSourceLabel:     sourceURL(repo.URL),
 			imageRevisionLabel:   commit,
-		}, args.All())
-		stageRun.appendLog("container_setup", output)
+		}, args, stageRun)
 		if err != nil {
 			return "", "Image not found; building " + image + ".", fmt.Errorf("build container image: %w", err)
 		}

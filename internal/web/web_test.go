@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,11 +53,15 @@ func (s testStore) RecentRunStatuses(ctx context.Context, id string, _ int) (map
 	return s.LatestRunStatuses(ctx, id)
 }
 
-func (testStore) StageLogs(_ context.Context, runID, name string) (map[string]string, bool, error) {
+func (testStore) StageLogsNow(_ context.Context, runID, name string) (map[string]string, map[string]int, bool, error) {
 	if runID != "run-1" || name != "build" {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
-	return map[string]string{"stage_run": "compiled"}, true, nil
+	return map[string]string{"stage_run": "compiled"}, map[string]int{"stage_run": 3}, true, nil
+}
+
+func (testStore) LiveLogAfter(_ context.Context, runID, stage, phase string, after int) (string, int, error) {
+	return fmt.Sprintf("%s/%s/%s after %d", runID, stage, phase, after), after + 1, nil
 }
 
 func (testStore) RunPackages(_ context.Context, runID string) ([]build.RunPackage, error) {
@@ -627,6 +632,18 @@ func TestHandlerServesStageLogs(t *testing.T) {
 	response := get("/api/runs/run-1/stages/build/logs", "secret")
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"stage_run":"compiled"`) {
 		t.Fatalf("stage logs = %d %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"next":{"stage_run":3}`) {
+		t.Fatalf("stage logs do not say where live output goes on: %s", response.Body.String())
+	}
+	response = get("/api/runs/run-1/stages/build/logs?phase=stage_run&after=3", "secret")
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `{"next":4,"text":"run-1/build/stage_run after 3"}`) {
+		t.Fatalf("live logs = %d %s", response.Code, response.Body.String())
+	}
+	for _, after := range []string{"", "x", "-1"} {
+		if response := get("/api/runs/run-1/stages/build/logs?phase=stage_run&after="+after, "secret"); response.Code != http.StatusBadRequest {
+			t.Errorf("after=%q status = %d, want 400", after, response.Code)
+		}
 	}
 	if response := get("/api/runs/run-1/stages/missing/logs", "secret"); response.Code != http.StatusNotFound {
 		t.Fatalf("unknown stage status = %d, want 404", response.Code)

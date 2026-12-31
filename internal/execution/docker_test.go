@@ -578,7 +578,7 @@ func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testi
 	if err := windowsDocker.CheckBuildReadiness(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image", map[string]string{"b": "2", "a": "1"}, map[string]string{"Y": "2", "X": "r.example/"}); err != nil {
+	if _, err := windowsDocker.Build(context.Background(), "context", "Dockerfile", "image", map[string]string{"b": "2", "a": "1"}, map[string]string{"Y": "2", "X": "r.example/"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	source, inbox := t.TempDir(), t.TempDir()

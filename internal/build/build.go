@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -343,8 +344,9 @@ type ImageBuilder interface {
 	// ImageExists reports whether the engine's image store has this reference.
 	ImageExists(ctx context.Context, image string) (bool, error)
 	// Build returns the combined command output, also when it fails. The build
-	// arguments are not secret: the image's history may show them.
-	Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string) (string, error)
+	// arguments are not secret: the image's history may show them. The same
+	// output is written to live as it comes, which never blocks or fails.
+	Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string, live io.Writer) (string, error)
 	// Tag adds another reference to an image, moving it if it already exists.
 	Tag(ctx context.Context, image, reference string) error
 	// Push sends an image to the registry its reference names, logging in with
@@ -476,7 +478,9 @@ type Service struct {
 	Summary SummaryRecorder
 	// ImageUses is optional; without it stage images are never cleaned up.
 	ImageUses ImageUseRecorder
-	Now       func() time.Time
+	// LiveLogs is optional; without it output appears when its phase ends.
+	LiveLogs *LiveLogs
+	Now      func() time.Time
 }
 
 func (s *Service) CheckBuildReadiness(ctx context.Context) error {
@@ -1680,18 +1684,12 @@ func transferPackage(ctx context.Context, prepared preparedRun, name, alias, inb
 const maxPhaseLog = 1 << 20
 
 func (stage *StageRun) appendLog(phase, text string) {
-	text = strings.TrimRight(text, "\r\n")
-	if text == "" {
+	log := AppendLog(stage.Logs[phase], text)
+	if log == "" {
 		return
 	}
 	if stage.Logs == nil {
 		stage.Logs = make(map[string]string)
-	}
-	log := stage.Logs[phase] + text + "\n"
-	if len(log) > maxPhaseLog {
-		const notice = "[earlier output truncated]\n"
-		tail := log[len(log)-maxPhaseLog+len(notice):]
-		log = notice + strings.ToValidUTF8(tail, "")
 	}
 	stage.Logs[phase] = log
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"app/internal/activity"
@@ -329,19 +330,33 @@ type runRepository struct {
 	URL      string `json:"url"`
 }
 
+// stageLogs answers with a stage's whole output, or, given a phase and the
+// number of a chunk, with what the running phase has written since.
 func (h Handler) stageLogs(writer http.ResponseWriter, request *http.Request, runID, stage string) {
+	if query := request.URL.Query(); query.Has("phase") {
+		after, err := strconv.Atoi(query.Get("after"))
+		if err != nil || after < 0 {
+			http.Error(writer, "after must be the number of a chunk, or 0", http.StatusBadRequest)
+			return
+		}
+		h.writeShared(writer, request, func(ctx context.Context) (any, error) {
+			text, next, err := h.Store.LiveLogAfter(ctx, runID, stage, query.Get("phase"), after)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"text": text, "next": next}, nil
+		})
+		return
+	}
 	h.writeShared(writer, request, func(ctx context.Context) (any, error) {
-		logs, found, err := h.Store.StageLogs(ctx, runID, stage)
+		logs, next, found, err := h.Store.StageLogsNow(ctx, runID, stage)
 		if err != nil {
 			return nil, err
 		}
 		if !found {
 			return nil, httpError{http.StatusNotFound, "no such stage"}
 		}
-		if logs == nil {
-			logs = map[string]string{}
-		}
-		return map[string]any{"logs": logs}, nil
+		return map[string]any{"logs": logs, "next": next}, nil
 	})
 }
 

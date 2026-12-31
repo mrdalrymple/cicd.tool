@@ -40,6 +40,10 @@ const selectedStages = new Map();
 const openSections = new Map();
 // Stage logs by run and stage, so that redrawing does not fetch them again.
 const stageLogs = new Map();
+// The phase whose output can be read while it runs.
+const livePhase = 'container_setup';
+// How much of a running phase's output a page keeps, as the server does.
+const maxLiveLog = 1 << 20;
 // How often a page asks again, in milliseconds.
 const activePace = 2000;
 const idlePace = 10000;
@@ -139,7 +143,8 @@ function stageSection(title, runID, stage, phaseName) {
   summary.append(statusIcon(status));
   section.append(summary);
   const key = runID + '/' + stage.Name + '/' + phaseName;
-  section.open = openSections.has(key) ? openSections.get(key) : phaseName === 'stage_run' || status === 'failed' || status === 'interrupted';
+  section.open = openSections.has(key) ? openSections.get(key) : phaseName === 'stage_run' ||
+    (phaseName === livePhase && status === 'running') || status === 'failed' || status === 'interrupted';
   // The click comes before the section toggles.
   summary.addEventListener('click', () => openSections.set(key, !section.open));
   if (!phase) return section;
@@ -150,16 +155,60 @@ function stageSection(title, runID, stage, phaseName) {
     element('pre', 'stage-phase-error', 'Error: ' + phase.error));
   return section;
 }
+// Strip terminal color codes, which would otherwise show as noise.
+function plainText(text) { return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''); }
+function logOutput(key, name, text) {
+  const output = element('pre', '', text);
+  output.dataset.scroll = key + '/' + name;
+  return output;
+}
+// Adds a running phase's output to its section as it comes, until the section
+// is no longer shown: a build is drawn again when one of its phases ends. known
+// is the stage's entry in stageLogs. The end stays in view unless the reader
+// scrolled away from it.
+async function followLogs(section, key, url, known) {
+  const follower = known.follower = {};
+  let output = section.querySelector('[data-scroll]');
+  const toEnd = () => { if (output && known.atEnd !== false) output.scrollTop = output.scrollHeight; };
+  section.addEventListener('toggle', toEnd);
+  // Scrolling does not bubble. Without a height the section is closed.
+  section.addEventListener('scroll', () => {
+    if (!output || !output.clientHeight) return;
+    known.top = output.scrollTop;
+    known.atEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+  }, true);
+  requestAnimationFrame(toEnd);
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, activePace * (0.9 + Math.random() * 0.2)));
+    if (!section.isConnected || known.follower !== follower) return;
+    if (document.hidden) continue;
+    let data;
+    try {
+      data = await getJSON(url + '?phase=' + livePhase + '&after=' + (known.next[livePhase] || 0));
+    } catch (cause) {
+      continue; // The build's own updates report a server that does not answer.
+    }
+    if (known.follower !== follower) return;
+    known.next[livePhase] = data.next;
+    if (!data.text) continue;
+    const before = known.logs[livePhase] || '';
+    let text = before + data.text;
+    if (text.length > maxLiveLog) text = '[earlier output truncated]\n' + text.slice(text.indexOf('\n', text.length - maxLiveLog) + 1);
+    known.logs[livePhase] = text;
+    if (!output) section.append(output = logOutput(key, livePhase, ''));
+    if (output.clientHeight) known.atEnd = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+    if (text.length === before.length + data.text.length) output.append(plainText(data.text));
+    else output.textContent = plainText(text);
+    toEnd();
+  }
+}
 function showLogs(sections, key, stage, logs) {
   const running = (stage.Phases || []).find(phase => phase.name === 'stage_run');
   const status = running ? running.status : '';
   for (const [name, section] of Object.entries(sections)) {
-    // Strip terminal color codes, which would otherwise show as noise.
-    const text = (logs[name] || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+    const text = plainText(logs[name] || '');
     if (text) {
-      const output = element('pre', '', text);
-      output.dataset.scroll = key + '/' + name;
-      section.append(output);
+      section.append(logOutput(key, name, text));
     } else if (name === 'stage_run' && status !== 'skipped') {
       const waiting = status === 'pending' || status === 'running';
       section.append(element('p', 'metadata',
@@ -191,22 +240,35 @@ async function showStage(detail, runID, stage) {
   if (stage.OutputHash) sections.output_stashing.append(element('p', 'metadata', 'Output ' + stage.OutputHash));
   detail.append(...Object.values(sections));
   const key = runID + '/' + stage.Name;
-  // Logs change only when a phase does.
+  // Logs change only when a phase does, except those being followed.
   const signature = JSON.stringify([stage.Status, stage.Phases]);
+  const url = '__BASE_PATH__/api/runs/' + encodeURIComponent(runID) + '/stages/' + encodeURIComponent(stage.Name) + '/logs';
+  const show = known => {
+    showLogs(sections, key, stage, known.logs);
+    if ((stage.Phases || []).some(phase => phase.name === livePhase && phase.status === 'running')) {
+      followLogs(sections[livePhase], key, url, known);
+    }
+  };
   const known = stageLogs.get(key);
   if (known && known.signature === signature) {
-    showLogs(sections, key, stage, known.logs);
+    show(known);
     return;
   }
   const loading = element('p', 'metadata', 'Loading logs...');
   sections.stage_run.append(loading);
   try {
-    const data = await getJSON('__BASE_PATH__/api/runs/' + encodeURIComponent(runID) +
-      '/stages/' + encodeURIComponent(stage.Name) + '/logs');
-    stageLogs.set(key, {signature, logs: data.logs});
+    // The server shares answers for a second. The state keeps this one apart
+    // from an answer given before the phase ended.
+    const state = [stage.Status, ...(stage.Phases || []).map(phase => phase.status)].join('-');
+    const data = await getJSON(url + '?state=' + encodeURIComponent(state));
+    const fetched = {signature, logs: data.logs, next: data.next || {}};
+    stageLogs.set(key, fetched);
     // Another stage may have been selected meanwhile; these nodes are then detached.
     loading.remove();
-    showLogs(sections, key, stage, data.logs);
+    show(fetched);
+    // The whole output replaces what was followed; keep the reader's place.
+    const output = known && known.follower && sections[livePhase].querySelector('[data-scroll]');
+    if (output) output.scrollTop = known.atEnd === false ? known.top : output.scrollHeight;
   } catch (cause) {
     loading.className = 'stage-phase-error';
     loading.textContent = 'Could not load logs: ' + cause.message;

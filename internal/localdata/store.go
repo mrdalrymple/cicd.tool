@@ -53,6 +53,13 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 			position INTEGER NOT NULL DEFAULT 0, logs_json TEXT NOT NULL DEFAULT '{}',
 			PRIMARY KEY (run_id, name)
 		)`,
+		// The output of phases that are running, or were when their server
+		// stopped. Saving the stage moves it to stage_runs.
+		`CREATE TABLE IF NOT EXISTS live_logs (
+			run_id TEXT NOT NULL, stage TEXT NOT NULL, phase TEXT NOT NULL, seq INTEGER NOT NULL,
+			output TEXT NOT NULL,
+			PRIMARY KEY (run_id, stage, phase, seq)
+		)`,
 		`CREATE TABLE IF NOT EXISTS webhook_deliveries (
 			id TEXT PRIMARY KEY, received_at TEXT NOT NULL
 		)`,
@@ -414,6 +421,8 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 	return nil
 }
 
+// SaveStage records a stage with its whole output, which replaces what was saved
+// of it while it ran.
 func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 	phases, err := json.Marshal(stage.Phases)
 	if err != nil {
@@ -423,7 +432,12 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 	if err != nil {
 		return fmt.Errorf("encode logs for stage %q: %w", stage.Name, err)
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO stage_runs
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin saving stage %q for run %q: %w", stage.Name, stage.RunID, err)
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO stage_runs
 		(run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,logs_json,kept_from)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(run_id,name) DO UPDATE SET status=excluded.status,finished_at=excluded.finished_at,
@@ -434,6 +448,12 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 		stage.Position, string(logs), stage.KeptFrom)
 	if err != nil {
 		return fmt.Errorf("save stage %q for run %q: %w", stage.Name, stage.RunID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM live_logs WHERE run_id=? AND stage=?`, stage.RunID, stage.Name); err != nil {
+		return fmt.Errorf("replace the live output of stage %q for run %q: %w", stage.Name, stage.RunID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit stage %q for run %q: %w", stage.Name, stage.RunID, err)
 	}
 	return nil
 }
@@ -683,25 +703,6 @@ func (s *Store) runStatuses(ctx context.Context, repositoryID string, limit int)
 	return result, nil
 }
 
-// StageLogs returns a stage's collected output by phase name. The boolean is
-// false when the run has no such stage.
-func (s *Store) StageLogs(ctx context.Context, runID, name string) (map[string]string, bool, error) {
-	var encoded string
-	err := s.db.QueryRowContext(ctx, `SELECT logs_json FROM stage_runs WHERE run_id=? AND name=?`,
-		runID, name).Scan(&encoded)
-	if err == sql.ErrNoRows {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("read logs for stage %q of run %q: %w", name, runID, err)
-	}
-	var logs map[string]string
-	if err := json.Unmarshal([]byte(encoded), &logs); err != nil {
-		return nil, false, fmt.Errorf("decode logs for stage %q: %w", name, err)
-	}
-	return logs, true, nil
-}
-
 func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,kept_from
 		FROM stage_runs WHERE run_id=? ORDER BY position,started_at,name`, runID)
@@ -880,6 +881,9 @@ func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time, artifactRoot 
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
 			return 0, fmt.Errorf("prune stages for run %q: %w", id, err)
 		}
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM live_logs WHERE run_id=?`, id); err != nil {
+			return 0, fmt.Errorf("prune live output of run %q: %w", id, err)
+		}
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM run_packages WHERE run_id=?`, id); err != nil {
 			return 0, fmt.Errorf("prune packages of run %q: %w", id, err)
 		}
@@ -920,6 +924,9 @@ func (s *Store) DeleteRun(ctx context.Context, id, artifactRoot string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
 		return fmt.Errorf("delete stages for run %q: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM live_logs WHERE run_id=?`, id); err != nil {
+		return fmt.Errorf("delete live output of run %q: %w", id, err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM run_packages WHERE run_id=?`, id); err != nil {
 		return fmt.Errorf("delete package records for run %q: %w", id, err)
@@ -980,6 +987,9 @@ func (s *Store) ClearCompletedRuns(ctx context.Context, artifactRoot string) (in
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM stage_runs WHERE run_id=?`, id); err != nil {
 			return 0, fmt.Errorf("delete stages for run %q: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM live_logs WHERE run_id=?`, id); err != nil {
+			return 0, fmt.Errorf("delete live output of run %q: %w", id, err)
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM run_packages WHERE run_id=?`, id); err != nil {
 			return 0, fmt.Errorf("delete package records for run %q: %w", id, err)

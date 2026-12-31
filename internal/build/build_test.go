@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -683,7 +684,8 @@ func (d *fakeDocker) Push(_ context.Context, image string, login *RegistryLogin)
 	return d.pushOutput, d.pushErr
 }
 
-func (d *fakeDocker) Build(_ context.Context, _, _, _ string, labels, args map[string]string) (string, error) {
+func (d *fakeDocker) Build(_ context.Context, _, _, _ string, labels, args map[string]string, live io.Writer) (string, error) {
+	_, _ = io.WriteString(live, "image build output")
 	d.args = args
 	d.events = append(d.events, "image-build")
 	d.labels = labels

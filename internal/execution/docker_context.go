@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/url"
@@ -89,7 +90,7 @@ func (d dockerPlatform) ImageExists(ctx context.Context, image string) (bool, er
 	return strings.TrimSpace(string(output)) != "", nil
 }
 
-func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string) (string, error) {
+func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image string, labels, args map[string]string, live io.Writer) (string, error) {
 	if err := d.CheckBuildReadiness(ctx); err != nil {
 		return "", err
 	}
@@ -110,7 +111,7 @@ func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image
 		command = append(command, "--build-arg", name+"="+args[name])
 	}
 	command = append(command, "--file", dockerfile, contextDir)
-	output, err := d.cli.runForPlatform(ctx, d.platform, command...)
+	output, err := d.cli.runForPlatformWith(ctx, d.platform, runOptions{live: live}, command...)
 	if err != nil {
 		return string(output), fmt.Errorf("docker build: %w", err)
 	}
@@ -168,7 +169,7 @@ func (d dockerPlatform) Push(ctx context.Context, image string, login *build.Reg
 	if err := os.WriteFile(filepath.Join(config, "config.json"), document, 0o600); err != nil {
 		return "", fmt.Errorf("write the temporary Docker config: %w", err)
 	}
-	output, runErr := d.cli.runEnv(ctx, nil, "--config", config, "--host", engine.host, "push", image)
+	output, runErr := d.cli.runWith(ctx, runOptions{}, "--config", config, "--host", engine.host, "push", image)
 	if runErr != nil {
 		return string(output), fmt.Errorf("docker push: %w", runErr)
 	}
@@ -339,7 +340,7 @@ func (d dockerPlatform) ExecEnv(ctx context.Context, container, command string, 
 	} else {
 		args = append(args, "sh", "-ec", command)
 	}
-	output, err := d.cli.runForPlatformEnv(ctx, d.platform, process, args...)
+	output, err := d.cli.runForPlatformWith(ctx, d.platform, runOptions{env: process}, args...)
 	if err != nil {
 		return string(output), fmt.Errorf("execute command in stage container: %w", err)
 	}
@@ -679,10 +680,10 @@ func (d *DockerCLI) inspectContext(ctx context.Context, name string) (dockerEngi
 }
 
 func (d *DockerCLI) runForPlatform(ctx context.Context, platform string, args ...string) ([]byte, error) {
-	return d.runForPlatformEnv(ctx, platform, nil, args...)
+	return d.runForPlatformWith(ctx, platform, runOptions{}, args...)
 }
 
-func (d *DockerCLI) runForPlatformEnv(ctx context.Context, platform string, env []string, args ...string) ([]byte, error) {
+func (d *DockerCLI) runForPlatformWith(ctx context.Context, platform string, options runOptions, args ...string) ([]byte, error) {
 	targetOS, err := dockerPlatformOS(platform)
 	if err != nil {
 		return nil, err
@@ -691,19 +692,19 @@ func (d *DockerCLI) runForPlatformEnv(ctx context.Context, platform string, env 
 	if err != nil {
 		return nil, err
 	}
-	return d.runInContextEnv(ctx, engine.name, env, args...)
+	return d.runInContextWith(ctx, engine.name, options, args...)
 }
 
 func (d *DockerCLI) runInContext(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return d.runInContextEnv(ctx, name, nil, args...)
+	return d.runInContextWith(ctx, name, runOptions{}, args...)
 }
 
-func (d *DockerCLI) runInContextEnv(ctx context.Context, name string, env []string, args ...string) ([]byte, error) {
+func (d *DockerCLI) runInContextWith(ctx context.Context, name string, options runOptions, args ...string) ([]byte, error) {
 	if name == "" {
-		return d.runEnv(ctx, env, args...)
+		return d.runWith(ctx, options, args...)
 	}
 	contextArgs := append([]string{"--context", name}, args...)
-	return d.runEnv(ctx, env, contextArgs...)
+	return d.runWith(ctx, options, contextArgs...)
 }
 
 func (d *DockerCLI) serverOS(ctx context.Context, engine dockerEngineContext) (string, error) {

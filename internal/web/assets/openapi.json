@@ -258,14 +258,20 @@
     "/api/runs/{runId}/stages/{stageName}/logs": {
       "get": {
         "tags": ["Builds"], "summary": "Get a stage's collected logs", "operationId": "getStageLogs",
-        "description": "Output keyed by phase name (container_setup, inbox_transfer, stage_run, output_stashing). Phases without output are omitted.",
+        "description": "Output keyed by phase name (container_setup, inbox_transfer, stage_run, output_stashing). Phases without output are omitted. While an image is being built, container_setup has its output so far, and next has the number of the last chunk of it. With phase and after, the answer is instead text, what that phase has written since that chunk, and next, the number to ask with the next time; text is empty once the phase has ended. Answers are shared for a second; the page adds a state parameter, which is otherwise ignored, so that it does not get an answer from before a phase ended.",
         "x-used-by-ui": true,
         "parameters": [
           {"name": "runId", "in": "path", "required": true, "schema": {"type": "string"}},
-          {"name": "stageName", "in": "path", "required": true, "schema": {"type": "string"}}
+          {"name": "stageName", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "phase", "in": "query", "description": "A running phase, to get only its new output.", "schema": {"type": "string"}},
+          {"name": "after", "in": "query", "description": "Required with phase: the number of the last chunk already received, or 0.", "schema": {"type": "integer", "minimum": 0}}
         ],
         "responses": {
-          "200": {"description": "The stage's logs.", "content": {"application/json": {"schema": {"type": "object", "properties": {"logs": {"type": "object", "additionalProperties": {"type": "string"}}}}}}},
+          "200": {"description": "The stage's logs, or a running phase's new output.", "content": {"application/json": {"schema": {"oneOf": [
+            {"type": "object", "properties": {"logs": {"type": "object", "additionalProperties": {"type": "string"}}, "next": {"type": "object", "additionalProperties": {"type": "integer"}}}},
+            {"type": "object", "properties": {"text": {"type": "string"}, "next": {"type": "integer"}}}
+          ]}}}},
+          "400": {"$ref": "#/components/responses/Error"},
           "404": {"$ref": "#/components/responses/Error"},
           "500": {"$ref": "#/components/responses/Error"}
         }
