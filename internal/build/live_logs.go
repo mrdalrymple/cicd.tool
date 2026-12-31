@@ -68,6 +68,7 @@ type liveLog struct {
 	run, stage, phase string
 
 	pending []byte // guarded by logs.mu
+	waiting int    // how much of pending the last cut left; guarded by logs.mu
 	dropped bool   // whether output before pending was dropped; guarded by logs.mu
 
 	// These are guarded by logs.saving.
@@ -193,14 +194,18 @@ func (s *liveLog) end(discard bool) {
 	s.pending, s.unsaved = nil, nil
 }
 
-// cut makes the next chunk of what was written, up to the last full line.
+// cut makes the next chunk of what was written, up to the last full line. A line
+// that did not grow since the last cut is included, since it may be a question
+// that the command waits at.
 func (s *liveLog) cut(all bool) {
 	s.logs.mu.Lock()
 	defer s.logs.mu.Unlock()
+	defer func() { s.waiting = len(s.pending) }()
 	end := bytes.LastIndexByte(s.pending, '\n') + 1
+	stuck := end == 0 && len(s.pending) == s.waiting
 	if all {
 		end = len(s.pending)
-	} else if len(s.pending)-end > maxPartialLine {
+	} else if stuck || len(s.pending)-end > maxPartialLine {
 		end = len(s.pending)
 		// Leave a character whose last bytes have not arrived.
 		for back := 1; back < utf8.UTFMax && back < end; back++ {

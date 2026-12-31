@@ -253,7 +253,12 @@ var stepMarkerLine = regexp.MustCompile(`\n?` + stepMarker + ` \d+ \d+(\n|$)`)
 
 // withoutStepMarker removes the failure marker from a part of the output that is
 // shown before stepResult can read the whole.
-func withoutStepMarker(text string) string { return stepMarkerLine.ReplaceAllString(text, "") }
+func withoutStepMarker(text string) string {
+	if !strings.Contains(text, stepMarker) { // much faster than the expression
+		return text
+	}
+	return stepMarkerLine.ReplaceAllString(text, "")
+}
 
 // stepFailure classifies a step that exited with a status: killed above 128
 // (a signal), the pipeline's own failure otherwise.

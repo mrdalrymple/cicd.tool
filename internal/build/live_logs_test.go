@@ -39,7 +39,7 @@ func newTestLiveLogs(store LiveLogStore, report func(error)) *LiveLogs {
 	return logs
 }
 
-func TestLiveLogsSaveAllStreamsTogetherAndFullLinesOnly(t *testing.T) {
+func TestLiveLogsSaveAllStreamsTogetherInFullLines(t *testing.T) {
 	store := &liveStore{}
 	logs := newTestLiveLogs(store, nil)
 	one, two := logs.open("run", "one", "p"), logs.open("run", "two", "p")
@@ -47,11 +47,12 @@ func TestLiveLogsSaveAllStreamsTogetherAndFullLinesOnly(t *testing.T) {
 	one.Write([]byte("a\nb"))
 	two.Write([]byte("c\n"))
 	logs.save(streams, false)
+	one.Write([]byte("b"))
 	logs.save(streams, false)
 	if len(store.saves) != 1 || len(store.saves[0]) != 2 || store.saves[0][0].Text != "a\n" {
 		t.Fatalf("saves = %+v, want one with both streams, and none when nothing is new", store.saves)
 	}
-	one.Write([]byte("b\n"))
+	one.Write([]byte("\n"))
 	one.Write([]byte("end"))
 	one.close()
 	if last := store.saves[1][0]; last.Text != "bb\nend" || last.Seq != 2 {
@@ -60,6 +61,21 @@ func TestLiveLogsSaveAllStreamsTogetherAndFullLinesOnly(t *testing.T) {
 	one.Write([]byte("late\n"))
 	if _, open := logs.streams[one]; open || len(store.saves) != 2 {
 		t.Fatal("a closed stream is still saved")
+	}
+}
+
+func TestALineTheCommandWaitsAtIsSaved(t *testing.T) {
+	store := &liveStore{}
+	logs := newTestLiveLogs(store, nil)
+	stream := logs.open("run", "stage", "p")
+	stream.Write([]byte("installing\nContinue? [y/N] "))
+	for range 4 {
+		logs.save([]*liveLog{stream}, false)
+	}
+	stream.Write([]byte("y\n"))
+	stream.close()
+	if len(store.saves) != 3 || store.saves[1][0].Text != "Continue? [y/N] " || store.text() != "installing\nContinue? [y/N] y\n" {
+		t.Fatalf("saves = %+v", store.saves)
 	}
 }
 
