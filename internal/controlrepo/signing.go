@@ -84,6 +84,6 @@ func (r *Repository) SignerImageLocation(context.Context) (imagename.Location, e
 	if err != nil {
 		return imagename.Location{}, err
 	}
-	prefix, layout, err := registry.Images.resolve()
+	prefix, layout, err := r.imageNames(registry.Images)
 	return imagename.Location{Prefix: prefix, Layout: layout, RepositoryPath: signerImages}, err
 }

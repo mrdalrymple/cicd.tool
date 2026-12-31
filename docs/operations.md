@@ -66,6 +66,7 @@ cicd -w C:\cicd-local serve
 
 - **Stages** run in this machine's Docker, also when `execution_backend` says otherwise.
 - **Nothing is written to shared systems:** images are not pushed, and the control repo is not changed. `repo add` tells you what to edit instead.
+- **Image names** leave out the registry host of `images.prefix`: with `registry.example.com/ci`, images are named `ci/...` here.
 - **What a pipeline does itself is not limited:** a stage whose own steps upload or deploy something still does so, if it has the secrets for it.
 - **The control repo** can be a folder (`--control-repo`), which is used as it is, so you can try a change before you commit it. A repository you add there is listed after the next [regular check](#webhooks-and-polling) or a restart. With `--control-repo-url` it is cloned and synced as usual.
 - **New pushes** are not built; build from the UI or with `run`. `serve --auto-build` builds them. Release tags release nothing, but `promote` works.
@@ -216,7 +217,7 @@ Together these give `ghcr.io/acme/ci/tools/greet/toolchain:linux-amd64-6f02c1e39
 - **Separators:** `flat` and `single` use `_` between parts. A `_` in a repository or Dockerfile name is written `-`, and `image_path` and `container.name` must not contain `_` or `--`.
 - **Changing** `prefix`, `layout`, or a name renames images, so each is built once more.
 
-Without `images.push`, a host in `prefix` only affects the name, and images stay in the local Docker engine. Before pushing any to Docker Hub, check your account's default repository privacy.
+Without `images.push`, a host in `prefix` only affects the name, and images stay in the local Docker engine. [Local mode](#local-mode) leaves the host out of the name. Before pushing any to Docker Hub, check your account's default repository privacy.
 
 `cicd run` and the build worker need the control repo configured in order to name images.
 

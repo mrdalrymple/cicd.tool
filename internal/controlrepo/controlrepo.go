@@ -160,7 +160,7 @@ func containsURL(urls []string, candidate string) bool {
 // Options limit what is done with a control repo.
 type Options struct {
 	// Local is local mode: images are not pushed to the registry the control
-	// repo names, and the control repo itself is never committed to or pushed.
+	// repo names, nor named after it, and the control repo itself is never committed to or pushed.
 	Local bool
 	// AsIs reads the checkout with whatever it holds, uncommitted changes
 	// included: Sync leaves it alone.

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"app/internal/imagename"
 )
 
 // limited reads the same registry with options. writeRegistry's folder is not a
@@ -22,6 +24,36 @@ func TestLocalModePushesNoImages(t *testing.T) {
 	}
 	if settings, err := local.ImageArguments(context.Background()); err != nil || len(settings.For([]byte("FROM x\nARG A\n")).All()) != 1 {
 		t.Errorf("local mode lost the build arguments: %v", err)
+	}
+}
+
+func TestLocalModeNamesImagesWithoutTheRegistry(t *testing.T) {
+	const url = "https://github.com/acme/app"
+	for _, test := range []struct{ images, shared, local, signer string }{
+		{"prefix: homebase:5000/ci", "homebase:5000/ci/acme/app/linux:latest", "ci/acme/app/linux:latest", "ci/signers/linux:latest"},
+		{"prefix: homebase:5000", "homebase:5000/acme/app/linux:latest", imagename.DefaultPrefix + "/acme/app/linux:latest", imagename.DefaultPrefix + "/signers/linux:latest"},
+		{"prefix: acme/ci", "acme/ci/acme/app/linux:latest", "acme/ci/acme/app/linux:latest", "acme/ci/signers/linux:latest"},
+		// The layout stays the one that suits Docker Hub.
+		{"prefix: docker.io/team", "team/acme_app_linux:latest", "team/acme_app_linux:latest", "team/signers_linux:latest"},
+		{"prefix: ghcr.io/acme/ci, layout: single", "ghcr.io/acme/ci:acme_app_linux-latest", "acme/ci:acme_app_linux-latest", "acme/ci:signers_linux-latest"},
+	} {
+		repo := writeRegistry(t, "images: {"+test.images+"}\nrepositories:\n  - url: "+url+"\n")
+		local := limited(repo, Options{Local: true})
+		check := func(location imagename.Location, err error, want string) {
+			t.Helper()
+			if err != nil {
+				t.Fatalf("%s: %v", test.images, err)
+			}
+			if got, err := location.Latest("linux", ""); err != nil || got != want {
+				t.Errorf("%s: image = %q, %v; want %q", test.images, got, err, want)
+			}
+		}
+		location, err := repo.ImageLocation(context.Background(), url)
+		check(location, err, test.shared)
+		location, err = local.ImageLocation(context.Background(), url)
+		check(location, err, test.local)
+		location, err = local.SignerImageLocation(context.Background())
+		check(location, err, test.signer)
 	}
 }
 

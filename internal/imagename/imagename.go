@@ -283,6 +283,19 @@ type Push struct {
 	Store, Credential string
 }
 
+// WithoutHost removes the registry host from a prefix, for images that never
+// leave the local engine. A prefix that is only a host becomes DefaultPrefix.
+func WithoutHost(prefix string) string {
+	first, rest, _ := strings.Cut(prefix, "/")
+	if !isHost(first) {
+		return prefix
+	}
+	if rest == "" {
+		return DefaultPrefix
+	}
+	return rest
+}
+
 // RegistryHost returns the registry host a prefix names. It must be written
 // out: a prefix like "acme/ci" would send images to Docker Hub by default, and
 // nothing here pushes anywhere the control repo did not name.

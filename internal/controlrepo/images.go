@@ -67,6 +67,17 @@ func (i Images) resolve() (string, imagename.Layout, error) {
 	return prefix, layout, err
 }
 
+// imageNames returns the prefix and layout that images are named with. Local
+// mode leaves out the registry host, which would name a server that is not
+// used; the layout is still the one the whole prefix gives.
+func (r *Repository) imageNames(images Images) (string, imagename.Layout, error) {
+	prefix, layout, err := images.resolve()
+	if err == nil && r.options.Local {
+		prefix = imagename.WithoutHost(prefix)
+	}
+	return prefix, layout, err
+}
+
 func (i Images) arguments() (imageargs.Settings, error) {
 	settings, err := imageargs.New(i.BaseRegistries, i.BuildArgs)
 	if err != nil {
@@ -104,7 +115,7 @@ func (r *Repository) ImageLocation(_ context.Context, repositoryURL string) (ima
 	if err != nil {
 		return none, err
 	}
-	prefix, layout, err := registry.Images.resolve()
+	prefix, layout, err := r.imageNames(registry.Images)
 	if err != nil {
 		return none, err
 	}
