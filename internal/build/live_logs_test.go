@@ -114,6 +114,20 @@ func TestLiveLogsRetryTheSameChunkAndReportOnce(t *testing.T) {
 	}
 }
 
+func TestAClosedLiveLogIsNotSavedAfterTheStage(t *testing.T) {
+	store := &liveStore{err: errors.New("locked")}
+	logs := newTestLiveLogs(store, nil)
+	stream := logs.open("run", "stage", "p")
+	stream.Write([]byte("a\n"))
+	stream.close()
+	store.err = nil
+	// The interval may have listed the stream just before it was closed.
+	logs.save([]*liveLog{stream}, false)
+	if len(store.saves) != 1 {
+		t.Fatalf("saves = %+v, want only the failed one", store.saves)
+	}
+}
+
 func TestLiveLogsBoundWhatTheyKeep(t *testing.T) {
 	store := &liveStore{}
 	logs := newTestLiveLogs(store, nil)

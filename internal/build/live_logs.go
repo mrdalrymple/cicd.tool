@@ -170,7 +170,7 @@ func (s *liveLog) Write(text []byte) (int, error) {
 	return len(text), nil
 }
 
-// close saves the rest. No more is saved once it returns, so that saving the
+// close saves the rest, trying once. No more is saved once it returns, so that saving the
 // stage afterwards leaves nothing behind.
 func (s *liveLog) close() {
 	if s == nil {
@@ -184,7 +184,7 @@ func (s *liveLog) close() {
 	defer s.logs.saving.Unlock()
 	s.logs.mu.Lock()
 	defer s.logs.mu.Unlock()
-	s.pending = nil
+	s.pending, s.unsaved = nil, nil
 }
 
 // cut makes the next chunk of what was written, up to the last full line.
