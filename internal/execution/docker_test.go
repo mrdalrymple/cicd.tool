@@ -568,6 +568,17 @@ func TestTheDistroOfADiscoveredEngineIsFound(t *testing.T) {
 	}
 }
 
+func TestOnlyWindowsImagesAreKeptOffBuildKit(t *testing.T) {
+	if env := builderEnv("windows/amd64"); len(env) != 1 || env[0] != "DOCKER_BUILDKIT=0" {
+		t.Errorf("windows: %q", env)
+	}
+	for _, platform := range []string{"", "linux/amd64", "linux/arm64"} {
+		if env := builderEnv(platform); len(env) != 0 {
+			t.Errorf("%q: %q", platform, env)
+		}
+	}
+}
+
 func TestDockerPlatformRoutesBuildAndWindowsCommandsToConfiguredContext(t *testing.T) {
 	var commands []string
 	docker := &DockerCLI{

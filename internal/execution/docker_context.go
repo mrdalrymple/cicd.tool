@@ -112,11 +112,22 @@ func (d dockerPlatform) Build(ctx context.Context, contextDir, dockerfile, image
 		command = append(command, "--build-arg", name+"="+args[name])
 	}
 	command = append(command, "--file", dockerfile, contextDir)
-	output, err := d.cli.runForPlatformWith(ctx, d.platform, runOptions{live: live}, command...)
+	output, err := d.cli.runForPlatformWith(ctx, d.platform, runOptions{env: builderEnv(d.platform), live: live}, command...)
 	if err != nil {
 		return string(output), fmt.Errorf("docker build: %w", err)
 	}
 	return string(output), nil
+}
+
+// builderEnv keeps Windows images on Docker's legacy builder, whatever the
+// environment says. BuildKit is only experimental for Windows containers, and
+// has been seen to crash a Windows engine. Linux needs nothing: Docker uses
+// BuildKit there by itself, and warns in the build's output if Buildx is missing.
+func builderEnv(platform string) []string {
+	if strings.HasPrefix(platform, "windows/") {
+		return []string{"DOCKER_BUILDKIT=0"}
+	}
+	return nil
 }
 
 func (d dockerPlatform) Tag(ctx context.Context, image, reference string) error {
