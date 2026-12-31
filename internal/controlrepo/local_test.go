@@ -78,3 +78,19 @@ func TestIgnoredImageSettingsAreLeftOut(t *testing.T) {
 		t.Errorf("arguments: all %d, without registries %d, without both %d", all, noBase, neither)
 	}
 }
+
+func TestAFolderOnABranchThatIsNotPushedHasNoDefinitionPages(t *testing.T) {
+	_, path := newControlRepo(t)
+	runGit(t, path, "checkout", "-q", "-b", "try-it")
+	const url = "https://example.com/a/b"
+	if err := os.WriteFile(filepath.Join(path, RegistryPath), []byte("repositories: [{url: '"+url+"'}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := OpenWith(path, Options{Local: true, AsIs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link, err := repo.DefinitionURL(context.Background(), url); link != "" || err != nil {
+		t.Errorf("DefinitionURL = %q, %v", link, err)
+	}
+}

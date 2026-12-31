@@ -69,6 +69,11 @@ func (r *Repository) readDefinitions(ctx context.Context, d *definitions) error 
 		return nil
 	}
 	output, err := r.run(ctx, "rev-parse", "--verify", "@{upstream}")
+	if err != nil && r.options.AsIs {
+		// Such a folder may be on a branch that was never pushed.
+		d.sha = ""
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("find the control repo's last fetched commit: %w", err)
 	}
