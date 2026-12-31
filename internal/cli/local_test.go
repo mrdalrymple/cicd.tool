@@ -208,3 +208,37 @@ func TestLocalModeNamesTheBackendItReplaces(t *testing.T) {
 		t.Errorf("lines = %s", lines)
 	}
 }
+
+func TestOnlyALocalWorkspaceWithoutAnEngineRemembersTheOneFound(t *testing.T) {
+	for _, test := range []struct {
+		file, env string
+		saves     bool
+	}{
+		{"local: true\n", "", true},
+		{"local: true\n", "false", false},
+		{"queue_size: 5\n", "true", false},
+		{"queue_size: 5\n", "", false},
+		{"local: true\ndocker: {contexts: {linux: chosen}}\n", "", false},
+		{"local: true\ndocker: {wsl_distro: Chosen}\n", "", false},
+	} {
+		workspace := t.TempDir()
+		if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte(test.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(workspace, "", testEnv(map[string]string{product.EnvLocal: test.env}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		save := rememberEngine(cfg, func(string) {})
+		if (save != nil) != test.saves {
+			t.Errorf("file %q, env %q: saves = %v", test.file, test.env, save != nil)
+		}
+		if save == nil {
+			continue
+		}
+		save("mine", "Work")
+		if cfg, err = config.Load(workspace, "", nil); err != nil || !cfg.Local || cfg.Docker.Contexts["linux"] != "mine" || cfg.Docker.WSLDistro != "Work" {
+			t.Errorf("saved %+v, %v", cfg.Docker, err)
+		}
+	}
+}

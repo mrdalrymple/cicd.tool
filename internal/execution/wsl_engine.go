@@ -59,6 +59,9 @@ func (d *DockerCLI) findDistro(ctx context.Context, engine dockerEngineContext, 
 	d.distros[engine.host] = found
 	if found.distro != "" {
 		d.notice(fmt.Sprintf("Docker context %q is the engine in WSL distro %q.", engine.name, found.distro))
+		if d.OnDistroFound != nil {
+			d.OnDistroFound(engine.name, found.distro)
+		}
 	}
 	return found.distro
 }

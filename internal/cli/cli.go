@@ -1055,6 +1055,7 @@ func newExecutionBackend(cfg config.Config, onDockerStart func(), buildWaiting f
 	docker.OnStart = onDockerStart
 	docker.BuildWaiting = buildWaiting
 	docker.OnNotice = onNotice
+	docker.OnDistroFound = rememberEngine(cfg, onNotice)
 	if cfg.ExecutionBackend == config.ExecutionKubernetes {
 		return &execution.Cluster{
 			Images: docker,

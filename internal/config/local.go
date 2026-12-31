@@ -136,6 +136,20 @@ func (c Config) RememberControlRepo() error {
 	})
 }
 
+// RememberLinuxEngine saves the Docker context and WSL distro of the Linux
+// engine that was found, unless config.yaml names either.
+func RememberLinuxEngine(workspace, contextName, distro string) error {
+	return change(workspace, func(saved *Config) {
+		if saved.Docker.Contexts["linux"] != "" || saved.Docker.WSLDistro != "" {
+			return
+		}
+		if saved.Docker.Contexts == nil {
+			saved.Docker.Contexts = make(map[string]string)
+		}
+		saved.Docker.Contexts["linux"], saved.Docker.WSLDistro = contextName, distro
+	})
+}
+
 // change edits config.yaml. It reads the file itself rather than a loaded
 // Config, so no flag or environment value is written.
 func change(workspace string, edit func(*Config)) error {

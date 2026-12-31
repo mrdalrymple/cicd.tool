@@ -480,6 +480,18 @@ func TestAnEngineIsChosenWhenSeveralWork(t *testing.T) {
 	}
 }
 
+func TestContextsThatDoNotAnswerAreNamed(t *testing.T) {
+	contexts := map[string]*fakeContext{
+		"desktop": {host: "npipe:////./pipe/w", os: "windows"},
+		"mine":    {host: "tcp://127.0.0.1:2375"},
+	}
+	docker := &DockerCLI{goos: "windows", runCommand: fakeContexts("desktop", contexts)}
+	err := docker.ForPlatform("linux/amd64").CheckBuildReadiness(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `"mine"`) || !strings.Contains(err.Error(), "docker.wsl_distro") {
+		t.Fatalf("error = %v; it should name the stopped context and the settings that help", err)
+	}
+}
+
 func TestADiscoveredEngineThatStopsIsReplacedByOneThatWorks(t *testing.T) {
 	contexts := map[string]*fakeContext{
 		"a": {host: "npipe:////./pipe/a", os: "linux"},
@@ -505,8 +517,9 @@ func TestTheDistroOfADiscoveredEngineIsFound(t *testing.T) {
 		"desktop": {host: "npipe:////./pipe/w", os: "windows"},
 		"mine":    {host: "tcp://127.0.0.1:2375", os: "linux", id: "id-2", system: "Ubuntu"},
 	}
-	var held, asked []string
+	var held, asked, told []string
 	docker := &DockerCLI{goos: "windows", runCommand: fakeContexts("desktop", contexts),
+		OnDistroFound: func(contextName, distro string) { told = append(told, contextName+" in "+distro) },
 		wslCommand: func(_ context.Context, args ...string) (string, error) {
 			if args[0] == "--list" {
 				return "docker-desktop\r\nOther\r\nWork\r\n", nil
@@ -527,6 +540,9 @@ func TestTheDistroOfADiscoveredEngineIsFound(t *testing.T) {
 	}
 	if strings.Join(held, ",") != "Work" || strings.Join(asked, ",") != "Other,Work" {
 		t.Fatalf("held %q after asking %q; want Work held once, each distro asked once, and never Docker Desktop's", held, asked)
+	}
+	if strings.Join(told, ",") != "mine in Work" {
+		t.Errorf("told of %q, want the engine once", told)
 	}
 	linux := docker.ForPlatform("linux/amd64").(dockerPlatform)
 	if mount, err := linux.bindMount(context.Background(), t.TempDir(), "/workspace"); err != nil || !strings.Contains(mount, "source=/mnt/Work") {

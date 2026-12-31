@@ -71,6 +71,7 @@ cicd -w C:\cicd-local serve
 - **New pushes** are not built; build from the UI or with `run`. `serve --auto-build` builds them. Release tags release nothing, but `promote` works.
 - **Secrets** are your own: the server starts without them, and a stage that needs one fails and names it. Set it with `secret set`. Git uses your own login when `internal_credentials.git_read` has no value here.
 - **Remembered:** a new workspace saves `local: true`, so only the first command needs `--local`. On a workspace that is not local, `--local` applies to that command and saves nothing. `CICD_LOCAL` does the same as the flag, and `--local=false` turns the mode off for one command.
+- **Your Linux engine in WSL is remembered:** the first time a build or `serve` finds it running, a local workspace saves `docker.contexts.linux` and `docker.wsl_distro`, so that it can be started again after WSL stops it. If it is off the first time, start it once, or run `setup docker`: a stopped engine cannot say what it is.
 - **Not together with shared stores:** `database_url`, or a `package_store` outside the workspace, is an error.
 
 Base registries and the image proxy still apply. If this machine cannot reach them, ignore them in `config.yaml`:

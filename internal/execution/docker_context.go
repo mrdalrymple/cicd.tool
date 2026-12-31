@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -585,6 +586,7 @@ func (d *DockerCLI) discover(ctx context.Context, targetOS string) (dockerEngine
 
 	var currentUnavailable *dockerEngineContext
 	var currentOS string
+	var silent []string
 	for _, name := range names {
 		engine, inspectErr := d.inspectContext(ctx, name)
 		if inspectErr != nil || !isLocalDockerEndpoint(engine.host) {
@@ -601,6 +603,9 @@ func (d *DockerCLI) discover(ctx context.Context, targetOS string) (dockerEngine
 			}
 			return engine, nil
 		}
+		if probeErr != nil {
+			silent = append(silent, strconv.Quote(name))
+		}
 		if isCurrent {
 			if probeErr != nil {
 				currentUnavailable = &engine
@@ -612,12 +617,20 @@ func (d *DockerCLI) discover(ctx context.Context, targetOS string) (dockerEngine
 	if currentUnavailable != nil {
 		return *currentUnavailable, nil
 	}
+	hint := d.hintSuffix(targetOS)
+	if len(silent) > 0 {
+		hint += fmt.Sprintf("\nThese Docker contexts did not answer, and a stopped engine cannot say what it serves: %s. If one of them is your %s engine, start it, or name it in docker.contexts.%s",
+			strings.Join(silent, ", "), targetOS, targetOS)
+		if targetOS == "linux" && d.hostOS() == "windows" {
+			hint += " (and its WSL distro, if it runs in one, in docker.wsl_distro) so that it is started when needed"
+		}
+	}
 	if currentOS != "" {
 		return dockerEngineContext{}, fmt.Errorf("no reachable Docker context serves %s containers; current context %q serves %s; configure docker.contexts.%s or start a separate %s daemon%s",
-			targetOS, current, currentOS, targetOS, targetOS, d.hintSuffix(targetOS))
+			targetOS, current, currentOS, targetOS, targetOS, hint)
 	}
 	return dockerEngineContext{}, fmt.Errorf("no reachable Docker context serves %s containers; configure docker.contexts.%s or start a local %s daemon%s",
-		targetOS, targetOS, targetOS, d.hintSuffix(targetOS))
+		targetOS, targetOS, targetOS, hint)
 }
 
 func (d *DockerCLI) cacheResolvedContext(targetOS string, engine dockerEngineContext) dockerEngineContext {

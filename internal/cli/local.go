@@ -107,6 +107,22 @@ func prepareLocalControlRepo(cfg config.Config, checkout func() error) error {
 	return cfg.RememberControlRepo()
 }
 
+// rememberEngine returns what saves the Linux engine found in WSL to a local
+// workspace, or nil when it is not to be saved. WSL stops an idle distro, and
+// the engine can only be started again by someone who knows which one it is.
+func rememberEngine(cfg config.Config, notice func(string)) func(contextName, distro string) {
+	if !cfg.SavedLocal || !cfg.Local || cfg.Docker.Contexts["linux"] != "" || cfg.Docker.WSLDistro != "" {
+		return nil
+	}
+	return func(contextName, distro string) {
+		if err := config.RememberLinuxEngine(cfg.Workspace, contextName, distro); err != nil {
+			notice(fmt.Sprintf("Could not save which Docker engine was found, so it may not be started again after it stops: %v", err))
+			return
+		}
+		notice("Saved both in config.yaml, so that the engine can be started again after it stops.")
+	}
+}
+
 // localRegisterError says how to add a repository without the tool, which does
 // not change a control repo in local mode.
 func localRegisterError(cfg config.Config, repositoryURL string) error {
