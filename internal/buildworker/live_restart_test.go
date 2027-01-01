@@ -223,9 +223,6 @@ func TestLiveRestartDuringAStage(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			workspace := t.TempDir()
-			if err := localdata.Initialize(ctx, filepath.Join(workspace, localdata.DatabaseFile), filepath.Join(workspace, "artifacts")); err != nil {
-				t.Fatal(err)
-			}
 			store := openLiveStore(t, workspace)
 			defer store.Close()
 			if err := store.SaveRepository(ctx, liveRepository); err != nil {

@@ -13,9 +13,6 @@ import (
 func openAuditStore(t *testing.T) *Store {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), DatabaseFile)
-	if err := Initialize(context.Background(), path, t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
 	store, err := OpenStore(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)

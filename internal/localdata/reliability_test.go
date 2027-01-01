@@ -13,9 +13,6 @@ func openReliabilityStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
-	if err := Initialize(ctx, databasePath, filepath.Join(t.TempDir(), "artifacts")); err != nil {
-		t.Fatal(err)
-	}
 	store, err := OpenStore(ctx, databasePath)
 	if err != nil {
 		t.Fatal(err)

@@ -652,9 +652,8 @@ func openStore(workspacePath string) (*localdata.Store, string, error) {
 		return nil, "", fmt.Errorf("create workspace: %w", err)
 	}
 	databasePath := filepath.Join(workspace, localdata.DatabaseFile)
-	artifactDir := filepath.Join(workspace, "artifacts")
-	if err := localdata.Initialize(context.Background(), databasePath, artifactDir); err != nil {
-		return nil, "", err
+	if err := os.MkdirAll(filepath.Join(workspace, "artifacts"), 0o700); err != nil {
+		return nil, "", fmt.Errorf("create artifact directory: %w", err)
 	}
 	store, err := localdata.OpenStore(context.Background(), databasePath)
 	if err != nil {

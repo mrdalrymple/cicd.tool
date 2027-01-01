@@ -2,7 +2,6 @@ package localdata
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,9 +17,6 @@ import (
 func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
-	if err := Initialize(ctx, databasePath, filepath.Join(t.TempDir(), "artifacts")); err != nil {
-		t.Fatal(err)
-	}
 	store, err := OpenStore(ctx, databasePath)
 	if err != nil {
 		t.Fatal(err)
@@ -85,40 +81,6 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 	second, err := store.ClaimDelivery(ctx, "delivery-1")
 	if err != nil || second {
 		t.Fatalf("duplicate delivery claim=%v err=%v", second, err)
-	}
-}
-
-func TestStoreMigratesExistingStageRowsWithEmptyPhases(t *testing.T) {
-	ctx := context.Background()
-	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
-	db, err := sql.Open("sqlite", databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE stage_runs (
-		run_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL,
-		started_at TEXT NOT NULL, finished_at TEXT NOT NULL, error TEXT NOT NULL,
-		output_hash TEXT NOT NULL, PRIMARY KEY (run_id, name)
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO stage_runs
-		(run_id,name,status,started_at,finished_at,error,output_hash)
-		VALUES ('legacy-run','build','succeeded','2026-01-01T00:00:00Z','','','')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	store, err := OpenStore(ctx, databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	stages, err := store.Stages(ctx, "legacy-run")
-	if err != nil || len(stages) != 1 || len(stages[0].Phases) != 0 {
-		t.Fatalf("migrated stages = %#v, err=%v; want legacy stage with no phases", stages, err)
 	}
 }
 
@@ -454,33 +416,11 @@ func TestPackageConsumersCountsEachBuildOnce(t *testing.T) {
 
 func TestPackageIndexKeepsLabelSetsApart(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), DatabaseFile)
-	store, err := OpenStore(ctx, path)
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// As a version from before label sets and profiles left it.
-	for _, statement := range []string{
-		`DROP TABLE package_set_labels`,
-		`CREATE TABLE package_labels (package TEXT NOT NULL, label TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (package, label))`,
-		`ALTER TABLE run_packages DROP COLUMN profile`,
-		`INSERT INTO run_packages VALUES ('old','published','','acme/lib','1.0','digest','commit','repository','old')`,
-	} {
-		if _, err := store.db.ExecContext(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if store, err = OpenStore(ctx, path); err != nil {
-		t.Fatal(err)
-	}
 	defer store.Close()
-	records, err := store.RunPackages(ctx, "old")
-	if err != nil || len(records) != 1 || records[0].Profile != packagestore.ProfileNone {
-		t.Fatalf("earlier record = %+v, %v; want it unsigned", records, err)
-	}
 	pkg := packagestore.Package{Name: "acme/lib", Owner: "repository", Labels: []packagestore.Label{
 		{Name: "1.0", Entry: "ordinary"}, {Set: "production", Name: "1.0", Entry: "promoted"},
 	}}
@@ -499,9 +439,6 @@ func TestPackageIndexKeepsLabelSetsApart(t *testing.T) {
 func TestOutcomesFindsFinishedBuildsOfAnIdentity(t *testing.T) {
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
-	if err := Initialize(ctx, databasePath, filepath.Join(t.TempDir(), "artifacts")); err != nil {
-		t.Fatal(err)
-	}
 	store, err := OpenStore(ctx, databasePath)
 	if err != nil {
 		t.Fatal(err)
@@ -554,9 +491,6 @@ func TestOutcomesFindsFinishedBuildsOfAnIdentity(t *testing.T) {
 func TestFailuresAreStoredAndLinkedToTheRunThatPassed(t *testing.T) {
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), DatabaseFile)
-	if err := Initialize(ctx, databasePath, filepath.Join(t.TempDir(), "artifacts")); err != nil {
-		t.Fatal(err)
-	}
 	store, err := OpenStore(ctx, databasePath)
 	if err != nil {
 		t.Fatal(err)

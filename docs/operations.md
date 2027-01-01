@@ -1049,6 +1049,10 @@ Active runs are preserved and cannot be deleted individually.
 
 For local development, `.\clean.ps1` clears the local dev workspace (`.dev\local`) with no prompt, and with `-Kubernetes` the other one (`.dev\kubernetes`). It currently clears all completed runs; `.\clean.ps1 builds` selects just that target and `.\clean.ps1 -Prompt` asks for confirmation first. Run `.\build.ps1` beforehand so `.dev\bin\cicd.exe` exists.
 
+### When the database is from another version
+
+Until the first release, a new version may not be able to use an existing `data.db`. Every command that needs it then stops with an error that says so, and leaves the file alone. Stop everything that uses the workspace, delete `<workspace>/data.db`, and start again. Build history, the queue, the reliability summary and the audit trail start empty. Packages, credentials and settings are stored elsewhere and stay; the package index is filled again. Stage outputs of the forgotten runs stay in `<workspace>/artifacts/`, where nothing will clean them up, so delete what is in that directory too.
+
 ## Operational information
 
 The Status tab (`serve status`, at `/status`) gives an out-of-the-box view of the running server:
