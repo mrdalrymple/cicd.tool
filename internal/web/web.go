@@ -33,6 +33,9 @@ type Store interface {
 
 type RepositoryGit interface {
 	Commits(context.Context, string, string) ([]build.Commit, error)
+	// CommitMessage returns the first line of a commit's message, and whether
+	// the commit is known here.
+	CommitMessage(ctx context.Context, repositoryURL, commit string) (string, bool, error)
 	Tags(ctx context.Context, repositoryURL string) ([]release.GitTag, error)
 	Refresh(ctx context.Context, repositoryURL string) (build.Repository, error)
 }

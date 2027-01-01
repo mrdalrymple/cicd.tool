@@ -14,6 +14,11 @@ type buildDetail struct {
 	Run       build.Run        `json:"run"`
 	Stages    []build.StageRun `json:"stages"`
 	CommitURL string           `json:"commit_url"`
+	// CommitMessage is the first line of the commit's message, or "" when this
+	// server has no copy of the commit. CommitMessageError says why it could
+	// not be read.
+	CommitMessage      string `json:"commit_message,omitempty"`
+	CommitMessageError string `json:"commit_message_error,omitempty"`
 	// LinkError says why commit links are missing, if configuration is why.
 	LinkError string `json:"link_error,omitempty"`
 	// Inbox is what the build consumed and Outbox what it published.
@@ -46,6 +51,19 @@ type packageUse struct {
 	CommitURL      string `json:"commit_url"`
 	ProducerRunID  string `json:"producer_run_id"`
 	ProducerExists bool   `json:"producer_exists"`
+}
+
+// commitMessage returns a commit's message for a page, or why it is missing if
+// something is wrong. A build is shown either way.
+func (h Handler) commitMessage(ctx context.Context, repositoryURL, commit string) (message, problem string) {
+	if h.Git == nil || repositoryURL == "" {
+		return "", ""
+	}
+	message, _, err := h.Git.CommitMessage(ctx, repositoryURL, commit)
+	if err != nil {
+		return "", err.Error()
+	}
+	return message, ""
 }
 
 func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL string) (buildDetail, error) {

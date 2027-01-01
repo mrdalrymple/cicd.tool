@@ -34,7 +34,13 @@ type Git struct {
 	Authorization func(repositoryURL string) (username, password string, ok bool, err error)
 	// Activity is told of clones and fetches; nil is not.
 	Activity *activity.Log
+
+	messagesMu sync.Mutex
+	messages   map[string]string // first lines of commit messages, by commit
 }
+
+// maxMessages bounds the commit messages kept in memory.
+const maxMessages = 10000
 
 var mirrorLocks sync.Map
 
@@ -404,6 +410,40 @@ func (g *Git) Commits(ctx context.Context, repositoryURL, branch string) ([]buil
 		})
 	}
 	return commits, nil
+}
+
+// CommitMessage returns the first line of a commit's message, or found=false
+// when the local copy does not have the commit. It is cheap to ask again, since
+// a commit never changes, and it does not wait for a clone or fetch to end.
+func (g *Git) CommitMessage(ctx context.Context, repositoryURL, commit string) (message string, found bool, err error) {
+	g.messagesMu.Lock()
+	message, found = g.messages[commit]
+	g.messagesMu.Unlock()
+	if found {
+		return message, true, nil
+	}
+	mirror, err := g.mirrorPath(repositoryURL)
+	if err != nil {
+		return "", false, err
+	}
+	if exists, err := mirrorExists(mirror); err != nil || !exists {
+		return "", false, err
+	}
+	if _, err := g.command(ctx, "--git-dir", mirror, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		return "", false, ctx.Err()
+	}
+	output, err := g.command(ctx, "--git-dir", mirror, "log", "--max-count=1", "--format=%s", commit+"^{commit}", "--")
+	if err != nil {
+		return "", false, fmt.Errorf("read the message of commit %q: %w: %s", commit, err, strings.TrimSpace(string(output)))
+	}
+	message = strings.TrimSpace(string(output))
+	g.messagesMu.Lock()
+	defer g.messagesMu.Unlock()
+	if g.messages == nil || len(g.messages) >= maxMessages {
+		g.messages = make(map[string]string)
+	}
+	g.messages[commit] = message
+	return message, true, nil
 }
 
 func (g *Git) Checkout(ctx context.Context, repositoryURL, commit, destination string) error {

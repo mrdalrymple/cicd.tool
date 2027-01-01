@@ -8,24 +8,32 @@ button,input{font:inherit}
 .build-icon-queued{color:#777}
 .build-icon-interrupted{color:#57606a}
 .metadata{color:#555;font-size:.85rem}
-.source-link{display:inline-flex;margin-left:.35rem;vertical-align:text-bottom;color:#2463a6}
-.source-link svg{width:1rem;height:1rem}
+.source-link{white-space:nowrap}
+.source-link svg{width:1em;height:1em;margin-left:.3em;vertical-align:-.1em}
 article{border:1px solid #ddd;border-radius:.35rem;padding:.75rem;margin:.75rem 0}
 .stage-phase-error,.build-error{color:#a00}
-.build-stages{display:grid;grid-template-columns:14rem minmax(0,1fr);gap:1rem;border-top:1px solid #ddd;padding-top:.75rem}
+.build-stages{display:grid;grid-template-columns:14rem minmax(0,1fr);gap:1rem;border-top:1px solid #ddd;margin-top:1rem;padding-top:.75rem}
 .build-stages[hidden]{display:none}
 .stage-list{display:flex;flex-direction:column;gap:.35rem;margin:0;padding:0;list-style:none}
 .stage-select{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;width:100%;padding:.5rem;text-align:left;overflow-wrap:anywhere;border:1px solid transparent;border-radius:.25rem;background:none;cursor:pointer}
 .stage-select:hover{background:#f2f6fb}
 article h3,.stage-detail h4{overflow-wrap:anywhere}
-article h3 .build-icon,.stage-detail h4 .build-icon{margin:0 0 0 .4rem;vertical-align:text-bottom}
+.stage-detail h4 .build-icon{margin:0 0 0 .4rem;vertical-align:text-bottom}
 .stage-detail{min-width:0}
 .stage-detail h4{margin:.25rem 0}
 .stage-name{flex:1}
 .stage-times{min-height:1.3em;margin:.25rem 0}
 /* Times keep their width while they count. */
 .step-time{min-width:4rem;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:400}
-.build-result{min-height:1.5em;margin:.5rem 0;overflow-wrap:anywhere}
+.build-commit{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .75rem;margin:.25rem 0 .5rem}
+.build-commit .source-link,.build-commit>code{font-size:1rem;font-weight:400}
+.build-line{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem 1.5rem;margin:.5rem 0}
+.build-id{overflow-wrap:anywhere}
+/* One line whatever it says, so that the end of a build moves nothing. */
+.build-result{display:flex;align-items:center;gap:.35rem;flex:1 1 20rem;min-width:0;white-space:nowrap}
+.build-result .build-icon{margin:0}
+.build-result>span{flex:none}
+.build-result>.build-state{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .build-result .metadata{font-variant-numeric:tabular-nums}
 .step-bar{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem;margin:.5rem 0}
 .step-select{display:inline-flex;align-items:center;gap:.35rem;padding:.35rem .5rem;border:1px solid #ddd;border-radius:.25rem;background:none;cursor:pointer}
@@ -41,7 +49,7 @@ article h3 .build-icon,.stage-detail h4 .build-icon{margin:0 0 0 .4rem;vertical-
 .step-log:empty::before{content:attr(data-note);color:#555;font-family:system-ui,sans-serif}
 .build-card details pre{max-height:24rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
 .build-card .identity{overflow-wrap:anywhere}
-.packages{margin:.75rem 0}
+.packages,.build-links:not(:empty){border-top:1px solid #ddd;margin-top:1rem;padding-top:.75rem}
 .packages h4,.packages>section>p{margin:.25rem 0}
 /* Many packages scroll in place, so that they do not push the stages away. */
 .package-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr));gap:.35rem;max-height:13rem;overflow:auto;margin:0;padding:0;list-style:none}

@@ -103,12 +103,30 @@ func (testRepositoryGit) Commits(context.Context, string, string) ([]build.Commi
 		AuthoredAt: time.Unix(1, 0).UTC()}}, nil
 }
 
+func (testRepositoryGit) CommitMessage(_ context.Context, _, commit string) (string, bool, error) {
+	if commit != strings.Repeat("a", 40) {
+		return "", false, errors.New("unexpected commit " + commit)
+	}
+	return "first", true, nil
+}
+
 func (testRepositoryGit) Refresh(_ context.Context, url string) (build.Repository, error) {
 	return build.Repository{ID: "github:42", URL: url, Branches: []build.Branch{{Name: "fetched", Head: "one"}}}, nil
 }
 
 func (testRepositoryGit) Tags(context.Context, string) ([]release.GitTag, error) {
 	return []release.GitTag{{Name: "v1", Commit: "one"}}, nil
+}
+
+func TestBuildsNameTheirCommit(t *testing.T) {
+	handler := Handler{Store: testStore{}, Git: testRepositoryGit{}, Queue: &testQueue{}}
+	for _, path := range []string{"/api/runs/run-1", "/api/repositories/repo-1/commits/" + strings.Repeat("a", 40) + "/builds"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"commit_message":"first"`) {
+			t.Errorf("%s = %d %s", path, response.Code, response.Body.String())
+		}
+	}
 }
 
 type testQueue struct {

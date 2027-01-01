@@ -248,11 +248,13 @@ func (h Handler) commitBuilds(ctx context.Context, repositoryID, commit string) 
 		}
 	}
 	details := make([]buildDetail, 0, len(runs))
+	message, problem := h.commitMessage(ctx, repository.URL, commit)
 	for _, run := range runs {
 		detail, err := h.buildDetail(ctx, run, repository.URL)
 		if err != nil {
 			return nil, err
 		}
+		detail.CommitMessage, detail.CommitMessageError = message, problem
 		details = append(details, detail)
 	}
 	// Offered even without builds, for the commit about to be built.
@@ -318,6 +320,7 @@ func (h Handler) run(ctx context.Context, id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	detail.CommitMessage, detail.CommitMessageError = h.commitMessage(ctx, registered.URL, runs[0].Commit)
 	return struct {
 		buildDetail
 		Repository *runRepository `json:"repository"`

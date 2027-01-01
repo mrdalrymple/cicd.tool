@@ -8,23 +8,19 @@ function pagePath() {
 function shortSHA(sha) { return sha ? sha.slice(0, 12) : ''; }
 // "sha256:" and the first 12 characters.
 function shortDigest(digest) { return digest.slice(0, 19); }
-// A commit SHA, followed by a link to its source where the host has one.
+// A commit SHA, which links to its source where the host has one.
 function commitReference(sha, url) {
-  const reference = element('span');
   const code = element('code', '', shortSHA(sha));
   code.title = sha;
-  reference.append(code);
-  if (url) {
-    const open = element('a', 'source-link');
-    open.href = url;
-    open.target = '_blank';
-    open.rel = 'noopener noreferrer';
-    open.title = 'Open commit source in new tab';
-    open.setAttribute('aria-label', 'Open commit source in new tab');
-    open.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"></path><path d="M10 14 21 3"></path><path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"></path></svg>';
-    reference.append(open);
-  }
-  return reference;
+  if (!url) return code;
+  const open = element('a', 'source-link');
+  open.href = url;
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  open.title = code.title = 'Open commit ' + sha + ' in new tab';
+  open.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"></path><path d="M10 14 21 3"></path><path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"></path></svg>';
+  open.prepend(code);
+  return open;
 }
 function phaseLabel(name) {
   return ({
@@ -576,7 +572,7 @@ function resultText(run, stages) {
   }
   if (run.Failure) {
     const summary = failureSummary(run.Failure);
-    return run.Status === 'interrupted' ? summary[0].toUpperCase() + summary.slice(1) : 'Failure: ' + summary;
+    return run.Status === 'interrupted' ? summary[0].toUpperCase() + summary.slice(1) : 'Failed: ' + summary;
   }
   return run.Status[0].toUpperCase() + run.Status.slice(1);
 }
@@ -605,7 +601,10 @@ function failureNotes(run) {
   // An interrupted build did not fail, so nothing about it is shown as an error.
   const interrupted = run.Status === 'interrupted';
   const notes = [];
-  if (run.Failure) notes.push(element('p', 'metadata', failureAdvice(run)));
+  if (run.Failure) {
+    // In full here, as the status line may be too short for it.
+    notes.push(element('p', interrupted ? '' : 'build-error', resultText(run, [])), element('p', 'metadata', failureAdvice(run)));
+  }
   if (run.Error && !interrupted) notes.push(element('p', 'build-error', 'Build error: ' + run.Error));
   if (run.Failure && run.Failure.excerpt) {
     const output = element('details');
@@ -626,35 +625,36 @@ function failureNotes(run) {
 // so that they stay where they are.
 function buildCard(id, linkToPage) {
   const card = element('article', 'build-card');
-  const heading = element('h3');
+  const heading = element('h3', 'build-commit');
+  const line = element('div', 'build-line');
+  const name = element('span', 'build-id', 'Build ');
   if (linkToPage) {
-    const link = element('a', '', id);
-    link.href = '__BASE_PATH__/runs/' + encodeURIComponent(id);
+    const link = runLink(id);
     link.title = 'Open this build\'s page';
-    heading.append(link);
+    name.append(link);
   } else {
-    heading.append(id);
+    name.append(id);
   }
   const icon = statusIcon();
-  heading.append(icon);
-  const result = element('p', 'build-result');
-  const resultLabel = element('span');
+  const result = element('span', 'build-result');
+  const resultLabel = element('span', 'build-state');
   const resultTime = element('span', 'metadata');
-  result.append(resultLabel, ' ', resultTime);
-  const source = element('p', 'metadata');
+  result.append(element('strong', '', 'Status:'), icon, resultLabel, resultTime);
+  line.append(name, result);
   const metadata = element('p', 'metadata');
-  const [notes, failure, links] = [element('div'), element('div'), element('div')];
+  const [notes, failure, links] = [element('div'), element('div'), element('div', 'build-links')];
   const [inbox, outbox] = [element('div', 'packages'), element('div', 'packages')];
   const browser = stageBrowser(id);
-  card.append(heading, result, source, metadata, notes, inbox, browser.node, failure, outbox, links);
+  card.append(heading, line, metadata, notes, inbox, browser.node, failure, outbox, links);
   card.update = build => {
     const run = build.run;
     const isRunning = run.Status === 'running';
     setStatusIcon(icon, run.Status);
-    resultLabel.textContent = resultText(run, build.stages);
-    resultLabel.className = run.Status === 'failed' ? 'build-error' : '';
+    resultLabel.textContent = resultLabel.title = resultText(run, build.stages);
+    resultLabel.classList.toggle('build-error', run.Status === 'failed');
     showTime(resultTime, run.StartedAt, run.FinishedAt, isRunning);
-    redraw(source, [run.Commit, build.commit_url], () => ['Commit ', commitReference(run.Commit, build.commit_url)]);
+    redraw(heading, [build.commit_message, run.Commit, build.commit_url], () =>
+      [element('span', '', build.commit_message || 'Commit'), commitReference(run.Commit, build.commit_url)]);
     const times = timing(run.StartedAt, run.FinishedAt);
     metadata.textContent = (run.Version ? 'Version: ' + run.Version + ' | ' : '') + 'Trigger: ' + run.Trigger +
       ' | Attempts: ' + run.Attempts + (times ? ' | ' + times : '');
@@ -664,11 +664,12 @@ function buildCard(id, linkToPage) {
     redraw(inbox, build.inbox, () => [packageSection('Package inbox', build.inbox, true, 'No packages consumed.')]);
     redraw(outbox, [build.outbox, isRunning], () => [packageSection('Package outbox', build.outbox, false,
       isRunning ? 'Nothing published yet.' : 'No packages published.')]);
-    redraw(links, [build.release_tags, run.Commit, build.release_tag_error, build.link_error, run.EffectiveIdentity], () => {
+    redraw(links, [build.release_tags, run.Commit, build.release_tag_error, build.link_error, build.commit_message_error, run.EffectiveIdentity], () => {
       const parts = [];
       if (build.release_tags) parts.push(releaseHint(build));
       if (build.release_tag_error) parts.push(element('p', 'build-error', 'Release tags are unavailable: ' + build.release_tag_error));
       if (build.link_error) parts.push(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
+      if (build.commit_message_error) parts.push(element('p', 'build-error', 'The commit message is unavailable: ' + build.commit_message_error));
       if (run.EffectiveIdentity) parts.push(element('p', 'identity', 'Effective identity: ' + run.EffectiveIdentity));
       return parts;
     });

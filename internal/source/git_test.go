@@ -106,6 +106,16 @@ func TestGitRefreshesMirrorAndChecksOutExactCommit(t *testing.T) {
 		commits[1].SHA != firstCommit || commits[1].Author != "Test" || commits[0].AuthoredAt.IsZero() {
 		t.Fatalf("main branch commits = %#v", commits)
 	}
+	for range 2 { // From Git, then from memory.
+		if message, found, err := git.CommitMessage(context.Background(), remote, firstCommit); message != "first" || !found || err != nil {
+			t.Fatalf("commit message = %q, %v, %v", message, found, err)
+		}
+	}
+	for _, unknown := range []struct{ remote, commit string }{{remote, strings.Repeat("0", 40)}, {remote + "-never-cloned", strings.Repeat("1", 40)}} {
+		if message, found, err := git.CommitMessage(context.Background(), unknown.remote, unknown.commit); message != "" || found || err != nil {
+			t.Fatalf("message of unknown commit = %q, %v, %v", message, found, err)
+		}
+	}
 	if err := git.EnsureCommit(context.Background(), remote, firstCommit); err != nil {
 		t.Fatalf("ensure event commit after branch advanced: %v", err)
 	}
