@@ -67,6 +67,7 @@ func TestActivityIsReadInPages(t *testing.T) {
 	read(activity.Query{Limit: 2, After: 3}, "next 4 more false: four")
 	read(activity.Query{Limit: 9, Component: "git", Instance: "worker"}, "next 4 more false: three four")
 	read(activity.Query{Limit: 9, Repository: "acme/TOOL.git"}, "next 4 more false: two three")
+	read(activity.Query{Limit: 9, Repository: "acme/t__l"}, "next 4 more false:")
 	read(activity.Query{Limit: 9, Problems: true}, "next 4 more false: four")
 	// What a filter leaves out is not asked for again.
 	read(activity.Query{Limit: 9, After: 1, Component: "server"}, "next 4 more false:")

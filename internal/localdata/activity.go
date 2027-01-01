@@ -19,10 +19,14 @@ func (s *Store) SaveActivity(ctx context.Context, events []activity.Event) error
 			if event.Repository != "" {
 				key = repositoryKey(event.Repository)
 			}
+			problem := 0
+			if event.Problem {
+				problem = 1
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO activity
 				(occurred_at,component,instance,problem,repository_url,repository_key,commit_sha,previous_sha,job_id,run_id,message)
 				VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-				storedTime(event.At), event.Component, event.Instance, event.Problem, event.Repository, key,
+				storedTime(event.At), event.Component, event.Instance, problem, event.Repository, key,
 				event.Commit, event.Previous, event.Job, event.Run, event.Message); err != nil {
 				return fmt.Errorf("save activity: %w", err)
 			}
@@ -31,15 +35,19 @@ func (s *Store) SaveActivity(ctx context.Context, events []activity.Event) error
 	})
 }
 
+// likeLiteral makes text match only itself in a LIKE ... ESCAPE '!'.
+var likeLiteral = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
 // Activity returns the events a query selects.
 func (s *Store) Activity(ctx context.Context, query activity.Query) (activity.Page, error) {
 	page := activity.Page{Events: []activity.Event{}}
-	// The newest ID ever given, read first: an event added meanwhile is left
-	// for the next query instead of being skipped by it.
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='activity'),0)`).
-		Scan(&page.Next); err != nil {
+	// The newest ID, read first: an event added meanwhile is left for the next
+	// query instead of being skipped by it.
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM activity`).Scan(&page.Next); err != nil {
 		return activity.Page{}, fmt.Errorf("find the newest activity: %w", err)
 	}
+	// The events the caller has seen may have been removed since.
+	page.Next = max(page.Next, query.After)
 	where, arguments := []string{"id<=?"}, []any{page.Next}
 	restrict := func(condition string, values ...any) {
 		where, arguments = append(where, condition), append(arguments, values...)
@@ -58,7 +66,8 @@ func (s *Store) Activity(ctx context.Context, query activity.Query) (activity.Pa
 		restrict("instance=?", query.Instance)
 	}
 	if query.Repository != "" {
-		restrict("instr(lower(repository_key),lower(?))>0", strings.TrimSuffix(query.Repository, ".git"))
+		restrict(`lower(repository_key) LIKE ? ESCAPE '!'`, "%"+likeLiteral.Replace(
+			strings.ToLower(strings.TrimSuffix(query.Repository, ".git")))+"%")
 	}
 	if query.Problems {
 		restrict("problem=1")

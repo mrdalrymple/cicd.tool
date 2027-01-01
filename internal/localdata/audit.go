@@ -77,7 +77,7 @@ func (s *Store) CredentialLastUsed(ctx context.Context) (map[string]time.Time, e
 		SELECT credential, MAX(at) FROM (
 			SELECT credential, occurred_at AS at FROM credential_events WHERE kind = ?
 			UNION ALL SELECT credential, last_used_at AS at FROM credential_usage
-		) GROUP BY credential`, AuditResolve)
+		) AS used GROUP BY credential`, AuditResolve)
 	if err != nil {
 		return nil, fmt.Errorf("read credential usage: %w", err)
 	}
@@ -150,9 +150,11 @@ func (s *Store) PruneCredentialAudit(ctx context.Context, now time.Time, retenti
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO credential_usage(day, credential, resolves, last_consumer, last_used_at) VALUES (?,?,?,?,?)
 				ON CONFLICT(day, credential) DO UPDATE SET
-					resolves = resolves + excluded.resolves,
-					last_consumer = CASE WHEN excluded.last_used_at >= last_used_at THEN excluded.last_consumer ELSE last_consumer END,
-					last_used_at = CASE WHEN excluded.last_used_at >= last_used_at THEN excluded.last_used_at ELSE last_used_at END`,
+					resolves = credential_usage.resolves + excluded.resolves,
+					last_consumer = CASE WHEN excluded.last_used_at >= credential_usage.last_used_at
+						THEN excluded.last_consumer ELSE credential_usage.last_consumer END,
+					last_used_at = CASE WHEN excluded.last_used_at >= credential_usage.last_used_at
+						THEN excluded.last_used_at ELSE credential_usage.last_used_at END`,
 				key[0], key[1], g.count, g.lastWho, storedTime(g.lastAt)); err != nil {
 				return 0, err
 			}

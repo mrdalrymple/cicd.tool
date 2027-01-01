@@ -470,8 +470,12 @@ func (s *Store) RecentRunStatuses(ctx context.Context, repositoryID string, limi
 // runStatuses reads at most limit of a repository's newest runs; a negative
 // limit reads them all.
 func (s *Store) runStatuses(ctx context.Context, repositoryID string, limit int) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT commit_sha,status FROM runs
-		WHERE repository_id=? AND promotion='' ORDER BY started_at DESC LIMIT ?`, repositoryID, limit)
+	query, arguments := `SELECT commit_sha,status FROM runs
+		WHERE repository_id=? AND promotion='' ORDER BY started_at DESC`, []any{repositoryID}
+	if limit >= 0 {
+		query, arguments = query+` LIMIT ?`, append(arguments, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, query, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("list build statuses for repository %q: %w", repositoryID, err)
 	}

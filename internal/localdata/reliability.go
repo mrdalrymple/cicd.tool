@@ -46,10 +46,13 @@ func (s *Store) RecordRunSummary(ctx context.Context, summary build.RunSummary) 
 			(day, repository_key, stage, kind, phase, step_key, step_command, runs, failures, last_run_id, last_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(day, repository_key, stage, kind, phase, step_key) DO UPDATE SET
-				runs = runs + excluded.runs, failures = failures + excluded.failures,
+				runs = reliability_daily.runs + excluded.runs,
+				failures = reliability_daily.failures + excluded.failures,
 				step_command = excluded.step_command,
-				last_run_id = CASE WHEN excluded.last_at >= last_at THEN excluded.last_run_id ELSE last_run_id END,
-				last_at = MAX(last_at, excluded.last_at)`,
+				last_run_id = CASE WHEN excluded.last_at >= reliability_daily.last_at
+					THEN excluded.last_run_id ELSE reliability_daily.last_run_id END,
+				last_at = CASE WHEN excluded.last_at >= reliability_daily.last_at
+					THEN excluded.last_at ELSE reliability_daily.last_at END`,
 			k.Day, k.Repository, k.Stage, k.Kind, k.Phase, k.StepKey, k.StepCommand,
 			count.Runs, count.Failures, summary.RunID, at); err != nil {
 			return fmt.Errorf("add run %q to the reliability summary: %w", summary.RunID, err)
@@ -71,7 +74,8 @@ func addPassedOnRetry(ctx context.Context, tx *sql.Tx, summaryKey string) error 
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO reliability_daily
 		(day, repository_key, stage, kind, phase, step_key, passed_on_retry) VALUES (?,?,?,?,?,?,1)
-		ON CONFLICT(day, repository_key, stage, kind, phase, step_key) DO UPDATE SET passed_on_retry = passed_on_retry + 1`,
+		ON CONFLICT(day, repository_key, stage, kind, phase, step_key) DO UPDATE SET
+			passed_on_retry = reliability_daily.passed_on_retry + 1`,
 		k.Day, k.Repository, k.Stage, k.Kind, k.Phase, k.StepKey)
 	return err
 }
@@ -119,13 +123,17 @@ type StepFailures struct {
 // killed) by step, most overturned first, then most frequent.
 func (s *Store) BuildFailures(ctx context.Context, filter ReliabilityFilter) ([]StepFailures, error) {
 	where, args := filter.where()
-	rows, err := s.db.QueryContext(ctx, `WITH failed AS (
-			SELECT repository_key, stage, step_key, kind, phase, step_command,
-				SUM(failures) AS failures, SUM(passed_on_retry) AS passed, MAX(last_at) AS last_at, last_run_id
+	rows, err := s.db.QueryContext(ctx, `WITH days AS (
+			-- The command and the last run come from the newest day, numbered 1.
+			SELECT repository_key, stage, step_key, kind, phase, step_command, failures, passed_on_retry, last_at, last_run_id,
+				ROW_NUMBER() OVER (PARTITION BY repository_key, stage, step_key, kind, phase
+					ORDER BY last_at DESC, day DESC) AS age
 			FROM reliability_daily WHERE kind IN (?,?) AND `+where+`
-			GROUP BY repository_key, stage, step_key, kind, phase
-			-- With one MAX aggregate, SQLite takes the bare columns (the
-			-- command and the last run) from the row holding the maximum.
+		), failed AS (
+			SELECT repository_key, stage, step_key, kind, phase, MAX(CASE WHEN age=1 THEN step_command END) AS step_command,
+				SUM(failures) AS failures, SUM(passed_on_retry) AS passed, MAX(last_at) AS last_at,
+				MAX(CASE WHEN age=1 THEN last_run_id END) AS last_run_id
+			FROM days GROUP BY repository_key, stage, step_key, kind, phase
 		), ran AS (
 			SELECT repository_key, stage, step_key, SUM(runs) AS runs
 			FROM reliability_daily WHERE kind='' AND `+where+`
@@ -180,8 +188,10 @@ func (s *Store) Infrastructure(ctx context.Context, filter ReliabilityFilter) (I
 		return report, fmt.Errorf("count runs: %w", err)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT stage, phase, SUM(failures), COUNT(DISTINCT repository_key),
-			last_run_id, MAX(last_at)
-		FROM reliability_daily WHERE kind=? AND `+where+`
+			MAX(CASE WHEN age=1 THEN last_run_id END), MAX(last_at)
+		FROM (SELECT stage, phase, failures, repository_key, last_run_id, last_at,
+				ROW_NUMBER() OVER (PARTITION BY stage, phase ORDER BY last_at DESC, day DESC, repository_key) AS age
+			FROM reliability_daily WHERE kind=? AND `+where+`) AS days
 		GROUP BY stage, phase ORDER BY SUM(failures) DESC`, append([]any{build.FailureInfrastructure}, args...)...)
 	if err != nil {
 		return report, fmt.Errorf("read infrastructure failures: %w", err)

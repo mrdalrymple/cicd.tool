@@ -33,7 +33,7 @@ func (s *Store) SaveDetachedStage(ctx context.Context, stage build.DetachedStage
 // DetachedStage returns the newest stage recorded for a queue job.
 func (s *Store) DetachedStage(ctx context.Context, eventID string) (build.DetachedStage, bool, error) {
 	stage, err := scanDetached(s.db.QueryRowContext(ctx, `SELECT `+detachedColumns+` FROM detached_stages d
-		WHERE d.event_id=? ORDER BY d.started_at DESC, d.rowid DESC LIMIT 1`, eventID).Scan)
+		WHERE d.event_id=? ORDER BY d.started_at DESC,d.run_id,d.stage LIMIT 1`, eventID).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return build.DetachedStage{}, false, nil
 	}
@@ -61,7 +61,7 @@ func (s *Store) AbandonedStages(ctx context.Context) ([]build.AbandonedStage, er
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+detachedColumns+`,COALESCE(q.status,'')='cancelled'
 		FROM detached_stages d LEFT JOIN build_queue q ON q.event_id=d.event_id
-		WHERE COALESCE(q.status,'') NOT IN ('queued','running','blocked') ORDER BY d.rowid`)
+		WHERE COALESCE(q.status,'') NOT IN ('queued','running','blocked') ORDER BY d.started_at,d.run_id,d.stage`)
 	if err != nil {
 		return nil, fmt.Errorf("find abandoned stages: %w", err)
 	}

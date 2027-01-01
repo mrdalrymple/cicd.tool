@@ -20,7 +20,7 @@ func (s *Store) SaveComponentHealth(ctx context.Context, item build.ComponentHea
 		ON CONFLICT(name,reporter) DO UPDATE SET label=excluded.label,state=excluded.state,
 		summary=excluded.summary,detail=excluded.detail,url=excluded.url,version=excluded.version,
 		version_url=excluded.version_url,checked_at=excluded.checked_at,
-		last_online_at=CASE WHEN excluded.last_online_at=0 THEN last_online_at ELSE excluded.last_online_at END,
+		last_online_at=CASE WHEN excluded.last_online_at=0 THEN component_health.last_online_at ELSE excluded.last_online_at END,
 		stale_after_ms=excluded.stale_after_ms`,
 		item.Name, item.Reporter, item.Label, item.State, item.Summary, item.Detail, item.URL,
 		item.Version, item.VersionURL, checked, lastOnline, item.StaleAfter.Milliseconds())

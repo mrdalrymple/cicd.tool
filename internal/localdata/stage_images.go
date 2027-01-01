@@ -20,7 +20,8 @@ type StageImage struct {
 func (s *Store) RecordImageUse(ctx context.Context, reference, platform string, at time.Time) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO stage_images (reference, platform, last_used_at) VALUES (?,?,?)
 		ON CONFLICT(reference) DO UPDATE SET platform=excluded.platform,
-			last_used_at=MAX(last_used_at, excluded.last_used_at)`,
+			last_used_at=CASE WHEN excluded.last_used_at > stage_images.last_used_at
+				THEN excluded.last_used_at ELSE stage_images.last_used_at END`,
 		reference, platform, storedTime(at)); err != nil {
 		return fmt.Errorf("record use of image %s: %w", reference, err)
 	}

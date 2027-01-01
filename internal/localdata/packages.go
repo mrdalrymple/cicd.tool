@@ -12,9 +12,11 @@ import (
 
 // SaveRunPackage records a package a run consumed or published.
 func (s *Store) SaveRunPackage(ctx context.Context, record build.RunPackage) error {
-	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO run_packages
+	_, err := s.db.ExecContext(ctx, `INSERT INTO run_packages
 		(run_id,role,alias,package,selector,digest,commit_sha,repository,producer_run_id,profile)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,role,alias,package) DO UPDATE SET
+		selector=excluded.selector,digest=excluded.digest,commit_sha=excluded.commit_sha,
+		repository=excluded.repository,producer_run_id=excluded.producer_run_id,profile=excluded.profile`,
 		record.RunID, record.Role, record.Alias, record.Package, record.Selector,
 		record.Digest, record.Commit, record.Repository, record.ProducerRunID,
 		cmp.Or(record.Profile, packagestore.ProfileNone))

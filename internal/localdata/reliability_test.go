@@ -134,3 +134,41 @@ func TestTheReliabilitySummaryCountsEachRunOnceAndItsPassesOnRetry(t *testing.T)
 		t.Fatalf("clearing the repository left day %q, %v", oldest, err)
 	}
 }
+
+func TestReliabilityReportsShowTheNewestRunOfSeveralDays(t *testing.T) {
+	ctx := context.Background()
+	store := openReliabilityStore(t)
+	add := func(id, day, kind, command string, at time.Time) {
+		t.Helper()
+		if err := store.SaveRun(ctx, build.Run{ID: id, StartedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+		key := build.SummaryKey{Day: day, Repository: repoKey, Stage: "test", Kind: kind, Phase: "stage_run", StepKey: "k", StepCommand: command}
+		if err := store.RecordRunSummary(ctx, build.RunSummary{RunID: id, At: at, Failure: &key,
+			Counts: []build.SummaryCount{{Key: key, Failures: 1}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	for _, kind := range []string{build.FailureBuild, build.FailureInfrastructure} {
+		// The newest is neither the first, the last, nor the greatest as text.
+		add(kind+"-z", "2026-12-19", kind, "z", at.AddDate(0, 0, -1))
+		add(kind+"-a", "2026-12-21", kind, "a", at.AddDate(0, 0, 1))
+		add(kind+"-m", "2026-12-20", kind, "m", at)
+	}
+	newest := at.AddDate(0, 0, 1)
+	failures, err := store.BuildFailures(ctx, ReliabilityFilter{})
+	if err != nil || len(failures) != 1 {
+		t.Fatalf("build failures = %+v, %v, want one step", failures, err)
+	}
+	if got := failures[0]; got.Failures != 3 || got.LastRunID != build.FailureBuild+"-a" || got.StepCommand != "a" || !got.LastAt.Equal(newest) {
+		t.Errorf("build failures = %+v, want three, described by the newest", got)
+	}
+	report, err := store.Infrastructure(ctx, ReliabilityFilter{})
+	if err != nil || len(report.Failures) != 1 {
+		t.Fatalf("infrastructure = %+v, %v, want one phase", report, err)
+	}
+	if got := report.Failures[0]; got.Failures != 3 || got.LastRunID != build.FailureInfrastructure+"-a" || !got.LastAt.Equal(newest) {
+		t.Errorf("infrastructure = %+v, want three, described by the newest", got)
+	}
+}
