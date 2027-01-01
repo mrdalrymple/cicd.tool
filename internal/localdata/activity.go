@@ -22,7 +22,7 @@ func (s *Store) SaveActivity(ctx context.Context, events []activity.Event) error
 			if _, err := tx.ExecContext(ctx, `INSERT INTO activity
 				(occurred_at,component,instance,problem,repository_url,repository_key,commit_sha,previous_sha,job_id,run_id,message)
 				VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-				event.At.UTC().Format(checkTime), event.Component, event.Instance, event.Problem, event.Repository, key,
+				storedTime(event.At), event.Component, event.Instance, event.Problem, event.Repository, key,
 				event.Commit, event.Previous, event.Job, event.Run, event.Message); err != nil {
 				return fmt.Errorf("save activity: %w", err)
 			}
@@ -77,13 +77,9 @@ func (s *Store) Activity(ctx context.Context, query activity.Query) (activity.Pa
 	defer rows.Close()
 	for rows.Next() {
 		var event activity.Event
-		var at string
-		if err := rows.Scan(&event.ID, &at, &event.Component, &event.Instance, &event.Problem, &event.Repository,
+		if err := rows.Scan(&event.ID, readTime(&event.At), &event.Component, &event.Instance, &event.Problem, &event.Repository,
 			&event.Commit, &event.Previous, &event.Job, &event.Run, &event.Message); err != nil {
 			return activity.Page{}, fmt.Errorf("read activity: %w", err)
-		}
-		if event.At, err = time.Parse(checkTime, at); err != nil {
-			return activity.Page{}, fmt.Errorf("parse the time of activity %d: %w", event.ID, err)
 		}
 		page.Events = append(page.Events, event)
 	}
@@ -128,7 +124,7 @@ func (s *Store) activityValues(ctx context.Context, column string) ([]string, er
 
 // PruneActivity deletes events from before the cutoff and returns how many.
 func (s *Store) PruneActivity(ctx context.Context, cutoff time.Time) (int, error) {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM activity WHERE occurred_at<?`, cutoff.UTC().Format(checkTime))
+	result, err := s.db.ExecContext(ctx, `DELETE FROM activity WHERE occurred_at<?`, storedTime(cutoff))
 	if err != nil {
 		return 0, fmt.Errorf("prune activity: %w", err)
 	}

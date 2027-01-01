@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"time"
 
 	"app/internal/build"
 	"app/internal/packagestore"
@@ -57,7 +56,7 @@ func (s *Store) PackageConsumers(ctx context.Context, name, digest, commit, prof
 		return nil, 0, fmt.Errorf("count consumers of package %q: %w", name, err)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.status,MIN(p.selector),r.started_at`+from+`
-		GROUP BY r.id ORDER BY julianday(r.started_at) DESC LIMIT ? OFFSET ?`,
+		GROUP BY r.id ORDER BY r.started_at DESC LIMIT ? OFFSET ?`,
 		append(arguments, limit, offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list consumers of package %q: %w", name, err)
@@ -66,11 +65,7 @@ func (s *Store) PackageConsumers(ctx context.Context, name, digest, commit, prof
 	result := []build.PackageConsumer{}
 	for rows.Next() {
 		var consumer build.PackageConsumer
-		var started string
-		if err := rows.Scan(&consumer.RunID, &consumer.Status, &consumer.Selector, &started); err != nil {
-			return nil, 0, fmt.Errorf("read consumer of package %q: %w", name, err)
-		}
-		if consumer.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
+		if err := rows.Scan(&consumer.RunID, &consumer.Status, &consumer.Selector, readTime(&consumer.StartedAt)); err != nil {
 			return nil, 0, fmt.Errorf("read consumer of package %q: %w", name, err)
 		}
 		result = append(result, consumer)
@@ -140,7 +135,7 @@ func insertPackage(ctx context.Context, tx *sql.Tx, pkg packagestore.Package) er
 		if _, err := tx.ExecContext(ctx, `INSERT INTO package_entries
 			(package,entry,digest,commit_sha,repository,run_id,published_at,profile) VALUES (?,?,?,?,?,?,?,?)`,
 			pkg.Name, entry.Name, entry.Digest, entry.Commit, entry.Repository, entry.RunID,
-			entry.PublishedAt.UTC().Format(time.RFC3339Nano), entry.Profile); err != nil {
+			storedTime(entry.PublishedAt), entry.Profile); err != nil {
 			return fmt.Errorf("index package %q entry %s: %w", pkg.Name, entry.Name, err)
 		}
 	}

@@ -93,7 +93,7 @@ func TestBuildOperationalStatsReportQueueAndStartTrends(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET created_at=?,started_at=?,status='succeeded' WHERE event_id=?`,
-			fixture.created.Format(time.RFC3339Nano), fixture.started.Format(time.RFC3339Nano), fixture.eventID); err != nil {
+			storedTime(fixture.created), storedTime(fixture.started), fixture.eventID); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.SaveRun(ctx, build.Run{
@@ -138,7 +138,7 @@ func TestWorkerHealthReportsAvailabilityAndStaleHeartbeats(t *testing.T) {
 	}
 	staleAt := time.Now().UTC().Add(-build.WorkerHealthStaleAfter - time.Minute)
 	if _, err := store.db.ExecContext(ctx, `UPDATE worker_health SET last_seen_at=? WHERE worker_id=?`,
-		staleAt.Format(time.RFC3339Nano), "worker-docker"); err != nil {
+		storedTime(staleAt), "worker-docker"); err != nil {
 		t.Fatal(err)
 	}
 	workers, err := observer.WorkerStatuses(ctx, time.Now().UTC().Add(-build.WorkerHealthHistory))
@@ -181,7 +181,7 @@ func TestBuildQueueReclaimsExpiredLeaseAndTracksCancellation(t *testing.T) {
 	if err != nil || !claimed {
 		t.Fatalf("first claim = %+v, claimed=%v, err=%v", first, claimed, err)
 	}
-	var firstStart string
+	var firstStart int64
 	if err := store.db.QueryRowContext(ctx, `SELECT started_at FROM build_queue WHERE event_id=?`, "event-a").Scan(&firstStart); err != nil {
 		t.Fatal(err)
 	}
@@ -190,12 +190,12 @@ func TestBuildQueueReclaimsExpiredLeaseAndTracksCancellation(t *testing.T) {
 	if err != nil || !claimed || second.ID != first.ID || second.Attempts != 2 {
 		t.Fatalf("reclaimed job = %+v, claimed=%v, err=%v; want same job on second attempt", second, claimed, err)
 	}
-	var reclaimedStart string
+	var reclaimedStart int64
 	if err := store.db.QueryRowContext(ctx, `SELECT started_at FROM build_queue WHERE event_id=?`, "event-a").Scan(&reclaimedStart); err != nil {
 		t.Fatal(err)
 	}
 	if reclaimedStart != firstStart {
-		t.Fatalf("build first-start timestamp changed from %q to %q after lease recovery", firstStart, reclaimedStart)
+		t.Fatalf("build first-start timestamp changed from %d to %d after lease recovery", firstStart, reclaimedStart)
 	}
 
 	if count, err := store.CancelBuilds(ctx); err != nil || count != 1 {
@@ -348,7 +348,7 @@ func TestAnExpiredInlineBuildFailsAndFreesTheSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The command died: its lease runs out.
-	if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until_ms=0 WHERE id=?`, job.ID); err != nil {
+	if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until=0 WHERE id=?`, job.ID); err != nil {
 		t.Fatal(err)
 	}
 	if claimed, found, err := store.ClaimBuildJob(ctx, "worker", time.Minute); err != nil || found {
@@ -405,7 +405,7 @@ func TestEnqueueRecoversAnExpiredInlineBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until_ms=0 WHERE id=?`, job.ID); err != nil {
+	if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until=0 WHERE id=?`, job.ID); err != nil {
 		t.Fatal(err)
 	}
 	web := request
@@ -430,7 +430,7 @@ func TestBuildWaitingCountsWhatAWorkerCouldClaim(t *testing.T) {
 	}
 	expire := func() {
 		t.Helper()
-		if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until_ms=0 WHERE status='running'`); err != nil {
+		if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET lease_until=0 WHERE status='running'`); err != nil {
 			t.Fatal(err)
 		}
 	}

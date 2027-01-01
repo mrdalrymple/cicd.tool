@@ -10,7 +10,7 @@ import (
 
 // SaveComponentHealth records a check, in place of the reporter's last one.
 func (s *Store) SaveComponentHealth(ctx context.Context, item build.ComponentHealth) error {
-	checked, lastOnline := item.CheckedAt.UTC().Format(time.RFC3339Nano), ""
+	checked, lastOnline := storedTime(item.CheckedAt), int64(0)
 	if item.State == build.ComponentOnline {
 		lastOnline = checked
 	}
@@ -20,7 +20,7 @@ func (s *Store) SaveComponentHealth(ctx context.Context, item build.ComponentHea
 		ON CONFLICT(name,reporter) DO UPDATE SET label=excluded.label,state=excluded.state,
 		summary=excluded.summary,detail=excluded.detail,url=excluded.url,version=excluded.version,
 		version_url=excluded.version_url,checked_at=excluded.checked_at,
-		last_online_at=CASE WHEN excluded.last_online_at='' THEN last_online_at ELSE excluded.last_online_at END,
+		last_online_at=CASE WHEN excluded.last_online_at=0 THEN last_online_at ELSE excluded.last_online_at END,
 		stale_after_ms=excluded.stale_after_ms`,
 		item.Name, item.Reporter, item.Label, item.State, item.Summary, item.Detail, item.URL,
 		item.Version, item.VersionURL, checked, lastOnline, item.StaleAfter.Milliseconds())
@@ -43,7 +43,7 @@ func (s *Store) RemoveComponentHealth(ctx context.Context, reporter string) erro
 // its state is unknown: containers that are gone leave their checks behind.
 func (s *Store) ComponentHealth(ctx context.Context, now time.Time) ([]build.ComponentHealth, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT name,reporter,label,state,summary,detail,url,version,version_url,
-		checked_at,last_online_at,stale_after_ms FROM component_health ORDER BY julianday(checked_at) DESC,reporter`)
+		checked_at,last_online_at,stale_after_ms FROM component_health ORDER BY checked_at DESC,reporter`)
 	if err != nil {
 		return nil, fmt.Errorf("read component health: %w", err)
 	}
@@ -51,19 +51,10 @@ func (s *Store) ComponentHealth(ctx context.Context, now time.Time) ([]build.Com
 	current := make(map[string][]build.ComponentHealth)
 	for rows.Next() {
 		var item build.ComponentHealth
-		var checked, lastOnline string
 		var staleMS int64
 		if err := rows.Scan(&item.Name, &item.Reporter, &item.Label, &item.State, &item.Summary, &item.Detail, &item.URL,
-			&item.Version, &item.VersionURL, &checked, &lastOnline, &staleMS); err != nil {
+			&item.Version, &item.VersionURL, readTime(&item.CheckedAt), readTime(&item.LastOnlineAt), &staleMS); err != nil {
 			return nil, fmt.Errorf("read component health: %w", err)
-		}
-		if item.CheckedAt, err = time.Parse(time.RFC3339Nano, checked); err != nil {
-			return nil, fmt.Errorf("parse check time of component %q: %w", item.Name, err)
-		}
-		if lastOnline != "" {
-			if item.LastOnlineAt, err = time.Parse(time.RFC3339Nano, lastOnline); err != nil {
-				return nil, fmt.Errorf("parse last online time of component %q: %w", item.Name, err)
-			}
 		}
 		item.StaleAfter = time.Duration(staleMS) * time.Millisecond
 		if item.StaleAfter > 0 && now.Sub(item.CheckedAt) > item.StaleAfter {

@@ -15,7 +15,7 @@ import (
 // without saying so are removed on the way.
 func (s *Store) SaveRunning(ctx context.Context, process string, at time.Time, running []activity.Event) error {
 	return s.inTransaction(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM activity_running WHERE process=? OR seen_at_ms<?`,
+		if _, err := tx.ExecContext(ctx, `DELETE FROM activity_running WHERE process=? OR seen_at<?`,
 			process, at.Add(-time.Hour).UnixMilli()); err != nil {
 			return fmt.Errorf("remove what is no longer running: %w", err)
 		}
@@ -26,7 +26,7 @@ func (s *Store) SaveRunning(ctx context.Context, process string, at time.Time, r
 		if err != nil {
 			return fmt.Errorf("encode what is running: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO activity_running (process,seen_at_ms,running_json) VALUES (?,?,?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO activity_running (process,seen_at,running_json) VALUES (?,?,?)`,
 			process, at.UnixMilli(), string(encoded)); err != nil {
 			return fmt.Errorf("save what is running: %w", err)
 		}
@@ -48,21 +48,18 @@ func (s *Store) Running(ctx context.Context, now time.Time) (activity.Now, error
 		FROM build_queue q LEFT JOIN runs r ON r.id=(SELECT run.id FROM runs run JOIN repositories repo ON repo.id=run.repository_id
 			WHERE repo.url=q.repository_url AND run.commit_sha=q.commit_sha AND run.status='running'
 			ORDER BY run.started_at DESC LIMIT 1)
-		WHERE q.status='running' AND q.lease_until_ms>?`, now.UnixMilli())
+		WHERE q.status='running' AND q.lease_until>?`, now.UnixMilli())
 	if err != nil {
 		return activity.Now{}, fmt.Errorf("list running builds: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		event := activity.Event{Component: activity.Worker}
-		var trigger, promotion, started string
+		var trigger, promotion string
 		var inline bool
 		if err := rows.Scan(&event.Job, &event.Repository, &event.Commit, &event.Instance, &trigger, &promotion, &inline,
-			&event.Run, &started); err != nil {
+			&event.Run, readTime(&event.At)); err != nil {
 			return activity.Now{}, fmt.Errorf("read a running build: %w", err)
-		}
-		if event.At, err = time.Parse(time.RFC3339Nano, started); err != nil {
-			return activity.Now{}, fmt.Errorf("parse the start of job %d: %w", event.Job, err)
 		}
 		event.Message = "Building, queued by " + trigger + "."
 		if promotion != "" {
@@ -83,7 +80,7 @@ func (s *Store) Running(ctx context.Context, now time.Time) (activity.Now, error
 	if err := rows.Close(); err != nil {
 		return activity.Now{}, fmt.Errorf("list running builds: %w", err)
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT running_json FROM activity_running WHERE seen_at_ms>=?`,
+	rows, err = s.db.QueryContext(ctx, `SELECT running_json FROM activity_running WHERE seen_at>=?`,
 		now.Add(-activity.RunningFor).UnixMilli())
 	if err != nil {
 		return activity.Now{}, fmt.Errorf("list what is running: %w", err)

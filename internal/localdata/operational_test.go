@@ -10,7 +10,7 @@ func TestPruneOperationalKeepsRecentRowsAndActiveJobs(t *testing.T) {
 	ctx := context.Background()
 	store := openReliabilityStore(t)
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	at := func(days int) string { return now.AddDate(0, 0, -days).Format(time.RFC3339Nano) }
+	at := func(days int) int64 { return storedTime(now.AddDate(0, 0, -days)) }
 	for _, statement := range []struct {
 		query string
 		args  []any

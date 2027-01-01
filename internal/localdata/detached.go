@@ -14,12 +14,7 @@ const detachedColumns = `d.run_id,d.stage,d.event_id,d.platform,d.handle,d.start
 
 func scanDetached(scan func(...any) error, more ...any) (build.DetachedStage, error) {
 	var stage build.DetachedStage
-	var started string
-	if err := scan(append([]any{&stage.RunID, &stage.Stage, &stage.EventID, &stage.Platform, &stage.Handle, &started}, more...)...); err != nil {
-		return stage, err
-	}
-	var err error
-	stage.StartedAt, err = time.Parse(time.RFC3339Nano, started)
+	err := scan(append([]any{&stage.RunID, &stage.Stage, &stage.EventID, &stage.Platform, &stage.Handle, readTime(&stage.StartedAt)}, more...)...)
 	return stage, err
 }
 
@@ -29,7 +24,7 @@ func (s *Store) SaveDetachedStage(ctx context.Context, stage build.DetachedStage
 		VALUES (?,?,?,?,?,?) ON CONFLICT(run_id,stage) DO UPDATE SET event_id=excluded.event_id,
 		platform=excluded.platform,handle=excluded.handle,started_at=excluded.started_at`,
 		stage.RunID, stage.Stage, stage.EventID, stage.Platform, stage.Handle,
-		stage.StartedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+		storedTime(stage.StartedAt)); err != nil {
 		return fmt.Errorf("record the container of stage %q of run %q: %w", stage.Stage, stage.RunID, err)
 	}
 	return nil
@@ -38,7 +33,7 @@ func (s *Store) SaveDetachedStage(ctx context.Context, stage build.DetachedStage
 // DetachedStage returns the newest stage recorded for a queue job.
 func (s *Store) DetachedStage(ctx context.Context, eventID string) (build.DetachedStage, bool, error) {
 	stage, err := scanDetached(s.db.QueryRowContext(ctx, `SELECT `+detachedColumns+` FROM detached_stages d
-		WHERE d.event_id=? ORDER BY julianday(d.started_at) DESC, d.rowid DESC LIMIT 1`, eventID).Scan)
+		WHERE d.event_id=? ORDER BY d.started_at DESC, d.rowid DESC LIMIT 1`, eventID).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return build.DetachedStage{}, false, nil
 	}

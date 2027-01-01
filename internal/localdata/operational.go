@@ -37,13 +37,13 @@ func (s *Store) PruneOperational(ctx context.Context, now time.Time, retention O
 		{retention.WorkerDays, `DELETE FROM worker_health WHERE last_seen_at < ?`, &pruned.Workers, "worker health"},
 		{retention.WorkerDays, `DELETE FROM component_health WHERE checked_at < ?`, &pruned.Components, "component health"},
 		{retention.QueueDays, `DELETE FROM build_queue WHERE status IN ('succeeded','failed','cancelled')
-			AND finished_at <> '' AND finished_at < ?`, &pruned.QueueJobs, "finished queue jobs"},
+			AND finished_at<>0 AND finished_at < ?`, &pruned.QueueJobs, "finished queue jobs"},
 		{retention.QueueDays, `DELETE FROM webhook_deliveries WHERE received_at < ?`, &pruned.Deliveries, "webhook deliveries"},
 	} {
 		if step.days <= 0 {
 			continue
 		}
-		cutoff := now.UTC().AddDate(0, 0, -step.days).Format(time.RFC3339Nano)
+		cutoff := storedTime(now.UTC().AddDate(0, 0, -step.days))
 		result, err := s.db.ExecContext(ctx, step.query, cutoff)
 		if err != nil {
 			return pruned, fmt.Errorf("prune %s: %w", step.what, err)

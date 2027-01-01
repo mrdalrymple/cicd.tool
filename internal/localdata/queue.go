@@ -48,7 +48,7 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 			WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked'))
 		ON CONFLICT(event_id) DO NOTHING`,
 		request.EventID, request.RepositoryURL, repositoryKey(request.RepositoryURL), request.Ref, request.Commit, request.EventType,
-		request.Trigger, retry, request.RebuildReason, request.Promotion, request.PromotedRun, time.Now().UTC().Format(time.RFC3339Nano), maxQueued,
+		request.Trigger, retry, request.RebuildReason, request.Promotion, request.PromotedRun, time.Now().UnixMilli(), maxQueued,
 		repositoryKey(request.RepositoryURL), request.Commit)
 	if err != nil {
 		return false, fmt.Errorf("enqueue build: %w", err)
@@ -120,7 +120,6 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 		return BuildJob{}, false, fmt.Errorf("worker ID and positive lease duration are required")
 	}
 	now := time.Now().UTC()
-	nowText := now.Format(time.RFC3339Nano)
 	if err := s.recoverExpiredLeases(ctx, now); err != nil {
 		return BuildJob{}, false, err
 	}
@@ -128,15 +127,14 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 	if err != nil {
 		return BuildJob{}, false, fmt.Errorf("generate build queue lease token: %w", err)
 	}
-	leaseUntil := now.Add(lease)
 	row := s.db.QueryRowContext(ctx, `UPDATE build_queue SET status='running',worker_id=?,lease_token=?,
-		lease_until=?,lease_until_ms=?,started_at=CASE WHEN started_at='' THEN ? ELSE started_at END,
-		finished_at='',attempts=attempts+1
+		lease_until=?,started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END,
+		finished_at=0,attempts=attempts+1
 		WHERE id=(SELECT id FROM build_queue WHERE status='queued' ORDER BY id LIMIT 1)
 		AND status='queued'
 		RETURNING id,event_id,repository_url,ref,commit_sha,event_type,trigger_source,retry,attempts,rebuild_reason,
 			promotion,promoted_run`,
-		workerID, token, leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), nowText)
+		workerID, token, storedTime(now.Add(lease)), storedTime(now))
 	var job BuildJob
 	var retry int
 	err = row.Scan(&job.ID, &job.Request.EventID, &job.Request.RepositoryURL, &job.Request.Ref,
@@ -159,7 +157,7 @@ func (s *Store) ClaimBuildJob(ctx context.Context, workerID string, lease time.D
 func (s *Store) BuildWaiting(ctx context.Context) (bool, error) {
 	var waiting bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM build_queue WHERE status='queued'
-		OR (status='running' AND inline=0 AND cancel_requested=0 AND lease_until_ms <= ?))`,
+		OR (status='running' AND inline=0 AND cancel_requested=0 AND lease_until <= ?))`,
 		time.Now().UnixMilli()).Scan(&waiting); err != nil {
 		return false, fmt.Errorf("check for waiting builds: %w", err)
 	}
@@ -172,11 +170,11 @@ func (s *Store) BuildWaiting(ctx context.Context) (bool, error) {
 func (s *Store) recoverExpiredLeases(ctx context.Context, now time.Time) error {
 	if _, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
 		status=CASE WHEN inline=1 THEN 'failed' WHEN cancel_requested=1 THEN 'cancelled' ELSE 'queued' END,
-		finished_at=CASE WHEN inline=1 OR cancel_requested=1 THEN ? ELSE '' END,
+		finished_at=CASE WHEN inline=1 OR cancel_requested=1 THEN ? ELSE 0 END,
 		last_error=CASE WHEN inline=1 THEN 'the command building it stopped without finishing'
 			WHEN cancel_requested=1 THEN 'cancelled after worker lease expired' ELSE 'worker lease expired' END,
-		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
-		WHERE status='running' AND lease_until_ms <= ?`, now.Format(time.RFC3339Nano), now.UnixMilli()); err != nil {
+		worker_id='',lease_token='',lease_until=0,cancel_requested=0
+		WHERE status='running' AND lease_until <= ?`, storedTime(now), now.UnixMilli()); err != nil {
 		return fmt.Errorf("recover expired build queue leases: %w", err)
 	}
 	return nil
@@ -217,18 +215,16 @@ func (s *Store) StartInlineBuild(ctx context.Context, request build.TriggerReque
 	if err != nil {
 		return BuildJob{}, fmt.Errorf("generate build queue lease token: %w", err)
 	}
-	nowText := now.Format(time.RFC3339Nano)
-	leaseUntil := now.Add(lease)
 	row := s.db.QueryRowContext(ctx, `INSERT INTO build_queue
 		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,promotion,promoted_run,status,
-		 created_at,started_at,attempts,worker_id,lease_token,lease_until,lease_until_ms,inline)
-		SELECT ?,?,?,?,?,?,?,0,?,?,?,'running',?,?,1,?,?,?,?,1
+		 created_at,started_at,attempts,worker_id,lease_token,lease_until,inline)
+		SELECT ?,?,?,?,?,?,?,0,?,?,?,'running',?,?,1,?,?,?,1
 		WHERE NOT EXISTS (SELECT 1 FROM build_queue
 			WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked'))
 		RETURNING id`,
 		eventID, request.RepositoryURL, repositoryKey(request.RepositoryURL), request.Ref, request.Commit,
-		request.EventType, request.Trigger, request.RebuildReason, request.Promotion, request.PromotedRun, nowText, nowText, holder, token,
-		leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), repositoryKey(request.RepositoryURL), request.Commit)
+		request.EventType, request.Trigger, request.RebuildReason, request.Promotion, request.PromotedRun, storedTime(now), storedTime(now), holder, token,
+		storedTime(now.Add(lease)), repositoryKey(request.RepositoryURL), request.Commit)
 	job := BuildJob{Request: request, Attempts: 1, WorkerID: holder, LeaseToken: token}
 	job.Request.EventID = eventID
 	err = row.Scan(&job.ID)
@@ -276,13 +272,11 @@ func (s *Store) RenewBuildLease(ctx context.Context, job BuildJob, lease time.Du
 	if lease <= 0 {
 		return false, false, fmt.Errorf("lease duration must be positive")
 	}
-	leaseUntil := time.Now().UTC().Add(lease)
 	row := s.db.QueryRowContext(ctx, `UPDATE build_queue SET
-		lease_until=CASE WHEN cancel_requested=1 THEN lease_until ELSE ? END,
-		lease_until_ms=CASE WHEN cancel_requested=1 THEN lease_until_ms ELSE ? END
+		lease_until=CASE WHEN cancel_requested=1 THEN lease_until ELSE ? END
 		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?
 		RETURNING cancel_requested`,
-		leaseUntil.Format(time.RFC3339Nano), leaseUntil.UnixMilli(), job.ID, job.WorkerID, job.LeaseToken)
+		storedTime(time.Now().Add(lease)), job.ID, job.WorkerID, job.LeaseToken)
 	var cancelRequested int
 	if err := row.Scan(&cancelRequested); errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
@@ -302,9 +296,9 @@ func (s *Store) CompleteBuildJob(ctx context.Context, job BuildJob, runErr error
 	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
 		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE ? END,
 		finished_at=?,last_error=CASE WHEN cancel_requested=1 THEN 'cancelled by request' ELSE ? END,
-		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
+		worker_id='',lease_token='',lease_until=0,cancel_requested=0
 		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?`,
-		status, time.Now().UTC().Format(time.RFC3339Nano), message, job.ID, job.WorkerID, job.LeaseToken)
+		status, time.Now().UnixMilli(), message, job.ID, job.WorkerID, job.LeaseToken)
 	if err != nil {
 		return fmt.Errorf("complete build queue job %d: %w", job.ID, err)
 	}
@@ -327,10 +321,10 @@ func (s *Store) BlockBuildJob(ctx context.Context, job BuildJob, reason error) e
 		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'blocked' END,
 		last_error=CASE WHEN cancel_requested=1 THEN 'cancelled by request' ELSE ? END,
 		blocked_kind=?,blocked_subject=?,
-		finished_at=?,started_at='',attempts=attempts-1,
-		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
+		finished_at=?,started_at=0,attempts=attempts-1,
+		worker_id='',lease_token='',lease_until=0,cancel_requested=0
 		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?`,
-		reason.Error(), kind, subject, time.Now().UTC().Format(time.RFC3339Nano), job.ID, job.WorkerID, job.LeaseToken)
+		reason.Error(), kind, subject, time.Now().UnixMilli(), job.ID, job.WorkerID, job.LeaseToken)
 	if err != nil {
 		return fmt.Errorf("block build queue job %d: %w", job.ID, err)
 	}
@@ -354,12 +348,8 @@ func (s *Store) BlockedBuilds(ctx context.Context) ([]build.BlockedBuild, error)
 	blocked := make([]build.BlockedBuild, 0)
 	for rows.Next() {
 		var item build.BlockedBuild
-		var blockedAt string
-		if err := rows.Scan(&item.RepositoryURL, &item.Commit, &item.Kind, &item.Subject, &item.Reason, &blockedAt); err != nil {
+		if err := rows.Scan(&item.RepositoryURL, &item.Commit, &item.Kind, &item.Subject, &item.Reason, readTime(&item.BlockedAt)); err != nil {
 			return nil, fmt.Errorf("read blocked build: %w", err)
-		}
-		if item.BlockedAt, err = time.Parse(time.RFC3339Nano, blockedAt); err != nil {
-			return nil, fmt.Errorf("parse blocked build time %q: %w", blockedAt, err)
 		}
 		item.Explain()
 		blocked = append(blocked, item)
@@ -375,9 +365,9 @@ func (s *Store) BlockedBuilds(ctx context.Context) ([]build.BlockedBuild, error)
 func (s *Store) RetryBlockedBuild(ctx context.Context, repositoryURL, commit string) (bool, error) {
 	// created_at restarts so time spent blocked is not reported as queue wait.
 	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='queued',
-		created_at=?,finished_at='',last_error=''
+		created_at=?,finished_at=0,last_error=''
 		WHERE status='blocked' AND repository_key=? AND commit_sha=?`,
-		time.Now().UTC().Format(time.RFC3339Nano), repositoryKey(repositoryURL), commit)
+		time.Now().UnixMilli(), repositoryKey(repositoryURL), commit)
 	if err != nil {
 		return false, fmt.Errorf("retry blocked build: %w", err)
 	}
@@ -394,7 +384,7 @@ func (s *Store) DismissBlockedBuild(ctx context.Context, repositoryURL, commit s
 	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='cancelled',
 		finished_at=?,last_error='dismissed while blocked'
 		WHERE status='blocked' AND repository_key=? AND commit_sha=?`,
-		time.Now().UTC().Format(time.RFC3339Nano), repositoryKey(repositoryURL), commit)
+		time.Now().UnixMilli(), repositoryKey(repositoryURL), commit)
 	if err != nil {
 		return false, fmt.Errorf("dismiss blocked build: %w", err)
 	}
@@ -406,12 +396,12 @@ func (s *Store) DismissBlockedBuild(ctx context.Context, repositoryURL, commit s
 }
 
 func (s *Store) ReleaseBuildJob(ctx context.Context, job BuildJob) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := time.Now().UnixMilli()
 	result, err := s.db.ExecContext(ctx, `UPDATE build_queue SET
 		status=CASE WHEN cancel_requested=1 THEN 'cancelled' ELSE 'queued' END,
-		finished_at=CASE WHEN cancel_requested=1 THEN ? ELSE '' END,
+		finished_at=CASE WHEN cancel_requested=1 THEN ? ELSE 0 END,
 		last_error=CASE WHEN cancel_requested=1 THEN 'cancelled by request' ELSE last_error END,
-		worker_id='',lease_token='',lease_until='',lease_until_ms=0,cancel_requested=0
+		worker_id='',lease_token='',lease_until=0,cancel_requested=0
 		WHERE id=? AND status='running' AND worker_id=? AND lease_token=?`,
 		now, job.ID, job.WorkerID, job.LeaseToken)
 	if err != nil {
@@ -475,7 +465,7 @@ func (s *Store) UpdateWorkerHealth(ctx context.Context, workerID, status, detail
 		VALUES (?,?,?,?)
 		ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,
 		detail=excluded.detail,last_seen_at=excluded.last_seen_at`,
-		workerID, status, detail, time.Now().UTC().Format(time.RFC3339Nano))
+		workerID, status, detail, time.Now().UnixMilli())
 	if err != nil {
 		return fmt.Errorf("update health for build worker %q: %w", workerID, err)
 	}
@@ -484,8 +474,8 @@ func (s *Store) UpdateWorkerHealth(ctx context.Context, workerID, status, detail
 
 func (s *Store) WorkerStatuses(ctx context.Context, since time.Time) ([]build.WorkerHealth, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT worker_id,status,detail,last_seen_at FROM worker_health
-		WHERE julianday(last_seen_at) >= julianday(?) ORDER BY worker_id`,
-		since.UTC().Format(time.RFC3339Nano))
+		WHERE last_seen_at >= ? ORDER BY worker_id`,
+		storedTime(since))
 	if err != nil {
 		return nil, fmt.Errorf("read build worker health: %w", err)
 	}
@@ -494,15 +484,9 @@ func (s *Store) WorkerStatuses(ctx context.Context, since time.Time) ([]build.Wo
 	now := time.Now().UTC()
 	for rows.Next() {
 		var worker build.WorkerHealth
-		var lastSeen string
-		if err := rows.Scan(&worker.WorkerID, &worker.Status, &worker.Detail, &lastSeen); err != nil {
+		if err := rows.Scan(&worker.WorkerID, &worker.Status, &worker.Detail, readTime(&worker.LastSeenAt)); err != nil {
 			return nil, fmt.Errorf("read build worker health: %w", err)
 		}
-		worker.LastSeenAt, err = time.Parse(time.RFC3339Nano, lastSeen)
-		if err != nil {
-			return nil, fmt.Errorf("parse worker %q health timestamp %q: %w", worker.WorkerID, lastSeen, err)
-		}
-		worker.LastSeenAt = worker.LastSeenAt.UTC()
 		worker.Reporting = worker.Status != build.WorkerStateStopped &&
 			now.Sub(worker.LastSeenAt) <= build.WorkerHealthStaleAfter
 		workers = append(workers, worker)
@@ -532,23 +516,18 @@ func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (bui
 		return build.OperationalStats{}, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT started_at FROM runs
-		WHERE julianday(started_at) >= julianday(?)`,
-		since.UTC().Format(time.RFC3339Nano))
+		WHERE started_at >= ?`,
+		storedTime(since))
 	if err != nil {
 		return build.OperationalStats{}, fmt.Errorf("read build start trends: %w", err)
 	}
 	defer rows.Close()
 	buckets := make(map[[2]int]int)
 	for rows.Next() {
-		var startedText string
-		if err := rows.Scan(&startedText); err != nil {
+		var started time.Time
+		if err := rows.Scan(readTime(&started)); err != nil {
 			return build.OperationalStats{}, fmt.Errorf("read build start trend: %w", err)
 		}
-		started, err := time.Parse(time.RFC3339Nano, startedText)
-		if err != nil {
-			return build.OperationalStats{}, fmt.Errorf("parse build start time %q: %w", startedText, err)
-		}
-		started = started.UTC()
 		key := [2]int{int(started.Weekday()), started.Hour()}
 		buckets[key]++
 	}
@@ -560,25 +539,17 @@ func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (bui
 	}
 
 	rows, err = s.db.QueryContext(ctx, `SELECT started_at,created_at FROM build_queue
-		WHERE started_at != '' AND julianday(started_at) >= julianday(?)`,
-		since.UTC().Format(time.RFC3339Nano))
+		WHERE started_at<>0 AND started_at >= ?`,
+		storedTime(since))
 	if err != nil {
 		return build.OperationalStats{}, fmt.Errorf("read build queue wait samples: %w", err)
 	}
 	defer rows.Close()
 	var totalQueueTime time.Duration
 	for rows.Next() {
-		var startedText, createdText string
-		if err := rows.Scan(&startedText, &createdText); err != nil {
+		var started, created time.Time
+		if err := rows.Scan(readTime(&started), readTime(&created)); err != nil {
 			return build.OperationalStats{}, fmt.Errorf("read build queue wait sample: %w", err)
-		}
-		started, err := time.Parse(time.RFC3339Nano, startedText)
-		if err != nil {
-			return build.OperationalStats{}, fmt.Errorf("parse build start time %q: %w", startedText, err)
-		}
-		created, err := time.Parse(time.RFC3339Nano, createdText)
-		if err != nil {
-			return build.OperationalStats{}, fmt.Errorf("parse build queue time %q: %w", createdText, err)
 		}
 		wait := started.Sub(created)
 		if wait >= 0 {
@@ -614,7 +585,7 @@ func (s *Store) BuildOperationalStats(ctx context.Context, since time.Time) (bui
 }
 
 func (s *Store) CancelBuilds(ctx context.Context) (int, error) {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := time.Now().UnixMilli()
 	queued, err := s.db.ExecContext(ctx, `UPDATE build_queue SET status='cancelled',
 		finished_at=?,last_error='cancelled by request' WHERE status IN ('queued','blocked')`, now)
 	if err != nil {

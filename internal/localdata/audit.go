@@ -15,8 +15,6 @@ const (
 	AuditResolve = "resolve"
 )
 
-const auditTime = "2006-01-02T15:04:05.000000Z"
-
 // Operations the CLI records beyond what the resolver reports.
 const (
 	OutcomeSet     = "set"
@@ -51,7 +49,7 @@ func (s *Store) RecordCredentialEvent(ctx context.Context, event credentials.Eve
 	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO credential_events(kind, occurred_at, credential, consumer, outcome, detail) VALUES (?,?,?,?,?,?)`,
-		kind, when.UTC().Format(auditTime), event.Credential, event.Consumer.String(), event.Outcome, event.Detail)
+		kind, storedTime(when), event.Credential, event.Consumer.String(), event.Outcome, event.Detail)
 	if err != nil {
 		return fmt.Errorf("record credential event: %w", err)
 	}
@@ -86,15 +84,12 @@ func (s *Store) CredentialLastUsed(ctx context.Context) (map[string]time.Time, e
 	defer rows.Close()
 	used := map[string]time.Time{}
 	for rows.Next() {
-		var name, at string
-		if err := rows.Scan(&name, &at); err != nil {
+		var name string
+		var at time.Time
+		if err := rows.Scan(&name, readTime(&at)); err != nil {
 			return nil, err
 		}
-		parsed, err := time.Parse(auditTime, at)
-		if err != nil {
-			return nil, fmt.Errorf("parse credential usage time %q: %w", at, err)
-		}
-		used[name] = parsed
+		used[name] = at
 	}
 	return used, rows.Err()
 }
@@ -121,25 +116,26 @@ func (s *Store) PruneCredentialAudit(ctx context.Context, now time.Time, retenti
 		}
 		type usage struct {
 			count   int
-			lastAt  string
+			lastAt  time.Time
 			lastWho string
 		}
 		groups := map[[2]string]*usage{}
 		total := 0
 		for rows.Next() {
-			var at, name, who string
-			if err := rows.Scan(&at, &name, &who); err != nil {
+			var at time.Time
+			var name, who string
+			if err := rows.Scan(readTime(&at), &name, &who); err != nil {
 				rows.Close()
 				return 0, err
 			}
-			key := [2]string{at[:10], name}
+			key := [2]string{at.Format(time.DateOnly), name}
 			g := groups[key]
 			if g == nil {
 				g = &usage{}
 				groups[key] = g
 			}
 			g.count++
-			if at >= g.lastAt {
+			if !at.Before(g.lastAt) {
 				g.lastAt, g.lastWho = at, who
 			}
 			total++
@@ -157,7 +153,7 @@ func (s *Store) PruneCredentialAudit(ctx context.Context, now time.Time, retenti
 					resolves = resolves + excluded.resolves,
 					last_consumer = CASE WHEN excluded.last_used_at >= last_used_at THEN excluded.last_consumer ELSE last_consumer END,
 					last_used_at = CASE WHEN excluded.last_used_at >= last_used_at THEN excluded.last_used_at ELSE last_used_at END`,
-				key[0], key[1], g.count, g.lastWho, g.lastAt); err != nil {
+				key[0], key[1], g.count, g.lastWho, storedTime(g.lastAt)); err != nil {
 				return 0, err
 			}
 		}
@@ -169,7 +165,7 @@ func (s *Store) PruneCredentialAudit(ctx context.Context, now time.Time, retenti
 	}
 
 	if retention.ResolveDays > 0 {
-		cutoff := now.UTC().AddDate(0, 0, -retention.ResolveDays).Format(auditTime)
+		cutoff := storedTime(now.UTC().AddDate(0, 0, -retention.ResolveDays))
 		n, err := rollUp(`occurred_at < ?`, cutoff)
 		if err != nil {
 			return pruned, fmt.Errorf("prune old credential resolves: %w", err)
@@ -195,13 +191,13 @@ func (s *Store) PruneCredentialAudit(ctx context.Context, now time.Time, retenti
 	if retention.ChangeDays > 0 {
 		cutoff := now.UTC().AddDate(0, 0, -retention.ChangeDays)
 		result, err := tx.ExecContext(ctx, `DELETE FROM credential_events WHERE kind = ? AND occurred_at < ?`,
-			AuditChange, cutoff.Format(auditTime))
+			AuditChange, storedTime(cutoff))
 		if err != nil {
 			return pruned, fmt.Errorf("prune credential change events: %w", err)
 		}
 		n, _ := result.RowsAffected()
 		pruned.Changes = int(n)
-		result, err = tx.ExecContext(ctx, `DELETE FROM credential_usage WHERE day < ?`, cutoff.Format("2006-01-02"))
+		result, err = tx.ExecContext(ctx, `DELETE FROM credential_usage WHERE day < ?`, cutoff.Format(time.DateOnly))
 		if err != nil {
 			return pruned, fmt.Errorf("prune credential usage rollups: %w", err)
 		}
@@ -235,12 +231,8 @@ func (s *Store) CredentialEvents(ctx context.Context, limit int) ([]CredentialEv
 	var events []CredentialEvent
 	for rows.Next() {
 		var e CredentialEvent
-		var at string
-		if err := rows.Scan(&e.Kind, &at, &e.Credential, &e.Consumer, &e.Outcome, &e.Detail); err != nil {
+		if err := rows.Scan(&e.Kind, readTime(&e.OccurredAt), &e.Credential, &e.Consumer, &e.Outcome, &e.Detail); err != nil {
 			return nil, err
-		}
-		if e.OccurredAt, err = time.Parse(auditTime, at); err != nil {
-			return nil, fmt.Errorf("parse credential event time %q: %w", at, err)
 		}
 		events = append(events, e)
 	}

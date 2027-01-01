@@ -1026,14 +1026,16 @@ A kind listed in `external` is never deleted by this application; each run logs 
 
 | Kind | Rows | Age column |
 | --- | --- | --- |
-| `build_history` | `runs` with a non-empty `finished_at`, and the `stage_runs` and `run_packages` rows with the same `run_id` | `runs.started_at` (RFC 3339 text) |
+| `build_history` | `runs` whose `finished_at` is not 0, and the `stage_runs` and `run_packages` rows with the same `run_id` | `runs.started_at` |
 | `credential_audit` | `credential_events`; `credential_usage` | `occurred_at`; `day` (`YYYY-MM-DD`) |
 | `reliability` | `reliability_daily` | `day` (`YYYY-MM-DD`) |
 | `build_history` (files) | `<workspace>/artifacts/<run-id>/`, each run's stored stage outputs | the `runs` row's `started_at`; delete the directory with its run |
-| `operational` | `events`; `worker_health`; `build_queue` rows with status `succeeded`, `failed` or `cancelled`; `webhook_deliveries` | `occurred_at`; `last_seen_at`; `finished_at`; `received_at` (RFC 3339 text) |
-| `activity` | `activity` | `occurred_at` (RFC 3339 text) |
+| `operational` | `events`; `worker_health`; `build_queue` rows with status `succeeded`, `failed` or `cancelled`; `webhook_deliveries` | `occurred_at`; `last_seen_at`; `finished_at`; `received_at` |
+| `activity` | `activity` | `occurred_at` |
 
-Tooling that deletes `runs` rows should delete the run's artifacts directory too, or it stays on disk. Never delete a `runs` row without a `finished_at`, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them; the reliability summary keeps its counts. Published packages live in the package store, not the database, and are not part of any kind.
+Columns whose names end in `_at` are whole numbers: milliseconds since 1970 in UTC, or 0 for none.
+
+Tooling that deletes `runs` rows should delete the run's artifacts directory too, or it stays on disk. Never delete a `runs` row whose `finished_at` is 0, or a queued, running or blocked `build_queue` row: those are builds in progress. Deleting runs also deletes the failure details on them; the reliability summary keeps its counts. Published packages live in the package store, not the database, and are not part of any kind.
 
 ### Deleting build history by hand
 

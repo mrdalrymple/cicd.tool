@@ -11,7 +11,7 @@ import (
 func TestComponentHealthPrefersRecentChecks(t *testing.T) {
 	ctx := context.Background()
 	store := openReliabilityStore(t)
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Millisecond) // as it is stored
 	save := func(name, reporter, state, version string, age time.Duration) {
 		t.Helper()
 		if err := store.SaveComponentHealth(ctx, build.ComponentHealth{Name: name, Reporter: reporter, State: state,

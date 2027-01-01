@@ -39,7 +39,7 @@ func (s *Store) RecordRunSummary(ctx context.Context, summary build.RunSummary) 
 	if changed, err := result.RowsAffected(); err != nil || changed == 0 {
 		return err // already counted, or the run is gone
 	}
-	at := summary.At.UTC().Format(time.RFC3339Nano)
+	at := storedTime(summary.At)
 	for _, count := range summary.Counts {
 		k := count.Key
 		if _, err := tx.ExecContext(ctx, `INSERT INTO reliability_daily
@@ -110,9 +110,9 @@ type StepFailures struct {
 	Failures      int    `json:"failures"`
 	PassedOnRetry int    `json:"passed_on_retry"`
 	// Runs is how many times the step (or stage) ran in those days.
-	Runs      int    `json:"runs"`
-	LastRunID string `json:"last_run_id"`
-	LastAt    string `json:"last_at"`
+	Runs      int       `json:"runs"`
+	LastRunID string    `json:"last_run_id"`
+	LastAt    time.Time `json:"last_at"`
 }
 
 // BuildFailures lists the failures of the pipelines' own work (kinds build and
@@ -144,7 +144,7 @@ func (s *Store) BuildFailures(ctx context.Context, filter ReliabilityFilter) ([]
 	for rows.Next() {
 		var f StepFailures
 		if err := rows.Scan(&f.Repository, &f.Stage, &f.StepKey, &f.StepCommand, &f.Kind, &f.Phase,
-			&f.Failures, &f.PassedOnRetry, &f.Runs, &f.LastRunID, &f.LastAt); err != nil {
+			&f.Failures, &f.PassedOnRetry, &f.Runs, &f.LastRunID, readTime(&f.LastAt)); err != nil {
 			return nil, fmt.Errorf("read build failures: %w", err)
 		}
 		result = append(result, f)
@@ -155,12 +155,12 @@ func (s *Store) BuildFailures(ctx context.Context, filter ReliabilityFilter) ([]
 // InfrastructureFailures are the infrastructure failures in one stage phase
 // (or outside any stage) over the selected days.
 type InfrastructureFailures struct {
-	Stage        string `json:"stage"`
-	Phase        string `json:"phase"`
-	Failures     int    `json:"failures"`
-	Repositories int    `json:"repositories"`
-	LastRunID    string `json:"last_run_id"`
-	LastAt       string `json:"last_at"`
+	Stage        string    `json:"stage"`
+	Phase        string    `json:"phase"`
+	Failures     int       `json:"failures"`
+	Repositories int       `json:"repositories"`
+	LastRunID    string    `json:"last_run_id"`
+	LastAt       time.Time `json:"last_at"`
 }
 
 // InfrastructureReport is the infrastructure failures over the selected days,
@@ -189,7 +189,7 @@ func (s *Store) Infrastructure(ctx context.Context, filter ReliabilityFilter) (I
 	defer rows.Close()
 	for rows.Next() {
 		var f InfrastructureFailures
-		if err := rows.Scan(&f.Stage, &f.Phase, &f.Failures, &f.Repositories, &f.LastRunID, &f.LastAt); err != nil {
+		if err := rows.Scan(&f.Stage, &f.Phase, &f.Failures, &f.Repositories, &f.LastRunID, readTime(&f.LastAt)); err != nil {
 			return report, fmt.Errorf("read infrastructure failures: %w", err)
 		}
 		report.Failures = append(report.Failures, f)

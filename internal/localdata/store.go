@@ -69,7 +69,7 @@ func (s *Store) SaveRepository(ctx context.Context, repo build.Repository) error
 	_, err = s.db.ExecContext(ctx, `INSERT INTO repositories (id,url,full_name,branches_json,updated_at)
 		VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET url=excluded.url,
 		full_name=excluded.full_name,branches_json=excluded.branches_json,updated_at=excluded.updated_at`,
-		repo.ID, repo.URL, repo.FullName, string(branches), repo.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		repo.ID, repo.URL, repo.FullName, string(branches), storedTime(repo.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("save repository %q: %w", repo.FullName, err)
 	}
@@ -148,16 +148,12 @@ func (s *Store) Repositories(ctx context.Context) ([]build.Repository, error) {
 	var result []build.Repository
 	for rows.Next() {
 		var repo build.Repository
-		var branches, updated string
-		if err := rows.Scan(&repo.ID, &repo.URL, &repo.FullName, &branches, &updated); err != nil {
+		var branches string
+		if err := rows.Scan(&repo.ID, &repo.URL, &repo.FullName, &branches, readTime(&repo.UpdatedAt)); err != nil {
 			return nil, fmt.Errorf("read repository: %w", err)
 		}
 		if err := json.Unmarshal([]byte(branches), &repo.Branches); err != nil {
 			return nil, fmt.Errorf("decode branches for %q: %w", repo.FullName, err)
-		}
-		repo.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
-		if err != nil {
-			return nil, fmt.Errorf("parse repository refresh time: %w", err)
 		}
 		result = append(result, repo)
 	}
@@ -166,18 +162,14 @@ func (s *Store) Repositories(ctx context.Context) ([]build.Repository, error) {
 
 func (s *Store) RepositoryByURL(ctx context.Context, url string) (build.Repository, error) {
 	var repo build.Repository
-	var branches, updated string
+	var branches string
 	err := s.db.QueryRowContext(ctx, `SELECT id,url,full_name,branches_json,updated_at FROM repositories WHERE url=?`, url).
-		Scan(&repo.ID, &repo.URL, &repo.FullName, &branches, &updated)
+		Scan(&repo.ID, &repo.URL, &repo.FullName, &branches, readTime(&repo.UpdatedAt))
 	if err != nil {
 		return build.Repository{}, fmt.Errorf("repository %q: %w", url, err)
 	}
 	if err := json.Unmarshal([]byte(branches), &repo.Branches); err != nil {
 		return build.Repository{}, fmt.Errorf("decode repository branches: %w", err)
-	}
-	repo.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
-	if err != nil {
-		return build.Repository{}, fmt.Errorf("parse repository refresh time: %w", err)
 	}
 	return repo, nil
 }
@@ -212,7 +204,7 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 		failure_json=excluded.failure_json,passed_on_retry=excluded.passed_on_retry,
 		promotion=excluded.promotion,promoted_run=excluded.promoted_run,tag=excluded.tag,inputs_json=excluded.inputs_json`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
-		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
+		storedTime(run.StartedAt), storedTime(run.FinishedAt), run.Error,
 		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun, run.BaseIdentity, run.RebuildReason,
 		failureJSON, run.PassedOnRetry, run.Promotion, run.PromotedRun, run.Tag, inputs, failureKind)
 	if err != nil {
@@ -243,8 +235,8 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 		ON CONFLICT(run_id,name) DO UPDATE SET status=excluded.status,started_at=excluded.started_at,finished_at=excluded.finished_at,
 		error=excluded.error,output_hash=excluded.output_hash,phases_json=excluded.phases_json,
 		logs_json=excluded.logs_json,kept_from=excluded.kept_from`,
-		stage.RunID, stage.Name, stage.Status, stage.StartedAt.UTC().Format(time.RFC3339Nano),
-		timeText(stage.FinishedAt), stage.Error, stage.OutputHash, string(phases),
+		stage.RunID, stage.Name, stage.Status, storedTime(stage.StartedAt),
+		storedTime(stage.FinishedAt), stage.Error, stage.OutputHash, string(phases),
 		stage.Position, string(logs), stage.KeptFrom)
 	if err != nil {
 		return fmt.Errorf("save stage %q for run %q: %w", stage.Name, stage.RunID, err)
@@ -340,7 +332,7 @@ func (s *Store) closeRun(ctx context.Context, run *build.Run, cancelled bool, at
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE stage_runs SET status=?,finished_at=?,error=?,phases_json=?
-			WHERE run_id=? AND name=?`, status, timeText(at), message, string(phases), run.ID, stage.Name); err != nil {
+			WHERE run_id=? AND name=?`, status, storedTime(at), message, string(phases), run.ID, stage.Name); err != nil {
 			return err
 		}
 	}
@@ -351,7 +343,7 @@ func (s *Store) closeRun(ctx context.Context, run *build.Run, cancelled bool, at
 	// A run interrupted while taking over an earlier run's outputs did not
 	// reuse them after all.
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,finished_at=?,error=?,failure_kind=?,failure_json=?,reused_run=''
-		WHERE id=? AND status='running'`, status, timeText(at), message, failure.Kind, string(encoded), run.ID); err != nil {
+		WHERE id=? AND status='running'`, status, storedTime(at), message, failure.Kind, string(encoded), run.ID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -374,7 +366,7 @@ func (s *Store) Outcomes(ctx context.Context, identity string) ([]build.Run, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs
 		WHERE status IN ('succeeded','failed','interrupted') AND reused_run='' AND `+sameInputs+`
-		ORDER BY julianday(started_at) DESC`, identity, identity)
+		ORDER BY started_at DESC`, identity, identity)
 	if err != nil {
 		return nil, fmt.Errorf("find builds with identity %q: %w", identity, err)
 	}
@@ -426,9 +418,9 @@ func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
 	var result []build.Run
 	for rows.Next() {
 		var run build.Run
-		var started, finished, failure, inputs string
+		var failure, inputs string
 		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
-			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun,
+			readTime(&run.StartedAt), readTime(&run.FinishedAt), &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun,
 			&run.BaseIdentity, &run.RebuildReason, &failure, &run.PassedOnRetry,
 			&run.Promotion, &run.PromotedRun, &run.Tag, &inputs); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
@@ -443,15 +435,6 @@ func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
 			run.Inputs = &build.Manifest{}
 			if err := json.Unmarshal([]byte(inputs), run.Inputs); err != nil {
 				return nil, fmt.Errorf("read the inputs of run %q: %w", run.ID, err)
-			}
-		}
-		var err error
-		if run.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
-			return nil, fmt.Errorf("parse build start time: %w", err)
-		}
-		if finished != "" {
-			if run.FinishedAt, err = time.Parse(time.RFC3339Nano, finished); err != nil {
-				return nil, fmt.Errorf("parse build finish time: %w", err)
 			}
 		}
 		result = append(result, run)
@@ -488,7 +471,7 @@ func (s *Store) RecentRunStatuses(ctx context.Context, repositoryID string, limi
 // limit reads them all.
 func (s *Store) runStatuses(ctx context.Context, repositoryID string, limit int) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT commit_sha,status FROM runs
-		WHERE repository_id=? AND promotion='' ORDER BY julianday(started_at) DESC LIMIT ?`, repositoryID, limit)
+		WHERE repository_id=? AND promotion='' ORDER BY started_at DESC LIMIT ?`, repositoryID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list build statuses for repository %q: %w", repositoryID, err)
 	}
@@ -519,21 +502,13 @@ func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, err
 	var result []build.StageRun
 	for rows.Next() {
 		var stage build.StageRun
-		var started, finished, phases string
-		if err := rows.Scan(&stage.RunID, &stage.Name, &stage.Status, &started, &finished,
+		var phases string
+		if err := rows.Scan(&stage.RunID, &stage.Name, &stage.Status, readTime(&stage.StartedAt), readTime(&stage.FinishedAt),
 			&stage.Error, &stage.OutputHash, &phases, &stage.Position, &stage.KeptFrom); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(phases), &stage.Phases); err != nil {
 			return nil, fmt.Errorf("decode phases for stage %q: %w", stage.Name, err)
-		}
-		if stage.StartedAt, err = time.Parse(time.RFC3339Nano, started); err != nil {
-			return nil, err
-		}
-		if finished != "" {
-			if stage.FinishedAt, err = time.Parse(time.RFC3339Nano, finished); err != nil {
-				return nil, err
-			}
 		}
 		result = append(result, stage)
 	}
@@ -542,7 +517,7 @@ func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, err
 
 func (s *Store) ClaimDelivery(ctx context.Context, id string) (bool, error) {
 	result, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries (id,received_at) VALUES (?,?)
-		ON CONFLICT(id) DO NOTHING`, id, time.Now().UTC().Format(time.RFC3339Nano))
+		ON CONFLICT(id) DO NOTHING`, id, time.Now().UnixMilli())
 	if err != nil {
 		return false, fmt.Errorf("record webhook delivery: %w", err)
 	}
@@ -597,7 +572,7 @@ func (s *Store) SavePollingHeads(ctx context.Context, repositoryURL string, head
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO polling_repositories (url,observed_at) VALUES (?,?)
 		ON CONFLICT(url) DO UPDATE SET observed_at=excluded.observed_at`,
-		repositoryURL, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		repositoryURL, time.Now().UnixMilli()); err != nil {
 		return fmt.Errorf("save polling snapshot for %q: %w", repositoryURL, err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM polling_repository_heads WHERE repository_url=?`, repositoryURL); err != nil {
@@ -622,7 +597,7 @@ func (s *Store) RecordEvent(ctx context.Context, event build.Event) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO events
 		(kind,message,current_sha,updated_sha,occurred_at) VALUES (?,?,?,?,?)`,
 		event.Kind, event.Message, event.CurrentSHA, event.UpdatedSHA,
-		event.OccurredAt.UTC().Format(time.RFC3339Nano))
+		storedTime(event.OccurredAt))
 	if err != nil {
 		return fmt.Errorf("record event %q: %w", event.Kind, err)
 	}
@@ -642,14 +617,9 @@ func (s *Store) RecentEvents(ctx context.Context, limit int) ([]build.Event, err
 	events := make([]build.Event, 0, limit)
 	for rows.Next() {
 		var event build.Event
-		var occurredAt string
 		if err := rows.Scan(&event.ID, &event.Kind, &event.Message, &event.CurrentSHA,
-			&event.UpdatedSHA, &occurredAt); err != nil {
+			&event.UpdatedSHA, readTime(&event.OccurredAt)); err != nil {
 			return nil, fmt.Errorf("read recent event: %w", err)
-		}
-		event.OccurredAt, err = time.Parse(time.RFC3339Nano, occurredAt)
-		if err != nil {
-			return nil, fmt.Errorf("parse event time %q: %w", occurredAt, err)
 		}
 		events = append(events, event)
 	}
@@ -663,8 +633,8 @@ func (s *Store) RecentEvents(ctx context.Context, limit int) ([]build.Event, err
 // stages, package records and stored outputs under artifactRoot. Outputs are
 // removed only for run IDs of the form this application writes.
 func (s *Store) PruneBefore(ctx context.Context, cutoff time.Time, artifactRoot string) (int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE finished_at != '' AND started_at < ?`,
-		cutoff.UTC().Format(time.RFC3339Nano))
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM runs WHERE finished_at<>0 AND started_at<?`,
+		storedTime(cutoff))
 	if err != nil {
 		return 0, fmt.Errorf("find expired runs: %w", err)
 	}
@@ -715,14 +685,14 @@ func (s *Store) DeleteRun(ctx context.Context, id, artifactRoot string) error {
 	}
 	defer tx.Rollback()
 
-	var finished string
+	var finished int64
 	if err := tx.QueryRowContext(ctx, `SELECT finished_at FROM runs WHERE id=?`, id).Scan(&finished); err != nil {
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("run %q not found", id)
 		}
 		return fmt.Errorf("read run %q before deletion: %w", id, err)
 	}
-	if finished == "" {
+	if finished == 0 {
 		return fmt.Errorf("cannot delete run %q while it is active", id)
 	}
 	if err := removeRunArtifacts(artifactRoot, id); err != nil {
@@ -737,7 +707,7 @@ func (s *Store) DeleteRun(ctx context.Context, id, artifactRoot string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM run_packages WHERE run_id=?`, id); err != nil {
 		return fmt.Errorf("delete package records for run %q: %w", id, err)
 	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=? AND finished_at != ''`, id)
+	result, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=? AND finished_at<>0`, id)
 	if err != nil {
 		return fmt.Errorf("delete run %q: %w", id, err)
 	}
@@ -761,7 +731,7 @@ func (s *Store) ClearCompletedRuns(ctx context.Context, artifactRoot string) (in
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM runs WHERE finished_at != '' ORDER BY id`)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM runs WHERE finished_at<>0 ORDER BY id`)
 	if err != nil {
 		return 0, fmt.Errorf("list completed runs for cleanup: %w", err)
 	}
@@ -800,7 +770,7 @@ func (s *Store) ClearCompletedRuns(ctx context.Context, artifactRoot string) (in
 		if _, err := tx.ExecContext(ctx, `DELETE FROM run_packages WHERE run_id=?`, id); err != nil {
 			return 0, fmt.Errorf("delete package records for run %q: %w", id, err)
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=? AND finished_at != ''`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM runs WHERE id=? AND finished_at<>0`, id); err != nil {
 			return 0, fmt.Errorf("delete run %q: %w", id, err)
 		}
 	}
@@ -833,11 +803,4 @@ func removeRunArtifacts(root, id string) error {
 		return fmt.Errorf("remove artifacts for run %q: %w", id, err)
 	}
 	return nil
-}
-
-func timeText(value time.Time) string {
-	if value.IsZero() {
-		return ""
-	}
-	return value.UTC().Format(time.RFC3339Nano)
 }

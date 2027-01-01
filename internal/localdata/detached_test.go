@@ -32,7 +32,7 @@ func abandonedNow(t *testing.T, store *Store) []build.AbandonedStage {
 
 func TestDetachedStageIsFoundByItsJobUntilItIsDeleted(t *testing.T) {
 	store, ctx := detachedStore(t), context.Background()
-	at := time.Unix(1000, 5).UTC()
+	at := time.UnixMilli(1000_005).UTC()
 	older := build.DetachedStage{RunID: "run", Stage: "build", EventID: "job", Platform: "linux/amd64", Handle: `{"pod":"a"}`, StartedAt: at}
 	newer := build.DetachedStage{RunID: "run", Stage: "test", EventID: "job", Handle: `{"pod":"b"}`, StartedAt: at.Add(time.Second)}
 	for _, stage := range []build.DetachedStage{older, newer} {

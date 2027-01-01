@@ -28,13 +28,9 @@ func (s *Store) ReleaseTags(ctx context.Context, repositoryURL string) ([]releas
 	tags := []release.Tag{}
 	for rows.Next() {
 		var tag release.Tag
-		var updated string
 		if err := rows.Scan(&tag.RepositoryURL, &tag.Promotion, &tag.Name, &tag.Commit, &tag.Object,
-			&tag.Status, &tag.Detail, &tag.EventID, &tag.RunID, &updated); err != nil {
+			&tag.Status, &tag.Detail, &tag.EventID, &tag.RunID, readTime(&tag.UpdatedAt)); err != nil {
 			return nil, fmt.Errorf("read release tag: %w", err)
-		}
-		if tag.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated); err != nil {
-			return nil, fmt.Errorf("parse the time of release tag %q: %w", tag.Name, err)
 		}
 		tags = append(tags, tag)
 	}
@@ -52,7 +48,7 @@ func insertReleaseTag(ctx context.Context, db execer, tag release.Tag) (sql.Resu
 	return db.ExecContext(ctx, `INSERT INTO release_tags (repository_key,`+releaseTagColumns+`)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
 		repositoryKey(tag.RepositoryURL), tag.RepositoryURL, tag.Promotion, tag.Name, tag.Commit, tag.Object,
-		tag.Status, tag.Detail, tag.EventID, tag.RunID, tag.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		tag.Status, tag.Detail, tag.EventID, tag.RunID, storedTime(tag.UpdatedAt))
 }
 
 // SaveReleaseTag replaces a release tag that is still as it was read, or adds
@@ -65,7 +61,7 @@ func (s *Store) SaveReleaseTag(ctx context.Context, was, tag release.Tag) (bool,
 	} else {
 		result, err = s.db.ExecContext(ctx, `UPDATE release_tags SET commit_sha=?,object_sha=?,status=?,detail=?,event_id=?,run_id=?,updated_at=?
 			WHERE repository_key=? AND promotion=? AND tag=? AND status=? AND object_sha=? AND event_id=?`,
-			tag.Commit, tag.Object, tag.Status, tag.Detail, tag.EventID, tag.RunID, tag.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			tag.Commit, tag.Object, tag.Status, tag.Detail, tag.EventID, tag.RunID, storedTime(tag.UpdatedAt),
 			repositoryKey(was.RepositoryURL), was.Promotion, was.Name, was.Status, was.Object, was.EventID)
 	}
 	if err != nil {
@@ -83,7 +79,7 @@ func (s *Store) SaveReleaseTag(ctx context.Context, was, tag release.Tag) (bool,
 func (s *Store) RetryReleaseTag(ctx context.Context, repositoryURL, promotion, name string) (bool, error) {
 	result, err := s.db.ExecContext(ctx, `UPDATE release_tags SET status=?,detail='',event_id='',run_id='',updated_at=?
 		WHERE repository_key=? AND promotion=? AND tag=? AND status IN (?,?)`,
-		release.StatusWaiting, time.Now().UTC().Format(time.RFC3339Nano),
+		release.StatusWaiting, time.Now().UnixMilli(),
 		repositoryKey(repositoryURL), promotion, name, release.StatusRefused, release.StatusFailed)
 	if err != nil {
 		return false, fmt.Errorf("retry release tag %q: %w", name, err)
