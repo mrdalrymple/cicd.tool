@@ -2,7 +2,9 @@ package localdata
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,5 +172,33 @@ func TestReliabilityReportsShowTheNewestRunOfSeveralDays(t *testing.T) {
 	}
 	if got := report.Failures[0]; got.Failures != 3 || got.LastRunID != build.FailureInfrastructure+"-a" || !got.LastAt.Equal(newest) {
 		t.Errorf("infrastructure = %+v, want three, described by the newest", got)
+	}
+}
+
+func TestAPassOnRetryOfAClearedFailureHasNoLastTime(t *testing.T) {
+	ctx := context.Background()
+	store := openReliabilityStore(t)
+	at := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	if err := store.SaveRun(ctx, build.Run{ID: "flaky", Status: "failed", StartedAt: at, BaseIdentity: "sha256:1",
+		Failure: &build.Failure{Kind: build.FailureBuild}}); err != nil {
+		t.Fatal(err)
+	}
+	key := build.SummaryKey{Day: "2026-12-20", Repository: repoKey, Stage: "test", Kind: build.FailureBuild, StepKey: "k"}
+	if err := store.RecordRunSummary(ctx, summaryOf("flaky", "2026-12-20", &key, at)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClearReliability(ctx, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkPassedOnRetry(ctx, "sha256:1", "retry", true); err != nil {
+		t.Fatal(err)
+	}
+	failures, err := store.BuildFailures(ctx, ReliabilityFilter{})
+	if err != nil || len(failures) != 1 {
+		t.Fatalf("build failures = %+v, %v, want the row that was made again", failures, err)
+	}
+	encoded, err := json.Marshal(failures[0])
+	if err != nil || strings.Contains(string(encoded), "last_at") {
+		t.Errorf("encoded as %s, %v, want no last time", encoded, err)
 	}
 }

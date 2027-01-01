@@ -116,7 +116,7 @@ type StepFailures struct {
 	// Runs is how many times the step (or stage) ran in those days.
 	Runs      int       `json:"runs"`
 	LastRunID string    `json:"last_run_id"`
-	LastAt    time.Time `json:"last_at"`
+	LastAt    time.Time `json:"last_at,omitzero"`
 }
 
 // BuildFailures lists the failures of the pipelines' own work (kinds build and
@@ -168,7 +168,7 @@ type InfrastructureFailures struct {
 	Failures     int       `json:"failures"`
 	Repositories int       `json:"repositories"`
 	LastRunID    string    `json:"last_run_id"`
-	LastAt       time.Time `json:"last_at"`
+	LastAt       time.Time `json:"last_at,omitzero"`
 }
 
 // InfrastructureReport is the infrastructure failures over the selected days,
