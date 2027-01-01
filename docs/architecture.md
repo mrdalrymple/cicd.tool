@@ -31,6 +31,13 @@ The product will be renamed. `internal/product` is the only Go source of the nam
 
 `internal/localdata` is the only package with SQL. Its schema is the files in `migrations/`, applied once each in the order of their names, and recorded with a checksum in `schema_migrations`. Until the first release there are no upgrades to support (see "Persistence technology" in the requirements): change `0001_baseline.sql` itself, and fold any later file into it whenever that is convenient. A database that other files made is refused with an error that says to delete it, never changed or deleted by the application. Comments and indentation do not count as a change.
 
+SQLite is the only database until after the first release; PostgreSQL follows as one piece of work. The queries avoid what only SQLite accepts, but none of them has run on PostgreSQL yet. Known to be left for that work:
+
+- Placeholders (`?` instead of `$1`), and the schema's `AUTOINCREMENT` and `WITHOUT ROWID`.
+- Opening and migrating: `PRAGMA`, `BEGIN IMMEDIATE` and `sqlite_master` in `OpenStore` and `schema.go`, and the limit of one connection.
+- What relies on a single writer. Workers that claim a job at the same moment would pick the same one, and all but one would find nothing (`FOR UPDATE SKIP LOCKED` solves it). The limit on queued builds could be passed by a few. Activity IDs could become visible out of order (see "Live page updates").
+- Running the store's tests against both databases.
+
 ## Local service composition and UI roles
 
 Keep the regular UI focused on the user-facing build and repository experience, and keep administrator operational reporting as a distinct Status interface. `serve status` includes the page and its API by default; `--status-surface api` and `--status-surface page` allow either surface to run separately. Page-only mode requires the URL of another server's status API (`--status-api-url`) and proxies requests server-side; an upstream bearer token is supplied through an environment-variable reference, not exposed to browser code, and requires HTTPS plus local proxy authentication. The `serve` command supervises the UI, packages, status, webhook, polling, worker, and maintenance components: with no component names it starts all available components, skipping only the webhook listener with a warning when the control repo names no `internal_credentials.webhook_secret`. Explicitly selecting `webhook` without a secret is an error; do not start an unauthenticated listener. With one or more names, `serve` starts exactly that selection. HTTP components share one listener; the regular UI and its API use `/` and `/api`, the packages component takes `/packages` and `/api/packages` from it, status uses `/status` and `/api/status`, and the webhook uses `/github/webhook`. When both UI surfaces are active, both pages provide navigation between them. The components remain independently selectable so users can run only the processes they need.
@@ -87,7 +94,7 @@ Workspace-local defaults:
 
 - Config: `<workspace>/config.yaml`.
 - Artifact storage: `<workspace>/artifacts`.
-- Metadata/cache database: `<workspace>/data.db`, created on first launch. PostgreSQL may be selected for shared or hosted installations.
+- Metadata/cache database: `<workspace>/data.db`, created on first launch. After the first release, PostgreSQL may be selected for shared or hosted installations.
 - Build execution and image building: detect Docker and use its local daemon/image store by default. Check both executable and daemon availability and report actionable errors only when a requested operation needs Docker.
 - Webhook endpoint: construct and print `<base-url>:<port>/WEBHOOK_PATH` at startup, where the base URL and port come from infrastructure configuration. Do not ask the user to invent or enter the URL during application setup. A loopback URL is not reachable by a remote Git host; explain that infrastructure must expose it through routing, a reverse proxy, or a tunnel.
 - Webhook authentication: support an optional provider webhook secret where required. Generate or accept it through a secure input path, retain only a secure reference, and resolve it at runtime; never write it to ordinary config or logs.
