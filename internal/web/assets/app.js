@@ -253,7 +253,7 @@ function stageList(choose) {
 // The sizes of a flow in pixels: a block is two sides and a middle, with the
 // agent below all three. Its lines are calculated from these, so the styles
 // take them from here too.
-const flowSize = {side: 36, middle: 168, top: 48, agent: 26, gap: 48, rowGap: 24, dot: 22, edge: 10, room: 24, inset: 24};
+const flowSize = {side: 36, middle: 168, top: 48, agent: 26, gap: 48, rowGap: 24, dot: 22, edge: 10, room: 24, bend: 64, tightBend: 24};
 // The dots at the ends of a flow. No stage can have such a name.
 const flowStart = '/start', flowEnd = '/end';
 // Where everything in a flow goes. A stage is one column after the last stage it
@@ -305,10 +305,13 @@ function flowLayout(stages, available) {
   }
 
   const size = flowSize, block = 2 * size.side + size.middle, height = size.top + size.agent;
-  const side = size.edge + size.inset + size.dot + size.gap;
-  const natural = 2 * side + last * (block + size.gap) - (last ? size.gap : 0);
-  const slack = Math.max(0, Math.floor((available - natural) / 2));
-  const width = natural + 2 * slack;
+  // The arrows bend less only where that saves the diagram from scrolling.
+  const bare = 2 * (size.edge + size.dot + size.gap) + last * (block + size.gap) - (last ? size.gap : 0);
+  const spare = Math.floor((available - bare) / 2);
+  const bend = spare < size.tightBend ? size.bend : Math.min(size.bend, spare);
+  const slack = Math.max(0, spare - bend);
+  const side = size.edge + bend + size.dot + size.gap;
+  const width = bare + 2 * (bend + slack);
   const start = places.get(flowStart), end = places.get(flowEnd);
   start.row = middle(stages.filter(stage => !stage.Needs.length).map(stage => stage.Name));
   end.row = middle(end.from);
@@ -320,7 +323,7 @@ function flowLayout(stages, available) {
     place.end = place.x + block;
     lowest = Math.max(lowest, place.y + (place.lane ? 0 : height - size.top / 2));
   }
-  start.x = size.edge + size.dot / 2 + size.inset + Math.round(slack / 3);
+  start.x = size.edge + size.dot / 2 + bend + Math.round(slack / 3);
   end.x = width - start.x;
   const arrows = [size.edge + size.dot / 2, width - size.edge - size.dot / 2];
   lowest = Math.max(lowest, start.y + size.dot / 2, end.y + size.dot / 2);
