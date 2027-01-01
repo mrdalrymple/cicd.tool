@@ -562,17 +562,13 @@ function releaseHint(build) {
   return hint;
 }
 
-// One line saying how a build is doing.
+// One line saying how a build is doing. Why it failed is told below its stages.
 function resultText(run, stages) {
   if (run.Status === 'running') {
     const active = stages.filter(stage => stage.Status === 'running').map(stage => stage.Name);
     const done = stages.filter(stage => !['running', 'pending'].includes(stage.Status)).length;
     return 'Running' + (active.length ? ' ' + active.join(', ') : '') +
       (stages.length ? ' | ' + done + ' of ' + stages.length + ' stages done' : '');
-  }
-  if (run.Failure) {
-    const summary = failureSummary(run.Failure);
-    return run.Status === 'interrupted' ? summary[0].toUpperCase() + summary.slice(1) : 'Failed: ' + summary;
   }
   return run.Status[0].toUpperCase() + run.Status.slice(1);
 }
@@ -602,8 +598,8 @@ function failureNotes(run) {
   const interrupted = run.Status === 'interrupted';
   const notes = [];
   if (run.Failure) {
-    // In full here, as the status line may be too short for it.
-    notes.push(element('p', interrupted ? '' : 'build-error', resultText(run, [])), element('p', 'metadata', failureAdvice(run)));
+    const summary = failureSummary(run.Failure);
+    notes.push(element('p', interrupted ? '' : 'build-error', summary[0].toUpperCase() + summary.slice(1)), element('p', 'metadata', failureAdvice(run)));
   }
   if (run.Error && !interrupted) notes.push(element('p', 'build-error', 'Build error: ' + run.Error));
   if (run.Failure && run.Failure.excerpt) {
