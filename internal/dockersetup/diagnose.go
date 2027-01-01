@@ -495,6 +495,10 @@ func (d *diagnosis) verdict(ctx context.Context, targetOS string, expected bool,
 	if resolution.StartedByBuild {
 		verdict.Fix = "nothing to do if that engine is set up: the first build that needs it starts it. Otherwise: " + verdict.Fix
 	}
+	if service := resolution.Engine.StoppedService; targetOS == "windows" && service != "" {
+		verdict.Fix = "in an Administrator terminal, run `sc.exe start " + service + "`; if it does not start, restart Docker Desktop"
+		return verdict
+	}
 	// An engine that is set up but simply stopped is started by the runner when a
 	// build needs it, so say that instead of sending the user back through setup.
 	if resolution.Configured && strings.Contains(resolution.Err, "not running") {

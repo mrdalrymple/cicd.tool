@@ -423,6 +423,11 @@ func (d *DockerCLI) checkOSReady(ctx context.Context, targetOS string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if targetOS == "windows" && (startErr != nil || readyOS == "") {
+			if service := d.stoppedDesktopService(ctx, engine); service != "" {
+				return stoppedDesktopServiceError(service, errors.Join(err, startErr))
+			}
+		}
 		if startErr != nil {
 			return fmt.Errorf("Docker daemon for %s is unavailable: %w\n%s",
 				targetOS, errors.Join(err, startErr), d.platformInstructions(targetOS, engine.name))
@@ -755,7 +760,12 @@ func (d *DockerCLI) serverOS(ctx context.Context, engine dockerEngineContext) (s
 	}
 	serverOS := strings.TrimSpace(string(output))
 	if serverOS != "linux" && serverOS != "windows" {
-		return "", fmt.Errorf("Docker context %q reported unsupported server OS %q", engine.name, serverOS)
+		// Some Docker versions print why the engine did not answer and still
+		// exit with success.
+		if serverOS == "" {
+			serverOS = "it did not say which containers it serves"
+		}
+		return "", fmt.Errorf("Docker context %q did not answer properly: %s", engine.name, serverOS)
 	}
 	return serverOS, nil
 }

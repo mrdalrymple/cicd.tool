@@ -327,6 +327,20 @@ func TestDiagnoseSaysAStoppedEngineStartsItselfDuringABuild(t *testing.T) {
 	}
 }
 
+func TestDiagnoseSaysHowToStartDockerDesktopsStoppedWindowsService(t *testing.T) {
+	reason := `its Windows service "docker" is stopped`
+	engines := fakeEngines{resolve: map[string]execution.Resolution{
+		"linux": serving(linuxContextName, "tcp://127.0.0.1:2375", "linux", true),
+		"windows": {TargetOS: "windows", Configured: true, Err: reason, Engine: execution.EngineInfo{
+			Name: "desktop-windows", Host: "npipe:////./pipe/dockerDesktopWindowsEngine", Local: true, Err: reason, StoppedService: "docker"}},
+	}}
+	report, _ := diagnoseWindows(t, scMissing, wslStopped, engines, `C:\Program Files\Docker\Docker\Docker Desktop.exe`)
+	out := text(report)
+	if !strings.Contains(out, "Administrator terminal, run `sc.exe start docker`") || strings.Contains(out, "A build starts it itself") {
+		t.Errorf("report does not give the one fix that works:\n%s", out)
+	}
+}
+
 func TestDiagnoseDoesNotExpectWindowsAfterALinuxOnlySetup(t *testing.T) {
 	desktop := `C:\Program Files\Docker\Docker\Docker Desktop.exe`
 	engines := fakeEngines{resolve: map[string]execution.Resolution{

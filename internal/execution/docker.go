@@ -69,6 +69,7 @@ type DockerCLI struct {
 	holdDistro    func(distro string) (<-chan struct{}, error)
 	wslPath       func(ctx context.Context, distro, path string) (string, error)
 	goos          string                                                       // host OS; runtime.GOOS unless a test sets it
+	queryService  func(ctx context.Context, name string) (string, error)       // what sc.exe says about a service; queryWindowsService unless a test sets it
 	startCmd      func(ctx context.Context, name string, args ...string) error // starts a local engine; runStartCommand unless a test sets it
 }
 

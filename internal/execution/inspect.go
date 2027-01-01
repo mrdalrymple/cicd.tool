@@ -20,6 +20,9 @@ type EngineInfo struct {
 	Reachable bool   // answered an info request in time
 	ServerOS  string // "linux" or "windows" when reachable
 	Err       string // why it is not usable, when it is not
+	// StoppedService is the stopped Windows service behind an engine that does
+	// not answer, which only an administrator can start.
+	StoppedService string
 }
 
 // Resolution is the engine a build for one container OS would use.
@@ -88,6 +91,10 @@ func (d *DockerCLI) inspectEngine(ctx context.Context, name string, current bool
 	serverOS, err := d.serverOS(probe, engine)
 	if err != nil {
 		info.Err = shortReason(err.Error(), engine.host)
+		if service := d.stoppedDesktopService(ctx, engine); service != "" {
+			info.StoppedService = service
+			info.Err = fmt.Sprintf("its Windows service %q is stopped", service)
+		}
 		return info
 	}
 	info.Reachable, info.ServerOS = true, serverOS
