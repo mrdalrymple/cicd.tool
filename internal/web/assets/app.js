@@ -198,12 +198,16 @@ let buildStyle = 'list';
 try {
   if (localStorage.getItem(styleKey) === 'flow') buildStyle = 'flow';
 } catch (cause) { /* Without storage, the choice lasts as long as the page. */ }
-// Radio buttons in the place that a page with builds has for them.
+// A toggle in the place that a page with builds has for it. It is made of radio
+// buttons, for the keyboard and for screen readers.
 const stylePlace = document.getElementById('build-style');
 if (stylePlace) {
   stylePlace.className = 'build-style';
   stylePlace.setAttribute('role', 'radiogroup');
-  stylePlace.setAttribute('aria-label', 'Style of the builds');
+  const name = element('span', '', 'Style'), toggle = element('span', 'style-toggle');
+  name.id = 'build-style-name';
+  stylePlace.setAttribute('aria-labelledby', name.id);
+  stylePlace.append(name, toggle);
   for (const [value, title] of [['list', 'List'], ['flow', 'Flow']]) {
     const label = element('label');
     const radio = element('input');
@@ -213,8 +217,8 @@ if (stylePlace) {
       try { localStorage.setItem(styleKey, buildStyle); } catch (cause) { /* As above. */ }
       for (const card of document.querySelectorAll('.build-card')) card.restyle();
     });
-    label.append(radio, title);
-    stylePlace.append(label);
+    label.append(radio, element('span', '', title));
+    toggle.append(label);
   }
 }
 // The stages as a list. Stages arrive in dependency order, with ties broken by
