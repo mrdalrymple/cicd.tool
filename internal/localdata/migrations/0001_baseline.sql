@@ -96,6 +96,9 @@ CREATE TABLE build_queue (
 	-- What a blocked job waits for; last_error has the full error.
 	blocked_kind TEXT NOT NULL DEFAULT '', blocked_subject TEXT NOT NULL DEFAULT ''
 );
+-- Only one build of a commit is active at a time, however it was started.
+CREATE UNIQUE INDEX build_queue_active_commit ON build_queue(repository_key,commit_sha)
+	WHERE status IN ('queued','running','blocked');
 CREATE INDEX build_queue_status_id ON build_queue(status,id);
 CREATE INDEX build_queue_running_lease ON build_queue(status,lease_until);
 

@@ -44,12 +44,9 @@ func (s *Store) EnqueueBuild(ctx context.Context, request build.TriggerRequest, 
 		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,promotion,promoted_run,status,created_at)
 		SELECT ?,?,?,?,?,?,?,?,?,?,?,'queued',?
 		WHERE (SELECT COUNT(*) FROM build_queue WHERE status IN ('queued','blocked')) < ?
-		AND NOT EXISTS (SELECT 1 FROM build_queue
-			WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked'))
-		ON CONFLICT(event_id) DO NOTHING`,
+		ON CONFLICT DO NOTHING`, // the event was queued before, or the commit has an active build
 		request.EventID, request.RepositoryURL, repositoryKey(request.RepositoryURL), request.Ref, request.Commit, request.EventType,
-		request.Trigger, retry, request.RebuildReason, request.Promotion, request.PromotedRun, time.Now().UnixMilli(), maxQueued,
-		repositoryKey(request.RepositoryURL), request.Commit)
+		request.Trigger, retry, request.RebuildReason, request.Promotion, request.PromotedRun, time.Now().UnixMilli(), maxQueued)
 	if err != nil {
 		return false, fmt.Errorf("enqueue build: %w", err)
 	}
@@ -218,13 +215,11 @@ func (s *Store) StartInlineBuild(ctx context.Context, request build.TriggerReque
 	row := s.db.QueryRowContext(ctx, `INSERT INTO build_queue
 		(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,rebuild_reason,promotion,promoted_run,status,
 		 created_at,started_at,attempts,worker_id,lease_token,lease_until,inline)
-		SELECT ?,?,?,?,?,?,?,0,?,?,?,'running',?,?,1,?,?,?,1
-		WHERE NOT EXISTS (SELECT 1 FROM build_queue
-			WHERE repository_key=? AND commit_sha=? AND status IN ('queued','running','blocked'))
-		RETURNING id`,
+		VALUES (?,?,?,?,?,?,?,0,?,?,?,'running',?,?,1,?,?,?,1)
+		ON CONFLICT DO NOTHING RETURNING id`,
 		eventID, request.RepositoryURL, repositoryKey(request.RepositoryURL), request.Ref, request.Commit,
 		request.EventType, request.Trigger, request.RebuildReason, request.Promotion, request.PromotedRun, storedTime(now), storedTime(now), holder, token,
-		storedTime(now.Add(lease)), repositoryKey(request.RepositoryURL), request.Commit)
+		storedTime(now.Add(lease)))
 	job := BuildJob{Request: request, Attempts: 1, WorkerID: holder, LeaseToken: token}
 	job.Request.EventID = eventID
 	err = row.Scan(&job.ID)

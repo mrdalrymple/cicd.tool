@@ -461,3 +461,36 @@ func TestBuildWaitingCountsWhatAWorkerCouldClaim(t *testing.T) {
 	}
 	check("a blocked build", false)
 }
+
+func TestTheDatabaseRefusesASecondActiveBuildOfACommit(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	insert := func(event, status string) error {
+		_, err := store.db.ExecContext(ctx, `INSERT INTO build_queue
+			(event_id,repository_url,repository_key,ref,commit_sha,event_type,trigger_source,retry,status,created_at)
+			VALUES (?,'u','u','main','commit-a','push','poll',0,?,1)`, event, status)
+		return err
+	}
+	for _, ended := range []string{"succeeded", "failed", "cancelled"} {
+		if err := insert(ended, ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, active := range []string{"queued", "running", "blocked"} {
+		if err := insert(active, active); err != nil {
+			t.Fatalf("a %s build after ended ones: %v", active, err)
+		}
+		for _, second := range []string{"queued", "running", "blocked"} {
+			if insert("second", second) == nil {
+				t.Errorf("a %s build was added beside a %s one", second, active)
+			}
+		}
+		if _, err := store.db.ExecContext(ctx, `UPDATE build_queue SET status='failed' WHERE event_id=?`, active); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
