@@ -22,6 +22,10 @@ function commitReference(sha, url) {
   open.prepend(code);
   return open;
 }
+// What names a commit: its message and then its SHA.
+function commitLine(sha, message, url) {
+  return [element('span', '', message || 'Commit'), ' ', commitReference(sha, url)];
+}
 function phaseLabel(name) {
   return ({
     container_setup: 'Container setup (image/Dockerfile)',
@@ -971,13 +975,15 @@ function failureNotes(run) {
 }
 // One build, as shown below a commit and on its own page, in the order things
 // happen: what it takes, its stages, and what it makes. What can appear or grow
-// while it runs comes below its stages, so that they stay where they are.
-function buildCard(id, linkToPage) {
+// while it runs comes below its stages, so that they stay where they are. Under
+// its commit, whose message is above it, it links to its own page instead of
+// repeating that.
+function buildCard(id, underCommit) {
   const card = element('article', 'build-card');
   const heading = element('h3', 'build-commit');
   const line = element('div', 'build-line');
   const name = element('span', 'build-id', 'Build ');
-  if (linkToPage) {
+  if (underCommit) {
     const link = runLink(id);
     link.title = 'Open this build\'s page';
     name.append(link);
@@ -1013,7 +1019,8 @@ function buildCard(id, linkToPage) {
     browser.update(build);
   }
   card.restyle = () => { if (shown) drawStages(shown); };
-  card.append(heading, line, metadata, notes, inbox, unknownFlow, failure, outbox, links);
+  if (!underCommit) card.append(heading);
+  card.append(line, metadata, notes, inbox, unknownFlow, failure, outbox, links);
   card.update = build => {
     shown = build;
     const run = build.run;
@@ -1023,7 +1030,7 @@ function buildCard(id, linkToPage) {
     resultLabel.classList.toggle('build-error', run.Status === 'failed');
     showTime(resultTime, run.StartedAt, run.FinishedAt, isRunning);
     redraw(heading, [build.commit_message, run.Commit, build.commit_url], () =>
-      [element('span', '', build.commit_message || 'Commit'), commitReference(run.Commit, build.commit_url)]);
+      commitLine(run.Commit, build.commit_message, build.commit_url));
     const times = timing(run.StartedAt, run.FinishedAt);
     metadata.textContent = (run.Version ? 'Version: ' + run.Version + ' | ' : '') + 'Trigger: ' + run.Trigger +
       ' | Attempts: ' + run.Attempts + (times ? ' | ' + times : '');
@@ -1047,7 +1054,7 @@ function buildCard(id, linkToPage) {
 // Shows builds in a container, newest first. A card stays the same element for
 // as long as its build is shown, so nothing in it moves or loses its place
 // when another part changes.
-function showBuilds(container, builds, linkToPage) {
+function showBuilds(container, builds, underCommit) {
   const existing = new Map();
   for (const card of container.children) existing.set(card.dataset.run, card);
   let position = container.firstElementChild;
@@ -1056,7 +1063,7 @@ function showBuilds(container, builds, linkToPage) {
     let card = existing.get(id);
     existing.delete(id);
     if (!card) {
-      card = buildCard(id, linkToPage);
+      card = buildCard(id, underCommit);
       card.dataset.run = id;
     }
     if (card === position) position = position.nextElementSibling;

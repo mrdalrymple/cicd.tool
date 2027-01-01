@@ -132,6 +132,27 @@ func TestBuildsNameTheirCommit(t *testing.T) {
 	}
 }
 
+func TestACommitWithoutBuildsIsDescribed(t *testing.T) {
+	handler := Handler{Store: unbuiltStore{}, Git: testRepositoryGit{}, Queue: &testQueue{}}
+	for commit, want := range map[string]string{
+		strings.Repeat("a", 40): `"commit_message":"first","commit_message_error":""`,
+		strings.Repeat("b", 40): `"commit_message":"","commit_message_error":"unexpected commit`,
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/repositories/repo-1/commits/"+commit+"/builds", nil))
+		if body := response.Body.String(); response.Code != http.StatusOK || !strings.Contains(body, want) ||
+			!strings.Contains(body, `"builds":[]`) || !strings.Contains(body, `"commit_url":"https://github.com/acme/tool/commit/`+commit) {
+			t.Errorf("%d %s; want %s", response.Code, body, want)
+		}
+	}
+}
+
+type unbuiltStore struct{ testStore }
+
+func (unbuiltStore) RunsForCommit(context.Context, string, string) ([]build.Run, error) {
+	return nil, nil
+}
+
 type testQueue struct {
 	requests   []build.TriggerRequest
 	stats      build.QueueStats

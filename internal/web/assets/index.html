@@ -29,8 +29,15 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 .repository-actions svg{width:1rem;height:1rem}
 #error{color:#a00}
 #builds-section{margin-top:1.25rem}
+#builds-section .build-heading{gap:.5rem 1.5rem}
+#selected-commit{margin:0;min-width:0;overflow-wrap:anywhere}
+/* One of the two buttons shows, in a place as wide as the widest, so that what is
+   beside them stays where it is when a build ends. */
+.build-actions{display:inline-grid}
+.build-actions>button{grid-area:1/1}
+.build-actions>[hidden]{display:block;visibility:hidden}
 /* Keeps its height, so that builds stay in place when a build ends. */
-.build-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-height:2.5rem}
+#builds-status{min-height:1.5em;margin:.5rem 0}
 #blocked article,#releases article{border-color:#d9a400;background:#fffaeb}
 #blocked button,#releases button{margin-right:.5rem}
 #blocked pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
@@ -56,10 +63,11 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 <div class="scroll-list"><ul id="commits" class="commit-list"></ul></div>
 </section>
 </div>
-<section id="builds-section" hidden><div class="build-heading"><h2>Builds for <code id="selected-commit"></code></h2><span id="build-style"></span></div>
-<div class="build-actions"><button id="start-build" type="button" hidden>Build this commit</button>
-<button id="rebuild" type="button" hidden title="Build these inputs again even though they built before. Asks for a reason, which is recorded on the build.">Build again anyway</button>
-<span id="builds-status" role="status"></span></div><div id="builds"></div></section>
+<section id="builds-section" aria-labelledby="selected-commit" hidden><div class="build-heading"><h2 id="selected-commit" class="build-commit"></h2>
+<span class="build-actions"><button id="start-build" type="button" hidden>Build this commit</button>
+<button id="rebuild" type="button" hidden title="Build these inputs again even though they built before. Asks for a reason, which is recorded on the build.">Build again anyway</button></span>
+<span id="build-style"></span></div>
+<p id="builds-status" role="status"></p><div id="builds"></div></section>
 <script src="__BASE_PATH__/assets/app.js"></script>
 <script>
 const status = document.getElementById('repository-status');
@@ -86,6 +94,7 @@ let repositories = [];
 let selectedRepository;
 let selectedBranch = '';
 let selectedCommitSHA = '';
+let listedCommits = [];
 let branchRequest = 0;
 let buildRequest = 0;
 const commitsPerPage = 20;
@@ -108,12 +117,16 @@ function updateSelectionURL(repositoryID, branch, commit) {
   url.hash = '';
   if (url.href !== location.href) history.pushState({}, '', url);
 }
+// The line that names the selected commit. Its link comes with its builds.
+const selectedCommit = document.getElementById('selected-commit');
+function showCommit(sha, message, url) {
+  redraw(selectedCommit, [sha, message, url], () => commitLine(sha, message, url));
+}
 function clearBuilds() {
   buildRequest++;
   if (buildsWatch) buildsWatch.stop();
   buildsWatch = undefined;
   buildsSection.hidden = true;
-  document.getElementById('selected-commit').textContent = '';
   selectedCommitSHA = '';
   startBuildButton.hidden = true;
   startBuildButton.disabled = false;
@@ -306,6 +319,7 @@ async function loadBranch(branch, updateHistory = true) {
   }
 }
 function renderCommits(commitList) {
+  listedCommits = commitList;
   commits.replaceChildren();
   commitsStatus.textContent = '';
   const summary = 'Showing the latest ' +
@@ -351,7 +365,8 @@ function loadBuilds(sha, updateHistory = true) {
   const request = buildRequest;
   selectedCommitSHA = sha;
   if (updateHistory) updateSelectionURL(selectedRepository.ID, selectedBranch, sha);
-  document.getElementById('selected-commit').textContent = shortSHA(sha);
+  const listed = listedCommits.find(commit => commit.sha === sha);
+  showCommit(sha, listed && listed.message);
   buildsSection.hidden = false;
   buildsStatus.textContent = 'Loading builds...';
   for (const button of commits.querySelectorAll('button.commit')) {
@@ -375,6 +390,7 @@ function showCommitBuilds(sha, data) {
   buildStatuses[sha] = status;
   const icon = commits.querySelector('button.commit[data-sha="' + CSS.escape(sha) + '"] .build-icon');
   if (icon) setBuildIcon(icon, status);
+  showCommit(sha, data.commit_message, data.commit_url);
   builds.show(data.builds);
   // An ordinary build of inputs that succeeded is reused, and one of inputs
   // whose own steps failed repeats that failure; only then is building again a
@@ -389,9 +405,9 @@ function showCommitBuilds(sha, data) {
       break;
     }
   }
-  startBuildButton.hidden = data.active || rebuildCause !== '';
-  rebuildButton.hidden = data.active || rebuildCause === '';
-  if (!data.active) startBuildButton.disabled = rebuildButton.disabled = false;
+  startBuildButton.hidden = rebuildCause !== '';
+  rebuildButton.hidden = rebuildCause === '';
+  startBuildButton.disabled = rebuildButton.disabled = data.active;
   const again = data.builds.length ? 'A new build of this commit' : 'This build';
   if (data.state === 'blocked') {
     buildsStatus.textContent = again + ' is blocked. Retry or dismiss it at the top of the page.';
@@ -400,7 +416,9 @@ function showCommitBuilds(sha, data) {
   } else if (data.active) {
     buildsStatus.textContent = again + ' is running.';
   } else {
-    buildsStatus.textContent = data.builds.length ? '' : 'No builds recorded for this commit.';
+    // With builds, their cards say why the message is missing.
+    buildsStatus.textContent = data.builds.length ? '' : 'No builds recorded for this commit.' +
+      (data.commit_message_error ? ' Its message is unavailable: ' + data.commit_message_error : '');
   }
 }
 // enqueueBuild queues a build of a commit; a rebuild reason builds it again
@@ -431,7 +449,6 @@ async function enqueueBuild(sha, request, rebuildReason) {
     if (request !== buildRequest) return;
     builds.followNewest();
     buildsStatus.textContent = 'Build queued.';
-    startBuildButton.hidden = rebuildButton.hidden = true;
     buildsWatch.refresh();
   } catch (cause) {
     if (request !== buildRequest) return;
@@ -598,6 +615,7 @@ async function restoreSelectionFromURL() {
   if (!branchCommits || !commit) return;
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(commit)) {
     buildsSection.hidden = false;
+    showCommit(commit);
     buildsStatus.textContent = 'The URL contains an invalid commit SHA.';
     return;
   }

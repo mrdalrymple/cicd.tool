@@ -42,7 +42,8 @@ article h3,.stage-detail h4{overflow-wrap:anywhere}
 .style-toggle input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
 @media(prefers-reduced-motion:reduce){.style-toggle::before{transition:none}}
 @media(forced-colors:active){.style-toggle::before{background:Highlight}.style-toggle label:has(:checked){color:HighlightText;forced-color-adjust:none}}
-.build-commit{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .75rem;margin:.25rem 0 .5rem}
+.build-commit{margin:.25rem 0 .5rem}
+.build-commit>span{margin-right:.4rem}
 .build-commit .source-link,.build-commit>code{font-size:1rem;font-weight:400}
 .build-line{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem 1.5rem;margin:.5rem 0}
 .build-id{overflow-wrap:anywhere}
