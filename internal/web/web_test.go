@@ -638,6 +638,29 @@ func TestPagesShareLayoutSoTabSwitchesDoNotJump(t *testing.T) {
 	}
 }
 
+func TestTabsAreInOneOrderOnEveryServer(t *testing.T) {
+	tabs := func(shown navigationTabs) string {
+		response := httptest.NewRecorder()
+		writeNavigation(response, "", shown)
+		var labels []string
+		for _, link := range strings.Split(response.Body.String(), "</a>") {
+			if _, label, found := strings.Cut(link, `<a href="`); found {
+				labels = append(labels, label[strings.LastIndex(label, ">")+1:])
+			}
+		}
+		return strings.Join(labels, " ")
+	}
+	for want, shown := range map[string]navigationTabs{
+		"Builds Packages Status Activity Credentials Reliability API": {status: true, credentials: true, reliability: true},
+		"Builds Packages API": {},
+		"Status Activity":     {status: true, credentials: true, reliability: true, statusOnly: true},
+	} {
+		if got := tabs(shown); got != want {
+			t.Errorf("tabs = %s, want %s", got, want)
+		}
+	}
+}
+
 func TestEveryPageSaysWhenTheServerIsInLocalMode(t *testing.T) {
 	const label = `class="serve-mode"`
 	get := func(handler http.Handler, path string) string {

@@ -164,18 +164,18 @@ func writeNavigation(writer http.ResponseWriter, active string, tabs navigationT
 		navigationLink(writer, tabs.basePath+"/", "Builds", active == "builds")
 		navigationLink(writer, tabs.basePath+"/packages", "Packages", active == "packages")
 	}
-	if tabs.reliability && !tabs.statusOnly {
-		navigationLink(writer, tabs.basePath+"/reliability", "Reliability", active == "reliability")
+	if tabs.status {
+		navigationLink(writer, tabs.basePath+StatusPath, "Status", active == "status")
+		navigationLink(writer, tabs.basePath+ActivityPath, "Activity", active == "activity")
 	}
 	if tabs.credentials && !tabs.statusOnly {
 		navigationLink(writer, tabs.basePath+"/credentials", "Credentials", active == "credentials")
 	}
+	if tabs.reliability && !tabs.statusOnly {
+		navigationLink(writer, tabs.basePath+"/reliability", "Reliability", active == "reliability")
+	}
 	if !tabs.statusOnly {
 		navigationLink(writer, tabs.basePath+"/api/docs", "API", active == "api")
-	}
-	if tabs.status {
-		navigationLink(writer, tabs.basePath+ActivityPath, "Activity", active == "activity")
-		navigationLink(writer, tabs.basePath+StatusPath, "Status", active == "status")
 	}
 	if tabs.local {
 		_, _ = writer.Write([]byte(`<span class="serve-mode" title="Local mode: nothing is written to shared systems">Local</span>
