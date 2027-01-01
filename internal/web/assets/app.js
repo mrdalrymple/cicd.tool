@@ -253,14 +253,15 @@ function stageList(choose) {
 // The sizes of a flow in pixels: a block is two sides and a middle, with the
 // agent below all three. Its lines are calculated from these, so the styles
 // take them from here too.
-const flowSize = {side: 36, middle: 168, top: 48, agent: 26, gap: 48, rowGap: 24, dot: 22, edge: 10, room: 24};
+const flowSize = {side: 36, middle: 168, top: 48, agent: 26, gap: 48, rowGap: 24, dot: 22, edge: 10, room: 24, inset: 24};
 // The dots at the ends of a flow. No stage can have such a name.
 const flowStart = '/start', flowEnd = '/end';
 // Where everything in a flow goes. A stage is one column after the last stage it
 // needs. A line that passes a column has a lane of its own there, so that it
 // never runs through a block. Rows may be fractions. The start and the end are
-// halfway up the stages they connect to. They move out to the sides of the
-// available width, with the stages in the middle.
+// halfway up the stages they connect to. They move out towards the sides of the
+// available width, with the stages in the middle. The arrows to and from the
+// packages start and end at the very sides, so they have room to bend.
 function flowLayout(stages, available) {
   const columns = new Map([[flowStart, 0]]);
   for (const stage of stages) {
@@ -304,7 +305,7 @@ function flowLayout(stages, available) {
   }
 
   const size = flowSize, block = 2 * size.side + size.middle, height = size.top + size.agent;
-  const side = size.edge + size.dot + size.gap;
+  const side = size.edge + size.inset + size.dot + size.gap;
   const natural = 2 * side + last * (block + size.gap) - (last ? size.gap : 0);
   const slack = Math.max(0, Math.floor((available - natural) / 2));
   const width = natural + 2 * slack;
@@ -319,10 +320,11 @@ function flowLayout(stages, available) {
     place.end = place.x + block;
     lowest = Math.max(lowest, place.y + (place.lane ? 0 : height - size.top / 2));
   }
-  start.x = size.edge + size.dot / 2;
+  start.x = size.edge + size.dot / 2 + size.inset + Math.round(slack / 3);
   end.x = width - start.x;
+  const arrows = [size.edge + size.dot / 2, width - size.edge - size.dot / 2];
   lowest = Math.max(lowest, start.y + size.dot / 2, end.y + size.dot / 2);
-  return {places, lines: [...lines.values()], width, height: Math.ceil(lowest + size.room)};
+  return {places, lines: [...lines.values()], arrows, width, height: Math.ceil(lowest + size.room)};
 }
 const arrowIn = '<path d="M4 12h12"></path><path d="m11 7 5 5-5 5"></path><path d="M20 5v14"></path>';
 const arrowOut = '<path d="M4 5v14"></path><path d="M8 12h12"></path><path d="m15 7 5 5-5 5"></path>';
@@ -414,14 +416,17 @@ function stageFlow(choose) {
       if (b === finish) return line(`M${b.x} ${b.y}H${right}C${half} ${b.y} ${half} ${a.y} ${left} ${a.y}`, targets);
       return line(`M${a === start ? a.x : left} ${a.y}H${left}C${half} ${a.y} ${half} ${b.y} ${right} ${b.y}` + (b.lane ? 'H' + b.end : ''), targets);
     });
-    // The arrows from the inbox above, and to the outbox below.
-    const arrow = (x, from, to, target) => {
-      const head = line(`M${x - 5} ${to - 7}L${x} ${to}L${x + 5} ${to - 7}`, [target]);
+    // The arrows from the inbox above, and to the outbox below. They bend into
+    // the direction of the flow at the dots.
+    const [from, to] = layout.arrows, left = start.x - dot / 2, right = finish.x + dot / 2, bottom = layout.height - 1;
+    lines.push(line(`M${from} 0Q${from} ${start.y} ${left} ${start.y}`, [flowStart]),
+      line(`M${right} ${finish.y}Q${to} ${finish.y} ${to} ${bottom}`, [flowEnd]));
+    for (const [path, target] of [[`M${left - 7} ${start.y - 5}L${left} ${start.y}L${left - 7} ${start.y + 5}`, flowStart],
+      [`M${to - 5} ${bottom - 7}L${to} ${bottom}L${to + 5} ${bottom - 7}`, flowEnd]]) {
+      const head = line(path, [target]);
       head.part.classList.add('flow-head');
-      lines.push(line(`M${x} ${from}V${to}`, [target]), head);
-    };
-    arrow(start.x, 0, start.y - dot / 2, flowStart);
-    arrow(finish.x, finish.y + dot / 2, layout.height - 1, flowEnd);
+      lines.push(head);
+    }
     const begin = put(element('span', 'flow-start'), start.x - dot / 2, start.y - dot / 2, dot, dot);
     begin.title = 'Start';
     blocks = new Map(stages.map(stage => [stage.Name, block(stage.Name)]));
