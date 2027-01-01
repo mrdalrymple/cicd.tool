@@ -253,14 +253,14 @@ function stageList(choose) {
 // The sizes of a flow in pixels: a block is two sides and a middle, with the
 // agent below all three. Its lines are calculated from these, so the styles
 // take them from here too.
-const flowSize = {side: 36, middle: 168, top: 48, agent: 26, gap: 48, rowGap: 24, dot: 22, edge: 10, drop: 20, bend: 20};
+const flowSize = {side: 36, middle: 168, top: 48, agent: 26, gap: 48, rowGap: 24, dot: 22, edge: 10, room: 24};
 // The dots at the ends of a flow. No stage can have such a name.
 const flowStart = '/start', flowEnd = '/end';
 // Where everything in a flow goes. A stage is one column after the last stage it
 // needs. A line that passes a column has a lane of its own there, so that it
-// never runs through a block. Rows may be fractions. The start is at the top left,
-// below the package inbox, and the end at the bottom right, above the outbox;
-// both move out to the sides of the available width, with the stages between.
+// never runs through a block. Rows may be fractions. The start and the end are
+// halfway up the stages they connect to. They move out to the sides of the
+// available width, with the stages in the middle.
 function flowLayout(stages, available) {
   const columns = new Map([[flowStart, 0]]);
   for (const stage of stages) {
@@ -309,19 +309,20 @@ function flowLayout(stages, available) {
   const slack = Math.max(0, Math.floor((available - natural) / 2));
   const width = natural + 2 * slack;
   const start = places.get(flowStart), end = places.get(flowEnd);
-  start.y = size.drop;
-  let lowest = start.y;
+  start.row = middle(stages.filter(stage => !stage.Needs.length).map(stage => stage.Name));
+  end.row = middle(end.from);
+  let lowest = 0;
   for (const place of places.values()) {
+    place.y = size.room + size.top / 2 + place.row * (height + size.rowGap); // Of its lines.
     if (place === start || place === end) continue;
     place.x = side + slack + (place.column - 1) * (block + size.gap);
     place.end = place.x + block;
-    place.y = start.y + size.dot + size.top + place.row * (height + size.rowGap); // Of its lines.
     lowest = Math.max(lowest, place.y + (place.lane ? 0 : height - size.top / 2));
   }
   start.x = size.edge + size.dot / 2;
   end.x = width - start.x;
-  end.y = Math.ceil(lowest) + size.dot + size.drop;
-  return {places, lines: [...lines.values()], width, height: end.y + size.drop};
+  lowest = Math.max(lowest, start.y + size.dot / 2, end.y + size.dot / 2);
+  return {places, lines: [...lines.values()], width, height: Math.ceil(lowest + size.room)};
 }
 const arrowIn = '<path d="M4 12h12"></path><path d="m11 7 5 5-5 5"></path><path d="M20 5v14"></path>';
 const arrowOut = '<path d="M4 5v14"></path><path d="M8 12h12"></path><path d="m15 7 5 5-5 5"></path>';
@@ -338,10 +339,10 @@ function boxState(stage, phase) {
   if (phase === 'stage_run' && broken({status: stage.Status}) && !(stage.Phases || []).some(broken)) return stage.Status;
   return own || 'pending';
 }
-// The stages as a flow from left to right: a start dot below the package inbox, a
-// block for each stage, and an end dot above the package outbox. It has its full
-// size as soon as the stages are known, and only its colors, icons and times
-// change after that.
+// The stages as a flow from left to right: a start dot, which the package
+// inbox above leads to, a block for each stage, and an end dot, which leads to
+// the package outbox below. It has its full size as soon as the stages are known,
+// and only its colors, icons and times change after that.
 function stageFlow(choose) {
   const node = element('div', 'flow');
   node.setAttribute('role', 'group');
@@ -401,27 +402,26 @@ function stageFlow(choose) {
       svg.append(part);
       return {part, targets};
     };
-    const {dot, bend} = flowSize;
+    const {dot, gap} = flowSize;
     const start = layout.places.get(flowStart), finish = layout.places.get(flowEnd);
-    // Lines at the ends share a trunk below or above the dot. Each is drawn from
-    // its dot, so that the dashes of all of them meet.
-    const branch = (from, to, x) => {
-      const down = Math.sign(to.y - from.y), across = Math.sign(x - from.x);
-      return `M${from.x} ${from.y}V${to.y - down * bend}Q${from.x} ${to.y} ${from.x + across * bend} ${to.y}H${x}`;
-    };
     lines = layout.lines.map(({from, to, targets}) => {
       const a = layout.places.get(from), b = layout.places.get(to);
-      if (a === start && b === finish) {
-        const middle = (a.y + b.y) / 2;
-        return line(`M${a.x} ${a.y}C${a.x} ${middle} ${a.x} ${middle} ${a.x + bend} ${middle}H${b.x - bend}C${b.x} ${middle} ${b.x} ${middle} ${b.x} ${b.y}`, targets);
-      }
-      if (a === start) return line(branch(a, b, b.x), targets);
-      if (b === finish) return line(branch(b, a, a.end), targets);
-      const half = (a.end + b.x) / 2;
-      return line(`M${a.end} ${a.y}C${half} ${a.y} ${half} ${b.y} ${b.x} ${b.y}` + (b.lane ? 'H' + b.end : ''), targets);
+      if (a === start && b === finish) return line(`M${a.x} ${a.y}H${b.x}`, targets);
+      // However far out the ends are, their lines part only next to the stages.
+      const left = a === start ? b.x - gap : a.end, right = b === finish ? a.end + gap : b.x;
+      const half = (left + right) / 2;
+      // Lines that share a part are drawn from that end, so that their dashes meet.
+      if (b === finish) return line(`M${b.x} ${b.y}H${right}C${half} ${b.y} ${half} ${a.y} ${left} ${a.y}`, targets);
+      return line(`M${a === start ? a.x : left} ${a.y}H${left}C${half} ${a.y} ${half} ${b.y} ${right} ${b.y}` + (b.lane ? 'H' + b.end : ''), targets);
     });
-    // From the inbox above, and to the outbox below.
-    lines.push(line(`M${start.x} 0V${start.y}`, [flowStart]), line(`M${finish.x} ${finish.y}V${layout.height}`, [flowEnd]));
+    // The arrows from the inbox above, and to the outbox below.
+    const arrow = (x, from, to, target) => {
+      const head = line(`M${x - 5} ${to - 7}L${x} ${to}L${x + 5} ${to - 7}`, [target]);
+      head.part.classList.add('flow-head');
+      lines.push(line(`M${x} ${from}V${to}`, [target]), head);
+    };
+    arrow(start.x, 0, start.y - dot / 2, flowStart);
+    arrow(finish.x, finish.y + dot / 2, layout.height - 1, flowEnd);
     const begin = put(element('span', 'flow-start'), start.x - dot / 2, start.y - dot / 2, dot, dot);
     begin.title = 'Start';
     blocks = new Map(stages.map(stage => [stage.Name, block(stage.Name)]));

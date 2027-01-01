@@ -71,7 +71,7 @@ article h3,.stage-detail h4{overflow-wrap:anywhere}
 a{color:#2463a6}
 /* The flow style. Its places and sizes come from flowSize in app.js. */
 .build-flow button[aria-pressed=true]{font-weight:400}
-/* The lines at the ends touch the package inbox above and the outbox below. */
+/* The arrows at the ends touch the package inbox above and the outbox below. */
 .build-flow{border-top:1px solid #ddd;margin-top:1rem}
 .build-flow .packages{margin-top:0}
 .build-flow .stage-detail{border-top:1px solid #ddd;margin-top:1rem;padding-top:.25rem}
@@ -82,6 +82,7 @@ a{color:#2463a6}
 .flow-plan path{fill:none}
 .flow-plan>svg path{stroke:#aaa;stroke-width:2;stroke-dasharray:4 4}
 .flow-plan>svg path.reached{stroke:#57606a;stroke-dasharray:none}
+.flow-plan>svg path.flow-head{stroke-dasharray:none;stroke-linecap:round;stroke-linejoin:round}
 /* Boxes share their borders, so a block is one piece with lines in it. */
 .flow-block{display:grid;grid-template:48px 26px/36px minmax(0,1fr) 36px}
 .flow-box{display:flex;align-items:center;gap:.35rem;box-sizing:border-box;min-width:0;padding:0 .5rem;color:#222;font-size:.85rem;text-align:left;border:1px solid;cursor:pointer}
