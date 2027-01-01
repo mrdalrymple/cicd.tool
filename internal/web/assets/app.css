@@ -1,6 +1,7 @@
 body{font:16px system-ui,sans-serif;color:#222}
 button,input{font:inherit}
 .build-icon{display:inline-flex;flex:none;margin-top:.15rem;color:#777}
+.build-icon[hidden]{display:none}
 .build-icon svg,.info-icon svg{width:1rem;height:1rem}
 .build-icon-succeeded{color:#1a7f37}
 .build-icon-failed{color:#a00}
@@ -62,6 +63,53 @@ article h3,.stage-detail h4{overflow-wrap:anywhere}
 .package-list .unpublished{border:1px dashed #999}
 .package-list p{margin:.25rem 0 0}
 a{color:#2463a6}
+/* The flow style. Its places and sizes come from flowSize in app.js. */
+.build-flow button[aria-pressed=true]{font-weight:400}
+.build-flow{border-top:1px solid #ddd;margin-top:1rem;padding-top:.75rem}
+.flow{overflow-x:auto;overflow-y:hidden}
+.flow-plan{position:relative;margin:0 auto}
+.flow-plan>*{position:absolute;box-sizing:border-box}
+.flow-plan>svg{left:0;top:0}
+.flow-plan path{fill:none}
+.flow-plan>svg path{stroke:#aaa;stroke-width:2;stroke-dasharray:4 4}
+.flow-plan>svg path.reached{stroke:#57606a;stroke-dasharray:none}
+/* Boxes share their borders, so a block is one piece with lines in it. */
+.flow-block{display:grid;grid-template:48px 26px/36px minmax(0,1fr) 36px}
+.flow-box{display:flex;align-items:center;gap:.35rem;box-sizing:border-box;min-width:0;padding:0 .5rem;color:#222;font-size:.85rem;text-align:left;border:1px solid;cursor:pointer}
+.flow-box .build-icon{margin:0}
+.flow-box[data-state=pending],.flow-box[data-state=skipped]{color:#57606a;background:#fff;border-color:#999;border-style:dashed}
+.flow-box[data-state=running]{background:#fff8c5;border-color:#9a6700}
+.flow-box[data-state=succeeded]{background:#dafbe1;border-color:#1a7f37}
+.flow-box[data-state=kept]{background:#f3fcf5;border-color:#8ccf9c}
+.flow-box[data-state=failed]{background:#ffebe9;border-color:#a00}
+.flow-box[data-state=interrupted]{background:#eaeef2;border-color:#57606a}
+.flow-block .flow-box{position:relative}
+.flow-box:hover{filter:brightness(.96)}
+.flow-box[data-state=running],.flow-box[data-state=failed]{z-index:1}
+.flow-box[aria-pressed=true]{z-index:2;box-shadow:inset 0 0 0 2px #2463a6}
+.flow-box:focus-visible{z-index:3;outline:2px solid #2463a6;outline-offset:1px}
+.flow-inbox_transfer{grid-area:1/1;margin-right:-1px;border-top-left-radius:.35rem}
+.flow-stage_run{grid-area:1/2;flex-wrap:wrap;align-content:center;gap:0 .35rem}
+.flow-output_stashing{grid-area:1/3;margin-left:-1px;border-top-right-radius:.35rem}
+.flow-container_setup{grid-area:2/1/auto/span 3;margin-top:-1px;border-radius:0 0 .35rem .35rem}
+.flow-inbox_transfer,.flow-output_stashing,.flow-packages{flex-direction:column;justify-content:center;gap:.1rem;padding:0}
+.flow-packages{border-radius:.35rem;font-size:.75rem}
+.flow-count{font-weight:600;font-variant-numeric:tabular-nums}
+.flow-arrow{display:flex}
+.flow-arrow svg{width:1rem;height:1rem}
+.flow-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:600}
+/* A line of its own, as high when it is empty. */
+.flow-stage_run .flow-time{flex:0 0 100%;min-height:1.2em;padding-left:1.35rem;line-height:1.2}
+.flow-label{flex:1}
+.flow-time{color:#555;font-size:.75rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+.flow-start{border:4px solid #fff;border-radius:50%;background:#57606a}
+.flow-end{background:#fff;border-radius:50%}
+.flow-end .build-icon{margin:0}
+.flow-end svg{width:22px;height:22px}
+.build-flow .step-bar h4{flex:1;min-width:0;margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.step-packages{flex:1;min-height:0;overflow:auto;padding:.5rem}
+.step-packages .package-list{max-height:none}
+.step-packages>p{margin:0}
 /* The builds of a commit: a row of tabs, or a wheel when they do not fit. Both
    have the same height. */
 .build-picker{display:flex;align-items:center;gap:.5rem;height:4.25rem;margin-top:.5rem}

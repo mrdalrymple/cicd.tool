@@ -62,6 +62,8 @@ The package pages read the package store, not the database index, because other 
 
 All top-level web pages (Builds, Packages, Status, Activity, Credentials, Reliability and API, in that order) and the repository page share one layout defined in `writeNavigation` in `internal/web/pages.go`: content width, margins, and reserved scrollbar space, emitted together with the tab bar. Individual pages style only their own content and must not set `body` width or margins; otherwise the content visibly jumps when switching tabs. `TestPagesShareLayoutSoTabSwitchesDoNotJump` guards this.
 
+`stageBrowser` draws a build's stages in one of two styles, which differ only in their selector: `stageList`, or `stageFlow` for the flow diagram. The panel, its logs, live output and following are shared, so a new style needs only another selector. `flowLayout` is a pure function from the stages and what they need (`StageRun.Needs`, recorded with each planned stage) to the place of every block and line. It calculates with the fixed sizes in `flowSize`, which `app.css` has to match, and gives a line that passes a column a lane of its own, so that no line runs through a block. The style is kept in the browser's `localStorage`; only pages served by `serveBuilds` offer it.
+
 A build is drawn by `buildCard` and `stageBrowser` in `internal/web/assets/app.js`. Each creates its elements once and has an `update` that changes only what differs, so a selection, a scroll place or a focus survives every update. Do not replace a card or its log to show new data, and put anything that can appear while a build runs below its stages.
 
 ## Built-in operations information and future observers

@@ -64,7 +64,7 @@ var (
 )
 
 func (h Handler) serveIndex(writer http.ResponseWriter) {
-	h.servePage(writer, indexPage, "builds")
+	h.serveBuilds(writer, indexPage)
 }
 
 func (h Handler) serveAPIDocs(writer http.ResponseWriter) {
@@ -88,7 +88,7 @@ func (h Handler) serveRun(writer http.ResponseWriter, request *http.Request) {
 		http.NotFound(writer, request)
 		return
 	}
-	h.servePage(writer, runPage, "builds")
+	h.serveBuilds(writer, runPage)
 }
 
 // serveAsset serves the script and styles the pages share.
@@ -119,10 +119,21 @@ func (h Handler) serveRepository(writer http.ResponseWriter, request *http.Reque
 }
 
 func (h Handler) servePage(writer http.ResponseWriter, page, active string) {
-	writePage(writer, page, active, navigationTabs{
+	writePage(writer, page, active, h.tabs())
+}
+
+// serveBuilds serves a page that shows builds, with the choice of their style.
+func (h Handler) serveBuilds(writer http.ResponseWriter, page string) {
+	tabs := h.tabs()
+	tabs.buildStyles = true
+	writePage(writer, page, "builds", tabs)
+}
+
+func (h Handler) tabs() navigationTabs {
+	return navigationTabs{
 		status: h.ShowStatus, credentials: h.Credentials != nil || h.ShowCredentials,
 		reliability: h.reliabilityShown(), basePath: h.BasePath, local: h.Local,
-	})
+	}
 }
 
 // writePage writes a page with the tab bar in its place.
@@ -152,6 +163,8 @@ type navigationTabs struct {
 	statusOnly bool
 	// local labels every page as one of a server in local mode.
 	local bool
+	// buildStyles adds the choice of how builds are drawn, which app.js acts on.
+	buildStyles bool
 	// basePath precedes every link.
 	basePath string
 }
@@ -177,6 +190,10 @@ func writeNavigation(writer http.ResponseWriter, active string, tabs navigationT
 	if !tabs.statusOnly {
 		navigationLink(writer, tabs.basePath+"/api/docs", "API", active == "api")
 	}
+	if tabs.buildStyles {
+		_, _ = writer.Write([]byte(`<label class="build-style">Style <select id="build-style" autocomplete="off" title="How builds are drawn. This browser remembers it."><option value="list">List</option><option value="flow">Flow</option></select></label>
+`))
+	}
 	if tabs.local {
 		_, _ = writer.Write([]byte(`<span class="serve-mode" title="Local mode: nothing is written to shared systems">Local</span>
 `))
@@ -187,5 +204,6 @@ html{overflow-y:scroll}body{max-width:1250px;margin:2rem auto;padding:0 1rem}
 .serve-tabs a{padding:.5rem .25rem;color:inherit;text-decoration:none}
 .serve-tabs a[aria-current=page]{border-bottom:3px solid #2463a6;font-weight:600}
 .serve-mode{margin-left:auto;align-self:center;padding:0 .6rem;border:1px solid #9a6700;border-radius:1rem;background:#fff8c5;color:#633c01;font-size:.85rem;font-weight:600}
+.build-style{margin-left:auto;align-self:center;font-size:.85rem}.build-style select{font:inherit;padding:.1rem}.build-style+.serve-mode{margin-left:0}
 </style></nav>`))
 }

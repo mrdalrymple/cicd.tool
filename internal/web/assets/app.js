@@ -33,8 +33,8 @@ function phaseLabel(name) {
 }
 // How the reader looks at each build, by run, so that it is kept when a build is
 // left and opened again: the stage and step shown, whether the page still
-// follows the build (paused when only scrolling stopped that), and the scroll
-// place in each output.
+// follows the build (paused when only scrolling stopped that), the scroll place
+// in each output, and in the flow style the packages shown instead of a stage.
 const views = new Map();
 // Stage logs by run and stage, so that they are not fetched again.
 const stageLogs = new Map();
@@ -191,14 +191,290 @@ function stageToShow(stages, current) {
     (shown && running(shown) ? shown : stages.find(running)) ||
     (shown && started(shown) ? shown : stages.findLast(started)) || stages[0];
 }
-// The stages of a build and one step of one of them. Everything keeps its place
-// and size while the build runs; update changes only what is different.
-function stageBrowser(runID) {
-  if (!views.has(runID)) views.set(runID, {following: true, paused: false, stage: '', phase: '', places: new Map()});
+// How builds are drawn: as a list of stages or as a flow. This browser
+// remembers what the reader chose.
+const styleKey = '__COMMAND__-build-style';
+const stylePicker = document.getElementById('build-style');
+let buildStyle = 'list';
+try {
+  if (localStorage.getItem(styleKey) === 'flow') buildStyle = 'flow';
+} catch (cause) { /* Without storage, the choice lasts as long as the page. */ }
+if (stylePicker) {
+  stylePicker.value = buildStyle;
+  stylePicker.addEventListener('change', () => {
+    buildStyle = stylePicker.value;
+    try { localStorage.setItem(styleKey, buildStyle); } catch (cause) { /* As above. */ }
+    for (const card of document.querySelectorAll('.build-card')) card.restyle();
+  });
+}
+// The stages as a list. Stages arrive in dependency order, with ties broken by
+// name.
+function stageList(choose) {
+  const node = element('ol', 'stage-list');
+  node.setAttribute('aria-label', 'Stages');
+  let stages = [];
+  let buttons = new Map();
+  return {node, draw(build, view) {
+    stages = build.stages;
+    if ([...buttons.keys()].join('\n') !== stages.map(stage => stage.Name).join('\n')) {
+      buttons = new Map(stages.map(({Name: name}) => {
+        const button = element('button', 'stage-select');
+        button.type = 'button';
+        const time = element('span', 'metadata step-time');
+        const icon = statusIcon();
+        button.append(element('span', 'stage-name', name), time, icon);
+        button.addEventListener('click', () => choose(name, stepToShow(stages.find(stage => stage.Name === name))));
+        return [name, {button, time, icon}];
+      }));
+      node.replaceChildren(...[...buttons.values()].map(({button}) => {
+        const item = element('li');
+        item.append(button);
+        return item;
+      }));
+    }
+    for (const stage of stages) {
+      const {button, time, icon} = buttons.get(stage.Name);
+      button.setAttribute('aria-pressed', String(stage.Name === view.stage));
+      setStatusIcon(icon, stage.Status);
+      showTime(time, stage.StartedAt, stage.FinishedAt, stage.Status === 'running');
+    }
+  }};
+}
+// The sizes of a flow in pixels: a block is two sides and a middle, with the
+// agent below all three. Its lines are calculated from these, so the styles
+// take them from here too.
+const flowSize = {side: 36, middle: 168, top: 48, agent: 26, gap: 48, rowGap: 24, square: 64, dot: 22, lead: 20, edge: 10};
+// The ends of a flow. No stage can have such a name.
+const flowInbox = '/inbox', flowOutbox = '/outbox';
+// Where everything in a flow goes. A stage is one column after the last stage it
+// needs. A line that passes a column has a lane of its own there, so that it
+// never runs through a block. Rows may be fractions.
+function flowLayout(stages) {
+  const columns = new Map([[flowInbox, 0]]);
+  for (const stage of stages) {
+    columns.set(stage.Name, 1 + Math.max(0, ...stage.Needs.map(name => columns.get(name) || 0)));
+  }
+  const last = Math.max(...columns.values());
+  columns.set(flowOutbox, last + 1);
+  const needed = new Set(stages.flatMap(stage => stage.Needs));
+  const links = [];
+  for (const stage of stages) {
+    for (const source of stage.Needs.length ? stage.Needs : [flowInbox]) links.push([source, stage.Name]);
+  }
+  for (const stage of stages) if (!needed.has(stage.Name)) links.push([stage.Name, flowOutbox]);
+  if (!stages.length) links.push([flowInbox, flowOutbox]);
+  // Each place, stages before lanes, with the places that lead to it.
+  const places = new Map([...columns].map(([key, column]) => [key, {key, column, row: 0, from: []}]));
+  const lines = new Map();
+  for (const [source, target] of links) {
+    let before = source;
+    for (let column = columns.get(source) + 1; column <= columns.get(target); column++) {
+      const key = column === columns.get(target) ? target : source + '/' + column;
+      if (!places.has(key)) places.set(key, {key, column, row: 0, from: [], lane: true});
+      const line = before + '>' + key;
+      if (!lines.has(line)) {
+        lines.set(line, {from: before, to: key, targets: []});
+        places.get(key).from.push(before);
+      }
+      lines.get(line).targets.push(target);
+      before = key;
+    }
+  }
+  const middle = keys => keys.reduce((sum, key) => sum + places.get(key).row, 0) / (keys.length || 1);
+  for (let column = 1; column <= last; column++) {
+    const here = [...places.values()].filter(place => place.column === column);
+    const wanted = new Map(here.map(place => [place, middle(place.from)]));
+    let free = 0;
+    for (const place of here.sort((a, b) => wanted.get(a) - wanted.get(b))) {
+      place.row = Math.max(free, wanted.get(place));
+      free = place.row + 1;
+    }
+  }
+  places.get(flowInbox).row = middle(stages.filter(stage => !stage.Needs.length).map(stage => stage.Name));
+  places.get(flowOutbox).row = middle(places.get(flowOutbox).from);
+
+  const size = flowSize, width = 2 * size.side + size.middle, height = size.top + size.agent;
+  const first = size.edge + size.dot + size.lead;
+  for (const place of places.values()) {
+    place.x = place.column ? first + size.square + size.gap + (place.column - 1) * (width + size.gap) : first;
+    place.end = place.x + (place.key === flowInbox || place.key === flowOutbox ? size.square : width);
+    place.y = size.edge + size.square / 2 + place.row * (height + size.rowGap); // Of its lines.
+  }
+  const outbox = places.get(flowOutbox);
+  const lowest = Math.max(...[...places.values()].map(place => place.y + (place.lane ? 0 : height - size.top / 2)));
+  return {places, lines: [...lines.values()], width: outbox.end + size.lead + size.dot + size.edge,
+    height: Math.ceil(lowest + size.edge)};
+}
+const arrowIn = '<path d="M4 12h12"></path><path d="m11 7 5 5-5 5"></path><path d="M20 5v14"></path>';
+const arrowOut = '<path d="M4 5v14"></path><path d="M8 12h12"></path><path d="m15 7 5 5-5 5"></path>';
+function flowArrow(shape) {
+  const arrow = element('span', 'flow-arrow');
+  arrow.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + shape + '</svg>';
+  return arrow;
+}
+// The state a box of a stage shows. Nothing of a kept stage ran here, yet it is
+// done. What went wrong outside all steps shows in the middle.
+function boxState(stage, phase) {
+  if (stage.KeptFrom) return 'kept';
+  const own = phaseOf(stage, phase).status;
+  if (phase === 'stage_run' && broken({status: stage.Status}) && !(stage.Phases || []).some(broken)) return stage.Status;
+  return own || 'pending';
+}
+// The stages as a flow from left to right: a start dot, the packages the build
+// takes, a block for each stage, the packages it makes, and an end dot. It has
+// its full size as soon as the stages are known, and only its colors, icons and
+// times change after that.
+function stageFlow(choose, choosePackages) {
+  const node = element('div', 'flow');
+  node.setAttribute('role', 'group');
+  node.setAttribute('aria-label', 'Flow of the build');
+  const plan = element('div', 'flow-plan');
+  node.append(plan);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  let drawnFrom = '', layout, blocks, lines, inbox, outbox, end;
+  let centred; // The stage last moved into view.
+
+  function put(part, x, y, width, height) {
+    Object.assign(part.style, {left: x + 'px', top: y + 'px', width: width + 'px', height: height + 'px'});
+    plan.append(part);
+    return part;
+  }
+  function box(className, onClick) {
+    const button = element('button', 'flow-box ' + className);
+    button.type = 'button';
+    button.addEventListener('click', onClick);
+    return button;
+  }
+  function square(key, title, shape) {
+    const button = box('flow-packages', () => choosePackages(key));
+    const count = element('span', 'flow-count');
+    button.append(flowArrow(shape), element('span', '', title), count);
+    const {x, y} = layout.places.get(key);
+    put(button, x, y - flowSize.square / 2, flowSize.square, flowSize.square);
+    return {button, count};
+  }
+  function block(name) {
+    const {side, middle, top, agent} = flowSize;
+    const {x, y} = layout.places.get(name);
+    const group = put(element('div', 'flow-block'), x, y - top / 2, 2 * side + middle, top + agent);
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Stage ' + name);
+    const parts = new Map();
+    // In the order they run, which is also the order of the keyboard.
+    for (const [phase, title] of stepTitles) {
+      const button = box('flow-' + phase, () => choose(name, phase));
+      const icon = statusIcon(), time = element('span', 'flow-time');
+      if (phase === 'inbox_transfer') button.append(flowArrow(arrowIn), icon);
+      if (phase === 'output_stashing') button.append(flowArrow(arrowOut), icon);
+      if (phase === 'stage_run') button.append(icon, element('span', 'flow-name', name), time);
+      const label = element('span', 'flow-label', title);
+      if (phase === 'container_setup') button.append(icon, label, time);
+      parts.set(phase, {button, icon, time, label, title});
+      group.append(button);
+    }
+    return parts;
+  }
+  function build(stages) {
+    layout = flowLayout(stages);
+    plan.replaceChildren();
+    plan.style.width = layout.width + 'px';
+    plan.style.height = layout.height + 'px';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', layout.width);
+    svg.setAttribute('height', layout.height);
+    svg.setAttribute('aria-hidden', 'true');
+    plan.append(svg);
+    const line = (path, targets) => {
+      const part = document.createElementNS(svg.namespaceURI, 'path');
+      part.setAttribute('d', path);
+      svg.append(part);
+      return {part, targets};
+    };
+    const [start, finish] = [layout.places.get(flowInbox), layout.places.get(flowOutbox)];
+    const {dot, lead, edge} = flowSize;
+    lines = layout.lines.map(({from, to, targets}) => {
+      const a = layout.places.get(from), b = layout.places.get(to), bend = (a.end + b.x) / 2;
+      return line(`M${a.end} ${a.y}C${bend} ${a.y} ${bend} ${b.y} ${b.x} ${b.y}` + (b.lane ? 'H' + b.end : ''), targets);
+    });
+    lines.push(line(`M${edge + dot / 2} ${start.y}H${start.x}`, [flowInbox]),
+      line(`M${finish.end} ${finish.y}h${lead}`, ['/end']));
+    const begin = put(element('span', 'flow-start'), edge, start.y - dot / 2, dot, dot);
+    begin.title = 'Start';
+    inbox = square(flowInbox, 'Inbox', arrowIn);
+    blocks = new Map(stages.map(stage => [stage.Name, block(stage.Name)]));
+    outbox = square(flowOutbox, 'Outbox', arrowOut);
+    const holder = put(element('span', 'flow-end'), finish.end + lead, finish.y - dot / 2, dot, dot);
+    end = statusIcon();
+    holder.append(end);
+    centred = undefined;
+  }
+  function paint({button}, state, pressed, label) {
+    button.dataset.state = state;
+    button.setAttribute('aria-pressed', String(pressed));
+    button.title = label;
+    button.setAttribute('aria-label', label);
+  }
+  function drawSquare(part, title, total, done, state, pressed) {
+    part.count.textContent = done < total ? done + ' of ' + total : String(total);
+    paint(part, state, pressed, title + ': ' + total + (total === 1 ? ' package' : ' packages') +
+      (done < total ? ', ' + done + ' published' : ''));
+  }
+  // Moves sideways only, and only in its own frame.
+  function centre(name) {
+    const place = layout.places.get(name);
+    node.scrollTo({left: (place.x + place.end - node.clientWidth) / 2, behavior: centred === undefined || calm.matches ? 'instant' : 'smooth'});
+  }
+  return {node, draw(shown, view) {
+    const {stages, run} = shown;
+    const signature = JSON.stringify(stages.map(stage => [stage.Name, stage.Needs]));
+    if (signature !== drawnFrom) {
+      drawnFrom = signature;
+      build(stages);
+    }
+    const succeeded = run.Status === 'succeeded';
+    const reached = new Set([flowInbox]);
+    for (const stage of stages) {
+      if (stage.KeptFrom || !['', 'pending', 'skipped'].includes(phaseOf(stage, 'inbox_transfer').status)) reached.add(stage.Name);
+      for (const [phase, part] of blocks.get(stage.Name)) {
+        const state = boxState(stage, phase);
+        const status = state === 'kept' ? 'succeeded' : state;
+        const label = state === 'kept' ? 'Kept from an earlier build' : statusLabel(status);
+        paint(part, state, !view.packages && view.stage === stage.Name && view.phase === phase, stage.Name + ' | ' + part.title + ': ' + label);
+        setStatusIcon(part.icon, status, label);
+        // A skipped stage took no time.
+        if (phase === 'stage_run') showTime(part.time, stage.Status === 'skipped' ? '' : stage.StartedAt, stage.FinishedAt, stage.Status === 'running');
+        if (phase !== 'container_setup') continue;
+        const {started_at: started, finished_at: finished} = phaseOf(stage, phase);
+        part.label.textContent = state === 'kept' ? 'Kept' : part.title;
+        showTime(part.time, started, finished, state === 'running');
+      }
+    }
+    if (succeeded || shown.outbox.length) reached.add(flowOutbox);
+    if (succeeded) reached.add('/end');
+    for (const {part, targets} of lines) part.classList.toggle('reached', targets.some(target => reached.has(target)));
+    drawSquare(inbox, 'Package inbox', shown.inbox.length, shown.inbox.length, 'succeeded', view.packages === flowInbox);
+    const total = shown.outbox.length + shown.unpublished.length;
+    drawSquare(outbox, 'Package outbox', total, shown.outbox.length,
+      succeeded || (total && !shown.unpublished.length) ? 'succeeded' : 'pending', view.packages === flowOutbox);
+    setStatusIcon(end, run.Status === 'running' ? 'pending' : run.Status, run.Status === 'running' ? 'The build has not ended' : 'Build ' + run.Status);
+    // Follow the build sideways; leave the frame alone while the reader reads.
+    const stage = view.packages ? '' : view.stage;
+    if (stage && stage !== centred && (view.following || centred === undefined)) {
+      centre(stage);
+      centred = stage;
+    }
+  }};
+}
+// The stages of a build, in one of the styles, and one step of one of them.
+// Everything keeps its place and size while the build runs; update changes only
+// what is different.
+function stageBrowser(runID, style) {
+  if (!views.has(runID)) views.set(runID, {following: true, paused: false, stage: '', phase: '', packages: '', places: new Map()});
   const view = views.get(runID);
-  const container = element('div', 'build-stages');
-  const list = element('ol', 'stage-list');
-  list.setAttribute('aria-label', 'Stages');
+  const isFlow = style === 'flow';
+  if (!isFlow) view.packages = ''; // The list shows packages outside of it.
+  const container = element('div', isFlow ? 'build-flow' : 'build-stages');
+  const selector = isFlow ? stageFlow(choose, choosePackages) : stageList(choose);
   const detail = element('section', 'stage-detail');
   const heading = element('h4');
   const headingName = element('span');
@@ -214,9 +490,11 @@ function stageBrowser(runID) {
   const log = element('pre', 'step-log');
   log.tabIndex = 0;
   log.setAttribute('aria-label', 'Output');
-  panel.append(info, log);
+  const packages = element('div', 'step-packages');
+  packages.tabIndex = 0;
+  panel.append(info, log, packages);
   const steps = new Map();
-  for (const [name, title] of stepTitles) {
+  for (const [name, title] of isFlow ? [] : stepTitles) {
     const button = element('button', 'step-select');
     button.type = 'button';
     const icon = statusIcon();
@@ -227,21 +505,23 @@ function stageBrowser(runID) {
     bar.append(button);
   }
   bar.append(follow);
-  detail.append(heading, times, bar, panel);
-  container.append(list, detail);
+  // The boxes of a flow are its steps, so what is shown is named here instead.
+  if (isFlow) bar.prepend(heading);
+  detail.append(...(isFlow ? [bar] : [heading, times, bar]), panel);
+  container.append(selector.node, detail);
 
+  let build;
   let stages = [];
   let running = false;
-  let buttons = new Map();
   const loading = new Map(); // By stage, the state whose logs are being fetched.
   const failures = new Map(); // By stage, why its logs could not be loaded.
   let drawnLog = '';
   let drawnText = '';
   let polling = false;
-  const shown = () => stages.find(stage => stage.Name === view.stage);
+  const shown = () => view.packages ? undefined : stages.find(stage => stage.Name === view.stage);
   const keyOf = stage => runID + '/' + stage.Name;
   const urlOf = stage => '__BASE_PATH__/api/runs/' + encodeURIComponent(runID) + '/stages/' + encodeURIComponent(stage.Name) + '/logs';
-  const isLive = (stage, phase) => livePhases.includes(phase) && phaseOf(stage, phase).status === 'running';
+  const isLive = (stage, phase) => stage && livePhases.includes(phase) && phaseOf(stage, phase).status === 'running';
   const place = () => {
     const key = view.stage + '/' + view.phase;
     // The end is what matters of a log that grows or that says what went wrong.
@@ -253,14 +533,21 @@ function stageBrowser(runID) {
   // The reader takes over, until they ask to follow the build again.
   function choose(stage, phase) {
     view.following = view.paused = false;
+    view.packages = '';
     view.stage = stage;
     view.phase = phase;
+    draw();
+  }
+  function choosePackages(which) {
+    view.following = view.paused = false;
+    view.packages = which;
     draw();
   }
   follow.addEventListener('click', () => {
     view.following = true;
     view.paused = false;
     draw();
+    if (!shown()) return;
     place().atEnd = true;
     keepPlace();
     log.focus({preventScroll: true});
@@ -287,30 +574,14 @@ function stageBrowser(runID) {
 
   // Its place is reserved, so that nothing moves when it appears.
   function drawFollow() { follow.style.visibility = running && !view.following ? 'visible' : 'hidden'; }
-  function drawList() {
-    if ([...buttons.keys()].join('\n') !== stages.map(stage => stage.Name).join('\n')) {
-      // Stages arrive in dependency order, with ties broken by name.
-      buttons = new Map(stages.map(({Name: name}) => {
-        const button = element('button', 'stage-select');
-        button.type = 'button';
-        const time = element('span', 'metadata step-time');
-        const icon = statusIcon();
-        button.append(element('span', 'stage-name', name), time, icon);
-        button.addEventListener('click', () => choose(name, stepToShow(stages.find(stage => stage.Name === name))));
-        return [name, {button, time, icon}];
-      }));
-      list.replaceChildren(...[...buttons.values()].map(({button}) => {
-        const item = element('li');
-        item.append(button);
-        return item;
-      }));
-    }
-    for (const stage of stages) {
-      const {button, time, icon} = buttons.get(stage.Name);
-      button.setAttribute('aria-pressed', String(stage.Name === view.stage));
-      setStatusIcon(icon, stage.Status);
-      showTime(time, stage.StartedAt, stage.FinishedAt, stage.Status === 'running');
-    }
+  function drawPackages() {
+    const incoming = view.packages === flowInbox;
+    headingName.textContent = incoming ? 'Package inbox' : 'Package outbox';
+    packages.setAttribute('aria-label', headingName.textContent);
+    redraw(packages, [incoming, build.inbox, build.outbox, build.unpublished, running], () => {
+      const rows = incoming ? inboxRows(build) : outboxRows(build, running);
+      return [packageRows(rows, incoming ? noneConsumed : nonePublished(running))];
+    });
   }
   function drawInfo(stage, phase) {
     // A failed phase shows its own error; repeat the stage's only if it says more.
@@ -359,17 +630,29 @@ function stageBrowser(runID) {
     keepPlace();
   }
   function draw() {
-    if (!stages.length) return;
-    if (view.following || !shown()) {
+    if (!stages.length && !isFlow) return;
+    if (!stages.length) {
+      // A build that ran nothing still has packages.
+      view.packages ||= flowOutbox;
+    } else if (view.following || !(view.packages || shown())) {
+      view.packages = '';
       const stage = stageToShow(stages, view.stage);
       view.stage = stage.Name;
       view.phase = stepToShow(stage);
       if (running && view.following) place().atEnd = true;
     }
+    selector.draw(build, view);
+    drawFollow();
+    info.hidden = log.hidden = Boolean(view.packages);
+    packages.hidden = !view.packages;
+    headingIcon.hidden = Boolean(view.packages);
+    if (view.packages) {
+      drawPackages();
+      return;
+    }
     const stage = shown();
-    drawList();
-    headingName.textContent = stage.Name;
-    setStatusIcon(headingIcon, stage.Status);
+    headingName.textContent = stage.Name + (isFlow ? ' | ' + stepTitles.find(([name]) => name === view.phase)[1] : '');
+    setStatusIcon(headingIcon, isFlow && !stage.KeptFrom ? boxState(stage, view.phase) : stage.Status);
     times.textContent = timing(stage.StartedAt, stage.FinishedAt);
     for (const [name, step] of steps) {
       const phase = phaseOf(stage, name);
@@ -377,7 +660,6 @@ function stageBrowser(runID) {
       setStatusIcon(step.icon, phase.status);
       showTime(step.time, phase.started_at, phase.finished_at, phase.status === 'running');
     }
-    drawFollow();
     drawInfo(stage, phaseOf(stage, view.phase));
     drawLog();
     load(stage);
@@ -445,10 +727,11 @@ function stageBrowser(runID) {
     }
     polling = false;
   }
-  return {node: container, update(newStages, isRunning) {
-    stages = newStages;
-    running = isRunning;
-    container.hidden = !stages.length;
+  return {node: container, update(newBuild) {
+    build = newBuild;
+    stages = build.stages;
+    running = build.run.Status === 'running';
+    container.hidden = !stages.length && !isFlow;
     draw();
   }};
 }
@@ -508,17 +791,19 @@ function outboxRows(build, isRunning) {
     ...build.unpublished.map(item => [item.name, packagePlaceholder(item, isRunning)])];
   return rows.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, row]) => row);
 }
+const inboxRows = build => build.inbox.map(item => packageItem(item, true));
+const noneConsumed = 'No packages consumed.';
+const nonePublished = isRunning => isRunning ? 'Nothing published yet.' : 'No packages published.';
 // A list of packages; none says what it means when there are none.
-function packageSection(title, rows, none) {
-  const section = element('section');
-  section.append(element('h4', '', title));
-  if (!rows.length) {
-    section.append(element('p', 'metadata', none));
-    return section;
-  }
+function packageRows(rows, none) {
+  if (!rows.length) return element('p', 'metadata', none);
   const list = element('ul', 'package-list');
   list.append(...rows);
-  section.append(list);
+  return list;
+}
+function packageSection(title, rows, none) {
+  const section = element('section');
+  section.append(element('h4', '', title), packageRows(rows, none));
   return section;
 }
 // failureSummary describes where and how a run failed, as the CLI does.
@@ -688,9 +973,29 @@ function buildCard(id, linkToPage) {
   const metadata = element('p', 'metadata');
   const [notes, failure, links] = [element('div'), element('div'), element('div', 'build-links')];
   const [inbox, outbox] = [element('div', 'packages'), element('div', 'packages')];
-  const browser = stageBrowser(id);
-  card.append(heading, line, metadata, notes, inbox, browser.node, failure, outbox, links);
+  const unknownFlow = element('p', 'metadata', 'This build was recorded without the order of its stages, so the Flow style cannot draw it.');
+  let style, browser, shown;
+  // Draws the stages in the chosen style, or as a list when a stage was recorded
+  // by a version that did not record what it needs.
+  function drawStages(build) {
+    const known = build.stages.every(stage => stage.Needs);
+    const wanted = known ? buildStyle : 'list';
+    if (wanted !== style) {
+      const before = browser;
+      browser = stageBrowser(id, wanted);
+      if (before) before.node.replaceWith(browser.node);
+      else unknownFlow.after(browser.node);
+      style = wanted;
+    }
+    unknownFlow.hidden = known || buildStyle !== 'flow';
+    // A flow shows the packages at its ends.
+    inbox.hidden = outbox.hidden = style === 'flow';
+    browser.update(build);
+  }
+  card.restyle = () => { if (shown) drawStages(shown); };
+  card.append(heading, line, metadata, notes, inbox, unknownFlow, failure, outbox, links);
   card.update = build => {
+    shown = build;
     const run = build.run;
     const isRunning = run.Status === 'running';
     setStatusIcon(icon, run.Status);
@@ -703,11 +1008,10 @@ function buildCard(id, linkToPage) {
     metadata.textContent = (run.Version ? 'Version: ' + run.Version + ' | ' : '') + 'Trigger: ' + run.Trigger +
       ' | Attempts: ' + run.Attempts + (times ? ' | ' + times : '');
     redraw(notes, [run.Promotion, run.PromotedRun, run.Tag, run.ReusedRun, run.RebuildReason, run.Status === 'failed'], () => buildNotes(run));
-    browser.update(build.stages, isRunning);
+    drawStages(build);
     redraw(failure, [run.Status, run.Promotion, run.Failure, run.Error, run.PassedOnRetry], () => failureNotes(run));
-    redraw(inbox, build.inbox, () => [packageSection('Package inbox', build.inbox.map(item => packageItem(item, true)), 'No packages consumed.')]);
-    redraw(outbox, [build.outbox, build.unpublished, isRunning], () => [packageSection('Package outbox', outboxRows(build, isRunning),
-      isRunning ? 'Nothing published yet.' : 'No packages published.')]);
+    redraw(inbox, build.inbox, () => [packageSection('Package inbox', inboxRows(build), noneConsumed)]);
+    redraw(outbox, [build.outbox, build.unpublished, isRunning], () => [packageSection('Package outbox', outboxRows(build, isRunning), nonePublished(isRunning))]);
     redraw(links, [build.release_tags, run.Commit, build.release_tag_error, build.link_error, build.commit_message_error, run.EffectiveIdentity, run.Inputs], () => {
       const parts = [];
       if (build.release_tags) parts.push(releaseHint(build));

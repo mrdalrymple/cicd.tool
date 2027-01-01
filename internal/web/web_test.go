@@ -661,6 +661,19 @@ func TestTabsAreInOneOrderOnEveryServer(t *testing.T) {
 	}
 }
 
+func TestOnlyPagesThatShowBuildsOfferTheirStyles(t *testing.T) {
+	pages := Handler{Store: testStore{}, Packages: packagestore.Local{Root: t.TempDir()}, Credentials: fakeCredentials{}}
+	for path, want := range map[string]bool{
+		"/": true, "/runs/run-1": true, "/packages": false, "/credentials": false, "/api/docs": false, "/repositories/one": false,
+	} {
+		response := httptest.NewRecorder()
+		pages.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `<select id="build-style"`) != want {
+			t.Errorf("%s (%d): offers the build styles = %v, want %v", path, response.Code, !want, want)
+		}
+	}
+}
+
 func TestEveryPageSaysWhenTheServerIsInLocalMode(t *testing.T) {
 	const label = `class="serve-mode"`
 	get := func(handler http.Handler, path string) string {
