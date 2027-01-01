@@ -41,11 +41,36 @@ article h3 .build-icon,.stage-detail h4 .build-icon{margin:0 0 0 .4rem;vertical-
 .step-log:empty::before{content:attr(data-note);color:#555;font-family:system-ui,sans-serif}
 .build-card details pre{max-height:24rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
 .build-card .identity{overflow-wrap:anywhere}
-.package-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;margin:.75rem 0}
-.package-columns section{min-width:0}
-.package-columns h4{margin:.25rem 0}
-.package-list{margin:0;padding:0;list-style:none}
-.package-list li{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;margin:.35rem 0;overflow-wrap:anywhere}
+.packages{margin:.75rem 0}
+.packages h4,.packages>section>p{margin:.25rem 0}
+/* Many packages scroll in place, so that they do not push the stages away. */
+.package-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr));gap:.35rem;max-height:13rem;overflow:auto;margin:0;padding:0;list-style:none}
+.package-list li{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;overflow-wrap:anywhere}
 .package-list p{margin:.25rem 0 0}
 a{color:#2463a6}
-@media(max-width:850px){.build-stages,.package-columns{grid-template-columns:1fr}}
+/* The builds of a commit: a row of tabs, or a wheel when they do not fit. Both
+   have the same height. */
+.build-picker{display:flex;align-items:center;gap:.5rem;height:4.25rem;margin-top:.5rem}
+.build-picker[hidden]{display:none}
+.build-strip{position:relative;display:flex;flex:1;min-width:0;height:100%;align-items:center;overflow:hidden}
+.build-tab{position:relative;flex:none;width:11rem;height:3.75rem;padding:0 .2rem;border:0;background:none;cursor:pointer;outline:none}
+.build-face{display:flex;align-items:center;gap:.5rem;box-sizing:border-box;width:100%;height:100%;padding:.35rem .6rem;text-align:left;background:#fff;border:1px solid #ddd;border-radius:.35rem}
+.build-face .build-icon{margin:0}
+.build-face>span:last-child{min-width:0}
+.build-when,.build-kind{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.build-when{font-size:.9rem}
+.build-kind{font-variant-numeric:tabular-nums}
+.build-tab:hover .build-face{background:#f2f6fb}
+.build-tab[aria-selected=true] .build-face{background:#e8f0fa;border-color:#2463a6;box-shadow:inset 0 -3px #2463a6}
+.build-tab:focus-visible .build-face{outline:2px solid #2463a6;outline-offset:-4px}
+.build-turn{flex:none;width:2.25rem;height:2.25rem;border:1px solid #ddd;border-radius:50%;background:#fff;cursor:pointer}
+.build-turn:hover{background:#f2f6fb}
+.build-turn:disabled{opacity:.35;cursor:default}
+.build-count{flex:none;min-width:5rem;text-align:right;font-variant-numeric:tabular-nums}
+.build-picker:not(.wheel) .build-turn,.build-picker:not(.wheel) .build-count{display:none}
+.wheel .build-strip{overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain;touch-action:pan-x pan-y;cursor:grab;background:linear-gradient(90deg,#e3e7ec,#fff 30%,#fff 70%,#e3e7ec);border-radius:.35rem}
+.wheel .build-strip::-webkit-scrollbar{display:none}
+.wheel .build-strip::before,.wheel .build-strip::after{content:'';flex:none;width:calc(50% - 5.5rem)}
+.wheel .dragging,.wheel .dragging .build-tab{cursor:grabbing;user-select:none}
+.wheel .build-face{will-change:transform}
+@media(max-width:850px){.build-stages{grid-template-columns:1fr}.build-count{min-width:0}}

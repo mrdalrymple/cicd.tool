@@ -517,7 +517,8 @@ Once its steps have started, a stage in a Linux pod needs no server. The worker 
 The UI and API bind to loopback by default. Set `CICD_AUTH_TOKEN` to require a bearer token for API access.
 
 - The Builds page has searchable, scrollable columns: choose a repository, then a branch, then a commit. It shows 20 commits at a time (up to 100 loaded).
-- Selecting a commit shows its recorded builds. Each has its result and overall details across the top, then its stages in execution order on the left, then its packages, the advice about a failure and the tags that release it.
+- Selecting a commit shows its newest build: its result and overall details, the packages it consumed, its stages in execution order, then the advice about a failure, the packages it published and the tags that release it. All stages are listed as soon as the build starts; one that was never reached stays **Not started**. A queued build has no stages yet.
+- **Several builds of a commit** are tabs above the build, newest first. When they do not fit, the tabs become a wheel: spin it with the arrows beside it, by dragging or swiping, with the mouse wheel, or with the arrow, Home and End keys. A build that starts later is shown by itself unless you picked another build, or a stage or step in the one shown.
 - Every build also has its own page at `/runs/<id>`, reached from the build's ID.
 - **Package inbox** lists the packages the build consumed, each with the build and commit that produced it. **Package outbox** lists what the build published. A producing build whose record has been deleted is shown without a link.
 - Selecting a stage shows its four steps beside the list, each with its status and time, and one panel with the selected step: **Agent** (image selection or build output, and container start), **Inbox** (files received from upstream stages), **Logs** (build steps and their output), and **Outbox** (stored files and output hash). Errors appear with the step that failed.

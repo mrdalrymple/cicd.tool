@@ -724,7 +724,7 @@ func TestHandlerServesBuildPageAndSharedAssets(t *testing.T) {
 	for path, want := range map[string]string{
 		"/runs/run-1":     "showBuilds(container, [build], false)",
 		"/assets/app.js":  "function buildCard(",
-		"/assets/app.css": ".package-columns",
+		"/assets/app.css": ".package-list",
 	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))

@@ -76,7 +76,7 @@ const branchesCount = document.getElementById('branches-count');
 const commitsInfo = document.getElementById('commits-info');
 const buildsSection = document.getElementById('builds-section');
 const buildsStatus = document.getElementById('builds-status');
-const builds = document.getElementById('builds');
+const builds = buildPicker(document.getElementById('builds'));
 const startBuildButton = document.getElementById('start-build');
 const rebuildButton = document.getElementById('rebuild');
 // Why the selected commit needs a rebuild to build again: 'succeeded' or
@@ -120,7 +120,7 @@ function clearBuilds() {
   rebuildButton.hidden = true;
   rebuildButton.disabled = false;
   buildsStatus.textContent = '';
-  builds.replaceChildren();
+  builds.reset();
 }
 function stopStatusWatch() {
   if (statusWatch) statusWatch.stop();
@@ -375,7 +375,7 @@ function showCommitBuilds(sha, data) {
   buildStatuses[sha] = status;
   const icon = commits.querySelector('button.commit[data-sha="' + CSS.escape(sha) + '"] .build-icon');
   if (icon) setBuildIcon(icon, status);
-  showBuilds(builds, data.builds, true);
+  builds.show(data.builds);
   // An ordinary build of inputs that succeeded is reused, and one of inputs
   // whose own steps failed repeats that failure; only then is building again a
   // rebuild that needs a reason. Infrastructure failures build again as usual.
@@ -429,6 +429,7 @@ async function enqueueBuild(sha, request, rebuildReason) {
       throw new Error(message || 'Request failed (' + response.status + ')');
     }
     if (request !== buildRequest) return;
+    builds.followNewest();
     buildsStatus.textContent = 'Build queued.';
     startBuildButton.hidden = rebuildButton.hidden = true;
     buildsWatch.refresh();

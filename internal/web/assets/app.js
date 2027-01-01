@@ -125,7 +125,8 @@ function setStatusIcon(icon, status, label = statusLabel(status)) {
   icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + circle + (statusShapes[status] || '') + '</svg>';
 }
 function statusLabel(status) {
-  return !status || status === 'pending' ? 'Not run' : status[0].toUpperCase() + status.slice(1);
+  if (status === 'pending') return 'Not started';
+  return !status ? 'Not run' : status[0].toUpperCase() + status.slice(1);
 }
 function statusIcon(status) {
   const icon = element('span');
@@ -182,7 +183,7 @@ function stepToShow(stage) {
   const phases = stage.Phases || [];
   const phase = phases.find(broken) || phases.find(phase => livePhases.includes(phase.name) && phase.status === 'running');
   if (phase) return phase.name;
-  return stage.Status === 'running' && phaseOf(stage, 'stage_run').status === 'pending' ? 'container_setup' : 'stage_run';
+  return ['running', 'pending'].includes(stage.Status) && phaseOf(stage, 'stage_run').status === 'pending' ? 'container_setup' : 'stage_run';
 }
 // The stage to show while the page follows a build. It never goes back to an
 // earlier stage because nothing runs for a moment, or because the build ended.
@@ -497,17 +498,19 @@ function packageItem(item, consumed) {
   row.append(source);
   return row;
 }
-function packageColumn(title, items, consumed) {
-  const column = element('section');
-  column.append(element('h4', '', title));
+// The packages a build consumed or published; none says what it means when
+// there are none.
+function packageSection(title, items, consumed, none) {
+  const section = element('section');
+  section.append(element('h4', '', title));
   if (!items.length) {
-    column.append(element('p', 'metadata', consumed ? 'No packages consumed.' : 'No packages published.'));
-    return column;
+    section.append(element('p', 'metadata', none));
+    return section;
   }
   const list = element('ul', 'package-list');
   list.append(...items.map(item => packageItem(item, consumed)));
-  column.append(list);
-  return column;
+  section.append(list);
+  return section;
 }
 // failureSummary describes where and how a run failed, as the CLI does.
 function failureSummary(failure) {
@@ -617,8 +620,10 @@ function failureNotes(run) {
   }
   return notes;
 }
-// One build, as shown below a commit and on its own page. What can appear or
-// grow while it runs comes below its stages, so that they stay where they are.
+// One build, as shown below a commit and on its own page, in the order things
+// happen: what it takes, its stages, and what it makes. The inbox is known when
+// a build starts; what can appear or grow while it runs comes below its stages,
+// so that they stay where they are.
 function buildCard(id, linkToPage) {
   const card = element('article', 'build-card');
   const heading = element('h3');
@@ -639,9 +644,9 @@ function buildCard(id, linkToPage) {
   const source = element('p', 'metadata');
   const metadata = element('p', 'metadata');
   const [notes, failure, links] = [element('div'), element('div'), element('div')];
-  const packages = element('div', 'package-columns');
+  const [inbox, outbox] = [element('div', 'packages'), element('div', 'packages')];
   const browser = stageBrowser(id);
-  card.append(heading, result, source, metadata, notes, browser.node, failure, packages, links);
+  card.append(heading, result, source, metadata, notes, inbox, browser.node, failure, outbox, links);
   card.update = build => {
     const run = build.run;
     const isRunning = run.Status === 'running';
@@ -656,8 +661,9 @@ function buildCard(id, linkToPage) {
     redraw(notes, [run.Promotion, run.PromotedRun, run.Tag, run.ReusedRun, run.RebuildReason, run.Status === 'failed'], () => buildNotes(run));
     browser.update(build.stages, isRunning);
     redraw(failure, [run.Status, run.Promotion, run.Failure, run.Error, run.PassedOnRetry], () => failureNotes(run));
-    redraw(packages, [build.inbox, build.outbox], () => [packageColumn('Package inbox', build.inbox, true),
-      packageColumn('Package outbox', build.outbox, false)]);
+    redraw(inbox, build.inbox, () => [packageSection('Package inbox', build.inbox, true, 'No packages consumed.')]);
+    redraw(outbox, [build.outbox, isRunning], () => [packageSection('Package outbox', build.outbox, false,
+      isRunning ? 'Nothing published yet.' : 'No packages published.')]);
     redraw(links, [build.release_tags, run.Commit, build.release_tag_error, build.link_error, run.EffectiveIdentity], () => {
       const parts = [];
       if (build.release_tags) parts.push(releaseHint(build));
@@ -692,4 +698,271 @@ function showBuilds(container, builds, linkToPage) {
     card.update(build); // Once in the page, where logs can be scrolled.
   }
   for (const card of existing.values()) card.remove();
+}
+// How a build came about, in a word or two.
+function buildKind(run) {
+  if (run.Promotion) return 'Promotion ' + run.Promotion;
+  if (run.ReusedRun) return run.Status === 'failed' ? 'Not run again' : 'Reused';
+  if (run.RebuildReason) return 'Rebuild';
+  return run.Trigger ? run.Trigger[0].toUpperCase() + run.Trigger.slice(1) : '';
+}
+// The builds of one commit, one of which is shown at a time. They are tabs,
+// newest first, or a wheel to spin when there are more than fit: by its arrows,
+// by dragging, with the mouse wheel or with the arrow keys.
+function buildPicker(container) {
+  const picker = element('div', 'build-picker');
+  picker.hidden = true;
+  const turn = (text, label, by) => {
+    const button = element('button', 'build-turn', text);
+    button.type = 'button';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.addEventListener('click', () => step(by));
+    return button;
+  };
+  const newer = turn('\u2039', 'Newer build', -1), older = turn('\u203a', 'Older build', 1);
+  const strip = element('div', 'build-strip');
+  strip.setAttribute('role', 'tablist');
+  strip.setAttribute('aria-label', 'Builds of this commit, newest first');
+  const count = element('span', 'metadata build-count');
+  const panel = element('div');
+  panel.id = 'build-panel';
+  picker.append(newer, strip, older, count);
+  container.append(picker, panel);
+
+  let builds = [];
+  let tabs = new Map(); // By run, the parts of its tab that change.
+  let picked = ''; // The run the reader chose, or '' for the newest.
+  let drawn = ''; // The run whose card is shown.
+  let toNewest = false; // The reader asked for the build that comes next.
+  let pending; // The card of a build that is being spun past is not drawn.
+  const ids = () => builds.map(build => build.run.ID);
+  const current = () => picked || (builds.length ? builds[0].run.ID : '');
+  const isWheel = () => picker.classList.contains('wheel');
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+  function drawCard() {
+    clearTimeout(pending);
+    pending = undefined;
+    const build = builds.find(build => build.run.ID === current());
+    drawn = build ? build.run.ID : '';
+    showBuilds(panel, build ? [build] : [], true);
+  }
+  function choose(id, spinning) {
+    picked = id === ids()[0] ? '' : id;
+    mark();
+    centre(!calm.matches);
+    clearTimeout(pending);
+    if (id === drawn) {
+      pending = undefined;
+      return;
+    }
+    // A shorter card must not pull the tabs away from under the pointer.
+    panel.style.minHeight = panel.offsetHeight + 'px';
+    if (spinning) pending = setTimeout(drawCard, 150);
+    else drawCard();
+  }
+  function step(by) {
+    const all = ids(), at = all.indexOf(current());
+    const next = Math.min(all.length - 1, Math.max(0, at + by));
+    if (next !== at) choose(all[next], true);
+    return next !== at;
+  }
+  function mark() {
+    const id = current(), at = ids().indexOf(id);
+    for (const [run, {tab}] of tabs) {
+      tab.setAttribute('aria-selected', String(run === id));
+      tab.tabIndex = run === id ? 0 : -1;
+    }
+    if (tabs.has(id)) panel.setAttribute('aria-labelledby', tabs.get(id).tab.id);
+    count.textContent = (at + 1) + ' of ' + builds.length;
+    newer.disabled = at <= 0;
+    older.disabled = at >= builds.length - 1;
+  }
+  function centre(smooth) {
+    const shown = tabs.get(current());
+    if (!shown || !isWheel()) return;
+    const {tab} = shown;
+    strip.scrollTo({left: tab.offsetLeft + tab.offsetWidth / 2 - strip.clientWidth / 2, behavior: smooth ? 'smooth' : 'instant'});
+    bend();
+  }
+  // Lays the tabs around a wheel seen from its edge. Only what is inside a tab
+  // moves, so the strip scrolls as if it were flat.
+  function bend() {
+    const wheel = isWheel();
+    const middle = strip.scrollLeft + strip.clientWidth / 2;
+    for (const {tab, face} of tabs.values()) {
+      if (!wheel) {
+        face.style.transform = face.style.opacity = tab.style.zIndex = tab.style.pointerEvents = '';
+        continue;
+      }
+      const width = tab.offsetWidth, away = (tab.offsetLeft + width / 2 - middle) / width;
+      const angle = away * 0.42, radius = width / 0.42;
+      const hidden = Math.abs(angle) > 1.45;
+      // Still there for the keyboard, which may jump to it.
+      tab.style.pointerEvents = hidden ? 'none' : '';
+      if (hidden) {
+        face.style.opacity = '0';
+        continue;
+      }
+      tab.style.zIndex = String(100 - Math.round(Math.abs(away) * 10));
+      face.style.opacity = String(Math.max(0.15, Math.cos(angle)));
+      face.style.transform = 'perspective(60rem) translate3d(' + (radius * Math.sin(angle) - away * width) + 'px,0,' +
+        radius * (Math.cos(angle) - 1) * 0.35 + 'px) rotateY(' + angle + 'rad)';
+    }
+  }
+  // The tabs that fit stay tabs.
+  function fit() {
+    const first = tabs.values().next().value;
+    if (picker.hidden || !first || !picker.clientWidth) return;
+    picker.classList.toggle('wheel', tabs.size * first.tab.offsetWidth > picker.clientWidth);
+    centre(false);
+    bend();
+  }
+  function drawTabs() {
+    if ([...tabs.keys()].join() !== ids().join()) {
+      const focused = [...tabs].find(([, {tab}]) => tab === document.activeElement)?.[0];
+      const before = tabs;
+      tabs = new Map(ids().map(id => {
+        if (before.has(id)) return [id, before.get(id)];
+        const tab = element('button', 'build-tab');
+        tab.type = 'button';
+        tab.id = 'build-tab-' + id;
+        tab.title = 'Build ' + id;
+        tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-controls', panel.id);
+        const face = element('span', 'build-face');
+        const icon = statusIcon();
+        const text = element('span');
+        const when = element('span', 'build-when');
+        const kind = element('span', 'metadata build-kind');
+        const kindName = element('span'), time = element('span');
+        kind.append(kindName, ' ', time);
+        text.append(when, kind);
+        face.append(icon, text);
+        tab.append(face);
+        tab.addEventListener('click', () => choose(id));
+        return [id, {tab, face, icon, when, kindName, time}];
+      }));
+      strip.replaceChildren(...[...tabs.values()].map(({tab}) => tab));
+      if (focused && tabs.has(focused)) tabs.get(focused).tab.focus({preventScroll: true});
+    }
+    for (const {run} of builds) {
+      const {icon, when, kindName, time} = tabs.get(run.ID);
+      setStatusIcon(icon, run.Status);
+      when.textContent = new Date(run.StartedAt).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+      kindName.textContent = buildKind(run);
+      showTime(time, run.StartedAt, run.FinishedAt, run.Status === 'running');
+    }
+  }
+
+  strip.addEventListener('keydown', event => {
+    const all = ids(), at = all.indexOf(current());
+    const to = {ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: all.length - 1}[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    if (!all[to] || to === at) return;
+    choose(all[to], true);
+    tabs.get(all[to]).tab.focus({preventScroll: true});
+  });
+  // The mouse wheel turns the wheel, unless it was scrolling the page when the
+  // pointer came over it, or has reached the last build.
+  let pageScrolled = 0, turned = 0;
+  window.addEventListener('scroll', () => { pageScrolled = Date.now(); }, {passive: true});
+  strip.addEventListener('wheel', event => {
+    if (!isWheel() || event.ctrlKey || Date.now() - pageScrolled < 300) return;
+    const delta = (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) * (event.deltaMode ? 30 : 1);
+    const at = ids().indexOf(current());
+    if (delta < 0 ? at <= 0 : at >= builds.length - 1) return;
+    event.preventDefault();
+    turned = Math.sign(turned) === Math.sign(delta) ? turned + delta : delta;
+    // One build for a notch of a mouse wheel, which a touchpad sends in parts.
+    if (Math.abs(turned) >= 60) {
+      step(Math.sign(turned));
+      turned = 0;
+    }
+  }, {passive: false});
+  // Dragging and swiping move the strip; letting go picks what is in the middle.
+  let drag, touching = false, swiped = false, settling;
+  function settle() {
+    swiped = false;
+    const middle = strip.scrollLeft + strip.clientWidth / 2;
+    const distance = ({tab}) => Math.abs(tab.offsetLeft + tab.offsetWidth / 2 - middle);
+    const [id] = [...tabs].reduce((best, next) => distance(next[1]) < distance(best[1]) ? next : best);
+    choose(id);
+  }
+  function settleSoon() {
+    clearTimeout(settling);
+    settling = setTimeout(() => { if (swiped && !touching && isWheel()) settle(); }, 150);
+  }
+  strip.addEventListener('scroll', () => {
+    bend();
+    if (swiped) settleSoon();
+  }, {passive: true});
+  strip.addEventListener('touchstart', () => { touching = true; }, {passive: true});
+  strip.addEventListener('touchmove', () => { swiped = true; }, {passive: true});
+  for (const end of ['touchend', 'touchcancel']) {
+    strip.addEventListener(end, () => { touching = false; if (swiped) settleSoon(); }, {passive: true});
+  }
+  strip.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'touch' && event.button === 0 && isWheel()) drag = {x: event.clientX, left: strip.scrollLeft, moved: false};
+  });
+  strip.addEventListener('pointermove', event => {
+    if (!drag) return;
+    const by = event.clientX - drag.x;
+    if (!drag.moved && Math.abs(by) < 6) return;
+    if (!drag.moved) {
+      // From here on this is no click on a tab.
+      drag.moved = true;
+      strip.setPointerCapture(event.pointerId);
+      strip.classList.add('dragging');
+    }
+    strip.scrollTo({left: drag.left - by, behavior: 'instant'});
+  });
+  for (const end of ['pointerup', 'pointercancel']) {
+    strip.addEventListener(end, () => {
+      const moved = drag && drag.moved;
+      drag = undefined;
+      strip.classList.remove('dragging');
+      if (moved) settle();
+    });
+  }
+  new ResizeObserver(fit).observe(picker);
+
+  return {
+    show(newBuilds) {
+      const before = current();
+      builds = newBuilds;
+      const all = ids();
+      if (picked && !all.includes(picked)) picked = '';
+      // A new build takes over, unless the reader is reading this one.
+      if (!picked && before && before !== all[0] && all.includes(before)) {
+        const view = views.get(before);
+        if (!toNewest && view && !view.following) picked = before;
+        toNewest = false;
+      }
+      picker.hidden = builds.length < 2;
+      const role = picker.hidden ? 'removeAttribute' : 'setAttribute';
+      panel[role]('role', 'tabpanel');
+      const changed = tabs.size !== all.length || before !== current();
+      drawTabs();
+      mark();
+      if (changed) fit();
+      if (!pending) drawCard();
+    },
+    // Show the next build that starts, whatever is being read.
+    followNewest() { toNewest = true; picked = ''; },
+    reset() {
+      clearTimeout(pending);
+      pending = undefined;
+      builds = [];
+      tabs = new Map();
+      picked = drawn = '';
+      toNewest = false;
+      picker.hidden = true;
+      strip.replaceChildren();
+      panel.replaceChildren();
+      panel.style.minHeight = '';
+    }
+  };
 }
