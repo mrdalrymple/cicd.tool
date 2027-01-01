@@ -299,3 +299,46 @@ func TestAFailureThatPassedOnRetryIsNotRepeated(t *testing.T) {
 		t.Fatalf("next run = %+v after stage runs %v, want a new build", next, f.docker.runs)
 	}
 }
+
+func TestARunRecordsThePackagesItIsToPublish(t *testing.T) {
+	f := newReuseFixture(t, "")
+	unpublished := func(runID string) string {
+		t.Helper()
+		records, err := f.store.RunPackages(context.Background(), runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, record := range UnpublishedPackages(records) {
+			names = append(names, record.Package+" "+record.Profile)
+		}
+		return strings.Join(names, ",")
+	}
+	const declared = "acme/tool " + packagestore.ProfileNone
+	f.docker.failStage, f.docker.failStatus = "build", 1
+	failed, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual")
+	if err == nil {
+		t.Fatal("the build succeeded, want its stage to fail")
+	}
+	if got := unpublished(failed.ID); got != declared {
+		t.Errorf("a failed build did not publish %q, want %q", got, declared)
+	}
+	repeated, err := f.service.Trigger(context.Background(), f.repo.URL, f.commit, "manual")
+	if !errors.Is(err, ErrSameInputsFailed) {
+		t.Fatalf("building the same inputs again: %v", err)
+	}
+	if got := unpublished(repeated.ID); got != declared {
+		t.Errorf("a repeated failure did not publish %q, want %q", got, declared)
+	}
+	f.docker.failStage = ""
+	built, err := f.service.TriggerRequest(context.Background(), TriggerRequest{RepositoryURL: f.repo.URL, Commit: f.commit, RebuildReason: "fixed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := unpublished(built.ID); got != "" {
+		t.Errorf("a finished build is still to publish %q", got)
+	}
+	if reused := f.trigger(t); reused.ReusedRun != built.ID || unpublished(reused.ID) != "" {
+		t.Errorf("a reuse of %q is still to publish %q", reused.ReusedRun, unpublished(reused.ID))
+	}
+}

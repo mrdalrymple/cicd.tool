@@ -69,6 +69,8 @@ func (testStore) RunPackages(_ context.Context, runID string) ([]build.RunPackag
 	return []build.RunPackage{
 		{RunID: runID, Role: build.PackageConsumed, Alias: "lib", Package: "acme/lib", Selector: "1.0",
 			Digest: digest, Commit: strings.Repeat("c", 40), Repository: "https://github.com/acme/lib", ProducerRunID: "run-1", Profile: "preprod"},
+		{RunID: runID, Role: build.PackageDeclared, Package: "acme/docs", Profile: "preprod"},
+		{RunID: runID, Role: build.PackageDeclared, Package: "acme/tool", Profile: "preprod"},
 		{RunID: runID, Role: build.PackagePublished, Package: "acme/tool", Selector: "2.0",
 			Digest: digest, Commit: strings.Repeat("a", 40), Repository: "https://github.com/acme/tool", ProducerRunID: runID},
 	}, nil
@@ -718,6 +720,8 @@ func TestRunDetailListsPackagesAndSourceLinks(t *testing.T) {
 		CommitURL  string         `json:"commit_url"`
 		Inbox      []packageUse   `json:"inbox"`
 		Outbox     []packageUse   `json:"outbox"`
+
+		Unpublished []unpublishedPackage `json:"unpublished"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
 		t.Fatalf("run detail = %d %s: %v", response.Code, response.Body.String(), err)
@@ -728,6 +732,9 @@ func TestRunDetailListsPackagesAndSourceLinks(t *testing.T) {
 	}
 	if len(detail.Inbox) != 1 || len(detail.Outbox) != 1 {
 		t.Fatalf("inbox = %+v, outbox = %+v", detail.Inbox, detail.Outbox)
+	}
+	if len(detail.Unpublished) != 1 || detail.Unpublished[0] != (unpublishedPackage{Name: "acme/docs", Profile: "preprod"}) {
+		t.Fatalf("unpublished = %+v, want only the declared package that was not published", detail.Unpublished)
 	}
 	consumed := detail.Inbox[0]
 	if consumed.Alias != "lib" || !consumed.ProducerExists ||

@@ -140,8 +140,8 @@ CREATE TABLE activity_running (
 	process TEXT PRIMARY KEY, seen_at BIGINT NOT NULL, running_json TEXT NOT NULL
 );
 
--- The packages a run consumed or published. The profile is the signing
--- profile; 'none' is unsigned.
+-- The packages a run consumed, declares or published, by role. The profile is
+-- the signing profile; 'none' is unsigned.
 CREATE TABLE run_packages (
 	run_id TEXT NOT NULL, role TEXT NOT NULL, alias TEXT NOT NULL, package TEXT NOT NULL,
 	selector TEXT NOT NULL, digest TEXT NOT NULL, commit_sha TEXT NOT NULL,

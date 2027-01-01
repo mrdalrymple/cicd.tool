@@ -494,17 +494,30 @@ function packageItem(item, consumed) {
   row.append(source);
   return row;
 }
-// The packages a build consumed or published; none says what it means when
-// there are none.
-function packageSection(title, items, consumed, none) {
+// The place of a package that a build is to publish, as big as what replaces it.
+function packagePlaceholder(item, isRunning) {
+  const row = element('li', 'unpublished');
+  row.append(element('strong', '', item.name), element('p', 'metadata',
+    (isRunning ? 'Not published yet' : 'Not published') + ' | Signing profile: ' + item.profile));
+  return row;
+}
+// What a build published, and the places of what it has not, by name, so that
+// a package appears where its place was.
+function outboxRows(build, isRunning) {
+  const rows = [...build.outbox.map(item => [item.name, packageItem(item, false)]),
+    ...build.unpublished.map(item => [item.name, packagePlaceholder(item, isRunning)])];
+  return rows.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, row]) => row);
+}
+// A list of packages; none says what it means when there are none.
+function packageSection(title, rows, none) {
   const section = element('section');
   section.append(element('h4', '', title));
-  if (!items.length) {
+  if (!rows.length) {
     section.append(element('p', 'metadata', none));
     return section;
   }
   const list = element('ul', 'package-list');
-  list.append(...items.map(item => packageItem(item, consumed)));
+  list.append(...rows);
   section.append(list);
   return section;
 }
@@ -652,9 +665,8 @@ function failureNotes(run) {
   return notes;
 }
 // One build, as shown below a commit and on its own page, in the order things
-// happen: what it takes, its stages, and what it makes. The inbox is known when
-// a build starts; what can appear or grow while it runs comes below its stages,
-// so that they stay where they are.
+// happen: what it takes, its stages, and what it makes. What can appear or grow
+// while it runs comes below its stages, so that they stay where they are.
 function buildCard(id, linkToPage) {
   const card = element('article', 'build-card');
   const heading = element('h3', 'build-commit');
@@ -693,8 +705,8 @@ function buildCard(id, linkToPage) {
     redraw(notes, [run.Promotion, run.PromotedRun, run.Tag, run.ReusedRun, run.RebuildReason, run.Status === 'failed'], () => buildNotes(run));
     browser.update(build.stages, isRunning);
     redraw(failure, [run.Status, run.Promotion, run.Failure, run.Error, run.PassedOnRetry], () => failureNotes(run));
-    redraw(inbox, build.inbox, () => [packageSection('Package inbox', build.inbox, true, 'No packages consumed.')]);
-    redraw(outbox, [build.outbox, isRunning], () => [packageSection('Package outbox', build.outbox, false,
+    redraw(inbox, build.inbox, () => [packageSection('Package inbox', build.inbox.map(item => packageItem(item, true)), 'No packages consumed.')]);
+    redraw(outbox, [build.outbox, build.unpublished, isRunning], () => [packageSection('Package outbox', outboxRows(build, isRunning),
       isRunning ? 'Nothing published yet.' : 'No packages published.')]);
     redraw(links, [build.release_tags, run.Commit, build.release_tag_error, build.link_error, build.commit_message_error, run.EffectiveIdentity, run.Inputs], () => {
       const parts = [];

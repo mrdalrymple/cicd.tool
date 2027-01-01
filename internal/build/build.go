@@ -233,6 +233,9 @@ type StageRun struct {
 const (
 	PackageConsumed  = "consumed"
 	PackagePublished = "published"
+	// PackageDeclared is a package that the run's pipeline publishes, recorded
+	// when the run starts. It stays when the package is published.
+	PackageDeclared = "declared"
 )
 
 // PackageConsumer is a build that took a published package as input.
@@ -243,7 +246,8 @@ type PackageConsumer struct {
 	StartedAt time.Time `json:"started_at"`
 }
 
-// RunPackage records one package a run consumed or published.
+// RunPackage records one package a run consumed, published or is to publish. A
+// declared package has only its name and profile.
 type RunPackage struct {
 	RunID string
 	Role  string
@@ -259,6 +263,24 @@ type RunPackage struct {
 	ProducerRunID string
 	// Profile is the signing profile the package was made with.
 	Profile string
+}
+
+// UnpublishedPackages returns the packages that a run declared and has not
+// published: those still to come, or, once it has ended, that it ended without.
+func UnpublishedPackages(records []RunPackage) []RunPackage {
+	published := map[string]bool{}
+	for _, record := range records {
+		if record.Role == PackagePublished {
+			published[record.Package] = true
+		}
+	}
+	var unpublished []RunPackage
+	for _, record := range records {
+		if record.Role == PackageDeclared && !published[record.Package] {
+			unpublished = append(unpublished, record)
+		}
+	}
+	return unpublished
 }
 
 type StagePhaseRun struct {
@@ -307,7 +329,7 @@ type Store interface {
 	// countSummary, each of those failures that was added to the reliability
 	// summary has the pass added to its row too.
 	MarkPassedOnRetry(ctx context.Context, identity, runID string, countSummary bool) error
-	// RunPackages returns what a run consumed and published.
+	// RunPackages returns what a run consumed, declared and published.
 	RunPackages(ctx context.Context, runID string) ([]RunPackage, error)
 }
 
@@ -654,7 +676,7 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 	}
 	err = prepareErr
 	if err == nil {
-		err = s.recordDependencies(ctx, run.ID, prepared)
+		err = s.recordPackages(ctx, run.ID, prepared)
 	}
 	if err == nil {
 		err = s.execute(ctx, repo, prepared, &run, note, nil)
@@ -729,7 +751,7 @@ func (s *Service) repeatFailure(ctx context.Context, prepared preparedRun, run R
 	if err := s.Store.SaveRun(ctx, run); err != nil {
 		return Run{}, errors.Join(fmt.Errorf("record run: %w", err), prepared.remove())
 	}
-	recordErr := s.recordDependencies(ctx, run.ID, prepared)
+	recordErr := s.recordPackages(ctx, run.ID, prepared)
 	run.Error = err.Error()
 	run.FinishedAt = s.now()
 	saveErr := s.Store.SaveRun(ctx, run)
@@ -871,7 +893,7 @@ func (s *Service) reuse(ctx context.Context, repo Repository, prepared preparedR
 	if err := s.Store.SaveRun(ctx, run); err != nil {
 		return Run{}, errors.Join(fmt.Errorf("record run: %w", err), prepared.remove())
 	}
-	err := s.recordDependencies(ctx, run.ID, prepared)
+	err := s.recordPackages(ctx, run.ID, prepared)
 	if err == nil {
 		err = s.relabel(ctx, repo, run, packageVersions(prepared.spec.Packages, run.Version), published)
 	}
@@ -1043,7 +1065,9 @@ func (s *Service) resolveDependencies(ctx context.Context, spec *pipeline.Pipeli
 	return resolved, nil
 }
 
-func (s *Service) recordDependencies(ctx context.Context, runID string, prepared preparedRun) error {
+// recordPackages records what a run takes, and what its pipeline says it will
+// publish, so that both can be seen from its start.
+func (s *Service) recordPackages(ctx context.Context, runID string, prepared preparedRun) error {
 	for _, alias := range sortedKeys(prepared.dependencies) {
 		entry := prepared.dependencies[alias]
 		if err := s.Store.SaveRunPackage(ctx, RunPackage{
@@ -1053,6 +1077,13 @@ func (s *Service) recordDependencies(ctx context.Context, runID string, prepared
 			Profile: entry.Profile,
 		}); err != nil {
 			return fmt.Errorf("record dependency %q: %w", alias, err)
+		}
+	}
+	for _, name := range sortedKeys(prepared.spec.Packages) {
+		if err := s.Store.SaveRunPackage(ctx, RunPackage{
+			RunID: runID, Role: PackageDeclared, Package: name, Profile: prepared.signingProfile(),
+		}); err != nil {
+			return fmt.Errorf("record declared package %q: %w", name, err)
 		}
 	}
 	return nil

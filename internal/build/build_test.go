@@ -108,8 +108,9 @@ func TestTriggerRunsDependenciesTransfersOutputsAndStoresArtifact(t *testing.T) 
 			t.Errorf("published file %q missing: %v", file, err)
 		}
 	}
-	if entry.RunID != run.ID || len(store.used) != 1 || store.used[0].Role != PackagePublished || store.used[0].Digest != entry.Digest {
-		t.Fatalf("published records = %#v, entry = %#v", store.used, entry)
+	if entry.RunID != run.ID || len(store.used) != 2 || store.used[0].Role != PackageDeclared ||
+		store.used[1].Role != PackagePublished || store.used[1].Digest != entry.Digest {
+		t.Fatalf("records = %#v, entry = %#v, want the package declared, then published", store.used, entry)
 	}
 	// The commit is not the default branch's head, so the version did not move.
 	if _, err := service.Packages.Resolve(context.Background(), "acme/tool", "1.0"); !errors.Is(err, packagestore.ErrNotFound) {

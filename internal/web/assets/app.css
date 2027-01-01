@@ -59,6 +59,7 @@ article h3,.stage-detail h4{overflow-wrap:anywhere}
 /* Many packages scroll in place, so that they do not push the stages away. */
 .package-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr));gap:.35rem;max-height:13rem;overflow:auto;margin:0;padding:0;list-style:none}
 .package-list li{border:1px solid #ddd;border-radius:.25rem;padding:.5rem;overflow-wrap:anywhere}
+.package-list .unpublished{border:1px dashed #999}
 .package-list p{margin:.25rem 0 0}
 a{color:#2463a6}
 /* The builds of a commit: a row of tabs, or a wheel when they do not fit. Both

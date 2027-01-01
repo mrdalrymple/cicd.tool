@@ -422,7 +422,13 @@ func runRuns(args []string, workspaceArg string, in io.Reader, out io.Writer, lo
 			return err
 		}
 		for _, record := range records {
+			if record.Role == build.PackageDeclared {
+				continue
+			}
 			fmt.Fprintf(out, "  %s\t%s\t%s\t%s\n", record.Role, record.Package, record.Selector, record.Digest)
+		}
+		for _, record := range build.UnpublishedPackages(records) {
+			fmt.Fprintf(out, "  not published\t%s\n", record.Package)
 		}
 		if run.Error != "" {
 			fmt.Fprintf(out, "  error: %s\n", run.Error)

@@ -10,7 +10,7 @@ import (
 	"app/internal/packagestore"
 )
 
-// SaveRunPackage records a package a run consumed or published.
+// SaveRunPackage records a package a run consumed, declares or published.
 func (s *Store) SaveRunPackage(ctx context.Context, record build.RunPackage) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO run_packages
 		(run_id,role,alias,package,selector,digest,commit_sha,repository,producer_run_id,profile)
@@ -26,7 +26,8 @@ func (s *Store) SaveRunPackage(ctx context.Context, record build.RunPackage) err
 	return nil
 }
 
-// RunPackages returns what a run consumed, then what it published.
+// RunPackages returns what a run consumed, then what it declares, then what it
+// published.
 func (s *Store) RunPackages(ctx context.Context, runID string) ([]build.RunPackage, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT run_id,role,alias,package,selector,digest,commit_sha,repository,producer_run_id,profile
 		FROM run_packages WHERE run_id=? ORDER BY role,alias,package`, runID)

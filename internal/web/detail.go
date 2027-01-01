@@ -24,6 +24,9 @@ type buildDetail struct {
 	// Inbox is what the build consumed and Outbox what it published.
 	Inbox  []packageUse `json:"inbox"`
 	Outbox []packageUse `json:"outbox"`
+	// Unpublished are the packages its pipeline declares that are not in Outbox:
+	// those still to come while it runs, or that it ended without.
+	Unpublished []unpublishedPackage `json:"unpublished"`
 	// ReleaseTags are the tags that release this build once they are pushed to
 	// its commit. ReleaseTagError says why they are unknown.
 	ReleaseTags     []releaseTag `json:"release_tags,omitempty"`
@@ -33,6 +36,11 @@ type buildDetail struct {
 type releaseTag struct {
 	Promotion string `json:"promotion"`
 	Tag       string `json:"tag"`
+}
+
+type unpublishedPackage struct {
+	Name    string `json:"name"`
+	Profile string `json:"profile"`
 }
 
 // packageUse is a package a build consumed or published.
@@ -67,7 +75,8 @@ func (h Handler) commitMessage(ctx context.Context, repositoryURL, commit string
 }
 
 func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL string) (buildDetail, error) {
-	detail := buildDetail{Run: run, Stages: []build.StageRun{}, Inbox: []packageUse{}, Outbox: []packageUse{}}
+	detail := buildDetail{Run: run, Stages: []build.StageRun{}, Inbox: []packageUse{}, Outbox: []packageUse{},
+		Unpublished: []unpublishedPackage{}}
 	stages, err := h.Store.Stages(ctx, run.ID)
 	if err != nil {
 		return buildDetail{}, err
@@ -96,7 +105,13 @@ func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL s
 	if run.Inputs == nil && run.EffectiveIdentity != "" {
 		detail.Run.Inputs = build.RecoverInputs(run, records)
 	}
+	for _, record := range build.UnpublishedPackages(records) {
+		detail.Unpublished = append(detail.Unpublished, unpublishedPackage{Name: record.Package, Profile: record.Profile})
+	}
 	for _, record := range records {
+		if record.Role == build.PackageDeclared {
+			continue
+		}
 		use := packageUse{
 			Name: record.Package, Alias: record.Alias, Selector: record.Selector, Digest: record.Digest,
 			Version: packagestore.EntryName(record.Commit, record.Digest, record.Profile),
