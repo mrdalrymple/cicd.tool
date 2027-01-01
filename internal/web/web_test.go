@@ -668,7 +668,7 @@ func TestOnlyPagesThatShowBuildsOfferTheirStyles(t *testing.T) {
 	} {
 		response := httptest.NewRecorder()
 		pages.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
-		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `<select id="build-style"`) != want {
+		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `id="build-style"`) != want {
 			t.Errorf("%s (%d): offers the build styles = %v, want %v", path, response.Code, !want, want)
 		}
 	}

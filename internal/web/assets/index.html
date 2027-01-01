@@ -56,7 +56,7 @@ button[aria-pressed=true]{font-weight:700;background:#e8f0fa;border-color:#9bb9d
 <div class="scroll-list"><ul id="commits" class="commit-list"></ul></div>
 </section>
 </div>
-<section id="builds-section" hidden><h2>Builds for <code id="selected-commit"></code></h2>
+<section id="builds-section" hidden><div class="build-heading"><h2>Builds for <code id="selected-commit"></code></h2><span id="build-style"></span></div>
 <div class="build-actions"><button id="start-build" type="button" hidden>Build this commit</button>
 <button id="rebuild" type="button" hidden title="Build these inputs again even though they built before. Asks for a reason, which is recorded on the build.">Build again anyway</button>
 <span id="builds-status" role="status"></span></div><div id="builds"></div></section>

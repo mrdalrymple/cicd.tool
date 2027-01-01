@@ -1,7 +1,6 @@
 body{font:16px system-ui,sans-serif;color:#222}
 button,input{font:inherit}
 .build-icon{display:inline-flex;flex:none;margin-top:.15rem;color:#777}
-.build-icon[hidden]{display:none}
 .build-icon svg,.info-icon svg{width:1rem;height:1rem}
 .build-icon-succeeded{color:#1a7f37}
 .build-icon-failed{color:#a00}
@@ -26,6 +25,13 @@ article h3,.stage-detail h4{overflow-wrap:anywhere}
 .stage-times{min-height:1.3em;margin:.25rem 0}
 /* Times keep their width while they count. */
 .step-time{min-width:4rem;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:400}
+.build-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 1.5rem}
+/* As far from what is around it as the heading alone would be. */
+.build-heading>:first-child{margin-top:0}
+.build-heading h1{margin-bottom:.25em}
+.build-style{display:inline-flex;gap:1rem}
+.build-style label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}
+.build-style input{margin:0}
 .build-commit{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .75rem;margin:.25rem 0 .5rem}
 .build-commit .source-link,.build-commit>code{font-size:1rem;font-weight:400}
 .build-line{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem 1.5rem;margin:.5rem 0}
@@ -65,9 +71,12 @@ article h3,.stage-detail h4{overflow-wrap:anywhere}
 a{color:#2463a6}
 /* The flow style. Its places and sizes come from flowSize in app.js. */
 .build-flow button[aria-pressed=true]{font-weight:400}
-.build-flow{border-top:1px solid #ddd;margin-top:1rem;padding-top:.75rem}
+/* The lines at the ends touch the package inbox above and the outbox below. */
+.build-flow{border-top:1px solid #ddd;margin-top:1rem}
+.build-flow .packages{margin-top:0}
+.build-flow .stage-detail{border-top:1px solid #ddd;margin-top:1rem;padding-top:.25rem}
 .flow{overflow-x:auto;overflow-y:hidden}
-.flow-plan{position:relative;margin:0 auto}
+.flow-plan{position:relative}
 .flow-plan>*{position:absolute;box-sizing:border-box}
 .flow-plan>svg{left:0;top:0}
 .flow-plan path{fill:none}
@@ -92,9 +101,7 @@ a{color:#2463a6}
 .flow-stage_run{grid-area:1/2;flex-wrap:wrap;align-content:center;gap:0 .35rem}
 .flow-output_stashing{grid-area:1/3;margin-left:-1px;border-top-right-radius:.35rem}
 .flow-container_setup{grid-area:2/1/auto/span 3;margin-top:-1px;border-radius:0 0 .35rem .35rem}
-.flow-inbox_transfer,.flow-output_stashing,.flow-packages{flex-direction:column;justify-content:center;gap:.1rem;padding:0}
-.flow-packages{border-radius:.35rem;font-size:.75rem}
-.flow-count{font-weight:600;font-variant-numeric:tabular-nums}
+.flow-inbox_transfer,.flow-output_stashing{flex-direction:column;justify-content:center;gap:.1rem;padding:0}
 .flow-arrow{display:flex}
 .flow-arrow svg{width:1rem;height:1rem}
 .flow-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:600}
@@ -107,9 +114,6 @@ a{color:#2463a6}
 .flow-end .build-icon{margin:0}
 .flow-end svg{width:22px;height:22px}
 .build-flow .step-bar h4{flex:1;min-width:0;margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.step-packages{flex:1;min-height:0;overflow:auto;padding:.5rem}
-.step-packages .package-list{max-height:none}
-.step-packages>p{margin:0}
 /* The builds of a commit: a row of tabs, or a wheel when they do not fit. Both
    have the same height. */
 .build-picker{display:flex;align-items:center;gap:.5rem;height:4.25rem;margin-top:.5rem}
