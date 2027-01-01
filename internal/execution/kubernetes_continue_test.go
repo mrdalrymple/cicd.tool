@@ -91,6 +91,8 @@ func (p *shellPod) run(ctx context.Context, in io.Reader, stdout, stderr io.Writ
 		return broken
 	}
 	shell := exec.CommandContext(ctx, p.sh, "-c", p.local(command))
+	// A cancelled shell may leave a child that holds its output open.
+	shell.WaitDelay = time.Second
 	if in != nil {
 		text, err := io.ReadAll(in)
 		if err != nil {
