@@ -361,6 +361,33 @@ func TestStoreReturnsStageLogsAndExecutionOrder(t *testing.T) {
 	}
 }
 
+func TestAPlannedStageTakesItsStartTimeWhenItRuns(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	started := time.Unix(1, 0).UTC()
+	stage := build.StageRun{RunID: "run", Name: "build", Status: "pending", Position: 1}
+	for _, want := range []build.StageRun{
+		stage,
+		{RunID: "run", Name: "build", Status: "running", StartedAt: started, Position: 1},
+		{RunID: "run", Name: "build", Status: "succeeded", StartedAt: started, FinishedAt: started.Add(time.Minute), Position: 1},
+	} {
+		if err := store.SaveStage(ctx, want); err != nil {
+			t.Fatal(err)
+		}
+		stages, err := store.Stages(ctx, "run")
+		if err != nil || len(stages) != 1 {
+			t.Fatalf("stages = %+v, %v", stages, err)
+		}
+		if got := stages[0]; got.Status != want.Status || !got.StartedAt.Equal(want.StartedAt) || !got.FinishedAt.Equal(want.FinishedAt) {
+			t.Errorf("stage = %+v, want %+v", got, want)
+		}
+	}
+}
+
 func TestLatestRunStatusesReportsNewestRunPerCommit(t *testing.T) {
 	ctx := context.Background()
 	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))

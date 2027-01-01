@@ -440,7 +440,7 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 	_, err = tx.ExecContext(ctx, `INSERT INTO stage_runs
 		(run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,logs_json,kept_from)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(run_id,name) DO UPDATE SET status=excluded.status,finished_at=excluded.finished_at,
+		ON CONFLICT(run_id,name) DO UPDATE SET status=excluded.status,started_at=excluded.started_at,finished_at=excluded.finished_at,
 		error=excluded.error,output_hash=excluded.output_hash,phases_json=excluded.phases_json,
 		logs_json=excluded.logs_json,kept_from=excluded.kept_from`,
 		stage.RunID, stage.Name, stage.Status, stage.StartedAt.UTC().Format(time.RFC3339Nano),

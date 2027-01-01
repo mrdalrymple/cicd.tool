@@ -1132,10 +1132,22 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 	// How a stage ended is recorded even when the build was cancelled.
 	record := context.WithoutCancel(ctx)
 	var outputs map[string]string
-	first := 0
+	first, planned := 0, 0
 	if taken != nil {
 		first, outputs = taken.earlier, taken.outputs
-	} else {
+		planned = first + 1
+	}
+	// Every stage is recorded before any runs, so that the whole build can be
+	// seen from its start. Those that it does not reach stay pending.
+	for position := planned; position < len(order); position++ {
+		if err := s.Store.SaveStage(record, StageRun{
+			RunID: run.ID, Name: order[position], Status: "pending",
+			Phases: newStagePhases("pending"), Position: position + 1,
+		}); err != nil {
+			return fmt.Errorf("record planned stage %q: %w", order[position], err)
+		}
+	}
+	if taken == nil {
 		kept, keptOutputs, keptNote, err := s.keepStages(ctx, order, *run)
 		if err != nil {
 			return err

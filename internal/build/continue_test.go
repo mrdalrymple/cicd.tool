@@ -456,7 +456,8 @@ func TestThePodIsRemovedOnlyAfterTheResultIsRecorded(t *testing.T) {
 	if _, err := f.service.TriggerRequest(context.Background(), f.request()); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"build succeeded", "build succeeded", "installer succeeded"}; !slices.Equal(statuses, want) {
+	// The stage that had not started was already recorded.
+	if want := []string{"build succeeded", "installer pending", "build succeeded", "installer succeeded"}; !slices.Equal(statuses, want) {
 		t.Fatalf("at removal: %v, want %v", statuses, want)
 	}
 }
