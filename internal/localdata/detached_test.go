@@ -54,6 +54,14 @@ func TestDetachedStageIsFoundByItsJobUntilItIsDeleted(t *testing.T) {
 	}
 }
 
+// expireLeases ends every lease now, as if its holder had died a while ago.
+func expireLeases(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.db.Exec(`UPDATE build_queue SET lease_until=1 WHERE status='running'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStagesAreAbandonedOnlyWhenTheirJobHasEnded(t *testing.T) {
 	ctx := context.Background()
 	request := build.TriggerRequest{RepositoryURL: "https://example.com/a/b", Commit: "abc", EventID: "job"}
@@ -104,18 +112,18 @@ func TestStagesAreAbandonedOnlyWhenTheirJobHasEnded(t *testing.T) {
 	})
 	t.Run("cancelled just before a crash", func(t *testing.T) {
 		store := detachedStore(t)
-		claim(t, store, 50*time.Millisecond)
+		claim(t, store, time.Hour)
 		if _, err := store.CancelBuilds(ctx); err != nil {
 			t.Fatal(err)
 		}
 		expect(t, store, 0, false)
-		time.Sleep(80 * time.Millisecond)
+		expireLeases(t, store)
 		expect(t, store, 1, true)
 	})
 	t.Run("crashed", func(t *testing.T) {
 		store := detachedStore(t)
-		claim(t, store, 50*time.Millisecond)
-		time.Sleep(80 * time.Millisecond)
+		claim(t, store, time.Hour)
+		expireLeases(t, store)
 		expect(t, store, 0, false) // back in the queue
 		again, found, err := store.ClaimBuildJob(ctx, "worker", time.Hour)
 		if err != nil || !found || again.Request.EventID != "job" {
@@ -124,7 +132,7 @@ func TestStagesAreAbandonedOnlyWhenTheirJobHasEnded(t *testing.T) {
 	})
 	t.Run("a run command that died", func(t *testing.T) {
 		store := detachedStore(t)
-		inline, err := store.StartInlineBuild(ctx, request, "terminal", 50*time.Millisecond)
+		inline, err := store.StartInlineBuild(ctx, request, "terminal", time.Hour)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +140,7 @@ func TestStagesAreAbandonedOnlyWhenTheirJobHasEnded(t *testing.T) {
 			t.Fatal(err)
 		}
 		expect(t, store, 0, false)
-		time.Sleep(80 * time.Millisecond)
+		expireLeases(t, store)
 		expect(t, store, 1, false)
 	})
 }
