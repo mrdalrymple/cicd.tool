@@ -214,7 +214,7 @@ function stageList(choose) {
   node.setAttribute('aria-label', 'Stages');
   let stages = [];
   let buttons = new Map();
-  return {node, draw(build, view) {
+  return {node, recentre() {}, draw(build, view) {
     stages = build.stages;
     if ([...buttons.keys()].join('\n') !== stages.map(stage => stage.Name).join('\n')) {
       buttons = new Map(stages.map(({Name: name}) => {
@@ -424,7 +424,9 @@ function stageFlow(choose, choosePackages) {
     const place = layout.places.get(name);
     node.scrollTo({left: (place.x + place.end - node.clientWidth) / 2, behavior: centred === undefined || calm.matches ? 'instant' : 'smooth'});
   }
-  return {node, draw(shown, view) {
+  // Brings the running stage back after the reader scrolled away from it.
+  const recentre = () => { centred = undefined; };
+  return {node, recentre, draw(shown, view) {
     const {stages, run} = shown;
     const signature = JSON.stringify(stages.map(stage => [stage.Name, stage.Needs]));
     if (signature !== drawnFrom) {
@@ -459,7 +461,8 @@ function stageFlow(choose, choosePackages) {
     setStatusIcon(end, run.Status === 'running' ? 'pending' : run.Status, run.Status === 'running' ? 'The build has not ended' : 'Build ' + run.Status);
     // Follow the build sideways; leave the frame alone while the reader reads.
     const stage = view.packages ? '' : view.stage;
-    if (stage && stage !== centred && (view.following || centred === undefined)) {
+    // Nothing can be centred while the page still hides the build.
+    if (stage && node.clientWidth && stage !== centred && (view.following || centred === undefined)) {
       centre(stage);
       centred = stage;
     }
@@ -546,6 +549,7 @@ function stageBrowser(runID, style) {
   follow.addEventListener('click', () => {
     view.following = true;
     view.paused = false;
+    selector.recentre();
     draw();
     if (!shown()) return;
     place().atEnd = true;
