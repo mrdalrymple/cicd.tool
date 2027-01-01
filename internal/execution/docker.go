@@ -60,6 +60,8 @@ type DockerCLI struct {
 	searchedAt    time.Time            // when a search last found nothing
 	searchErr     error                // what that search said
 	wslCommand    func(ctx context.Context, args ...string) (string, error)
+	machinesMu    sync.Mutex
+	machines      map[string]string // by context name: the engine's host name
 	startsMu      sync.Mutex
 	starts        map[string]*dockerStartAttempt
 	startInterval time.Duration // between checks of an engine that is starting; 0 is dockerStartupInterval
@@ -68,6 +70,7 @@ type DockerCLI struct {
 	held          map[string]<-chan struct{} // per WSL distro; closed when its holder process exits
 	holdDistro    func(distro string) (<-chan struct{}, error)
 	wslPath       func(ctx context.Context, distro, path string) (string, error)
+	hostname      func() (string, error)                                       // this machine's name; os.Hostname unless a test sets it
 	goos          string                                                       // host OS; runtime.GOOS unless a test sets it
 	queryService  func(ctx context.Context, name string) (string, error)       // what sc.exe says about a service; queryWindowsService unless a test sets it
 	startCmd      func(ctx context.Context, name string, args ...string) error // starts a local engine; runStartCommand unless a test sets it

@@ -652,6 +652,10 @@ type fakeDocker struct {
 	pushOutput    string
 	pushErr       error
 	readinessErr  error
+	// machine is where the engine says it runs; locateErr comes with it.
+	machine   string
+	locateErr error
+	startErr  error
 	// envSeen holds the environment of each ExecEnv call.
 	envSeen []map[string]string
 	// onRun, when set, is called with each command before it runs.
@@ -697,8 +701,18 @@ func (d *fakeDocker) Build(_ context.Context, _, _, _ string, labels, args map[s
 	return "image build output", nil
 }
 
+func (d *fakeDocker) Locate(_ context.Context, id string) (StageHost, error) {
+	if d.machine == "" {
+		return StageHost{}, d.locateErr
+	}
+	return StageHost{Machine: d.machine, Container: id}, d.locateErr
+}
+
 func (d *fakeDocker) Start(_ context.Context, _, source, inbox string) (string, error) {
 	d.events = append(d.events, "container-start")
+	if d.startErr != nil {
+		return "", d.startErr
+	}
 	if d.containers == nil {
 		d.containers = make(map[string]*fakeDockerContainer)
 	}

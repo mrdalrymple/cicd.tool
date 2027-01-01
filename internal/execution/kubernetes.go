@@ -49,8 +49,9 @@ type Kubernetes struct {
 	// runKubectl is a seam for tests. The default runs Executable.
 	runKubectl func(ctx context.Context, in io.Reader, stdout, stderr io.Writer, args ...string) error
 
-	mu   sync.Mutex
-	pods map[string]*podFiles
+	mu      sync.Mutex
+	pods    map[string]*podFiles
+	cluster string // the name of Context's cluster, once it was asked for
 }
 
 // podFiles is what a stage pod shares with the host: the workspace that is
@@ -58,6 +59,7 @@ type Kubernetes struct {
 // Start, so it is copied in when the first command runs.
 type podFiles struct {
 	source, inbox string
+	node          string // where the pod was scheduled; guarded by Kubernetes.mu
 	inboxMu       sync.Mutex
 	inboxCopied   bool
 }
@@ -218,8 +220,10 @@ func (p kubernetesPlatform) Start(ctx context.Context, image, source, inbox stri
 	fail := func(err error) (string, error) {
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		// What is not known about the place must not hide why the pod failed.
+		host, _ := p.Locate(cleanup, name)
 		_ = p.Remove(cleanup, name)
-		return "", err
+		return "", &build.StartError{Host: host, Err: err}
 	}
 	if err := p.waitUntilRunning(ctx, name, image); err != nil {
 		return fail(err)
@@ -266,6 +270,51 @@ func (k *Kubernetes) remember(pod, source, inbox string) {
 		k.pods = make(map[string]*podFiles)
 	}
 	k.pods[pod] = &podFiles{source: source, inbox: inbox}
+}
+
+func (k *Kubernetes) scheduled(pod, node string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if files := k.pods[pod]; files != nil && node != "" {
+		files.node = node
+	}
+}
+
+// Locate implements build.StageLocator. The node is the one seen while the pod
+// started, so this asks the cluster nothing, and needs no more permissions.
+func (p kubernetesPlatform) Locate(ctx context.Context, pod string) (build.StageHost, error) {
+	host := build.StageHost{Namespace: p.k.Namespace, Pod: pod}
+	p.k.mu.Lock()
+	if files := p.k.pods[pod]; files != nil {
+		host.Machine = files.node
+	}
+	p.k.mu.Unlock()
+	var err error
+	host.Cluster, err = p.k.clusterName(ctx)
+	return host, err
+}
+
+// clusterName is what the kubeconfig calls the cluster of the context, which is
+// often named differently.
+func (k *Kubernetes) clusterName(ctx context.Context) (string, error) {
+	k.mu.Lock()
+	known := k.cluster
+	k.mu.Unlock()
+	if known != "" {
+		return known, nil
+	}
+	output, err := k.capture(ctx, nil, "config", "view", "--minify", "--output", "jsonpath={.contexts[0].context.cluster}")
+	if err != nil {
+		return "", fmt.Errorf("read the cluster's name: %w", err)
+	}
+	name := strings.TrimSpace(string(output))
+	if name == "" {
+		return "", fmt.Errorf("the kubeconfig names no cluster for context %q", k.Context)
+	}
+	k.mu.Lock()
+	k.cluster = name
+	k.mu.Unlock()
+	return name, nil
 }
 
 func (k *Kubernetes) forget(pod string) {
@@ -341,6 +390,9 @@ type podStatus struct {
 	Metadata struct {
 		DeletionTimestamp string `json:"deletionTimestamp"`
 	} `json:"metadata"`
+	Spec struct {
+		NodeName string `json:"nodeName"`
+	} `json:"spec"`
 	Status struct {
 		Phase      string `json:"phase"`
 		Reason     string `json:"reason"`
@@ -390,6 +442,7 @@ func (p kubernetesPlatform) waitUntilRunning(ctx context.Context, name, image st
 		if err := json.Unmarshal(output, &pod); err != nil {
 			return fmt.Errorf("read stage pod %s status: %w", name, err)
 		}
+		p.k.scheduled(name, pod.Spec.NodeName)
 		switch pod.Status.Phase {
 		case "Failed", "Succeeded":
 			return fmt.Errorf("stage pod %s ended before it ran anything (phase %s)", name, pod.Status.Phase)

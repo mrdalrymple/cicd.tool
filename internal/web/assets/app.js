@@ -491,6 +491,14 @@ function stageFlow(choose) {
   new ResizeObserver(() => { if (latest) draw(...latest); }).observe(node);
   return {node, recentre, draw};
 }
+// Where a stage ran, if the server says. This is for whoever runs the
+// installation, so it may move from here to a view of their own.
+function hostText(host) {
+  if (!host) return '';
+  return [['Machine', host.machine], ['Docker context', host.docker_context], ['Container', host.container],
+    ['Cluster', host.cluster], ['Namespace', host.namespace], ['Pod', host.pod]]
+    .filter(([, value]) => value).map(([name, value]) => name + ': ' + value).join(' | ');
+}
 // The stages of a build, in one of the styles, and one step of one of them.
 // Everything keeps its place and size while the build runs; update changes only
 // what is different.
@@ -593,13 +601,15 @@ function stageBrowser(runID, style) {
   // Its place is reserved, so that nothing moves when it appears.
   function drawFollow() { follow.style.visibility = running && !view.following ? 'visible' : 'hidden'; }
   function drawInfo(stage, phase) {
+    const host = phase.name === 'container_setup' ? hostText(stage.Host) : '';
     // A failed phase shows its own error; repeat the stage's only if it says more.
     const reported = (stage.Phases || []).some(phase => phase.error && (stage.Error || '').endsWith(phase.error));
     const stageError = reported ? '' : stage.Error;
     const output = phase.name === 'output_stashing' ? stage.OutputHash : '';
-    redraw(info, [stage.Name, phase, stage.Status, stageError, stage.KeptFrom, output], () => {
+    redraw(info, [stage.Name, phase, stage.Status, stageError, stage.KeptFrom, output, host], () => {
       const when = timing(phase.started_at, phase.finished_at);
       const parts = [element('p', 'metadata', phaseLabel(phase.name) + (when ? ' | ' + when : ''))];
+      if (host) parts.push(element('p', 'metadata', host));
       if (phase.detail) parts.push(element('p', '', phase.detail));
       if (phase.error) parts.push(element('p', phase.status === 'interrupted' ? 'metadata' : 'stage-phase-error', phase.status === 'interrupted' ? phase.error : 'Error: ' + phase.error));
       if (stageError) parts.push(element('p', stage.Status === 'interrupted' ? 'metadata' : 'stage-phase-error', stage.Status === 'interrupted' ? stageError : 'Stage error: ' + stageError));

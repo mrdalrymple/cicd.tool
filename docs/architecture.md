@@ -64,6 +64,8 @@ All top-level web pages (Builds, Packages, Status, Activity, Credentials, Reliab
 
 `stageBrowser` draws a build's stages in one of two styles, which differ only in their selector: `stageList`, or `stageFlow` for the flow diagram. The panel, its logs, live output and following are shared, so a new style needs only another selector. `flowLayout` is a pure function from the stages and what they need (`StageRun.Needs`, recorded with each planned stage) and the width of the frame to the place of every block and line. It calculates with the fixed sizes in `flowSize`, which `app.css` has to match, and gives a line that passes a column a lane of its own, so that no line runs through a block. The style is kept in the browser's `localStorage`; a page offers the choice by having an element with the ID `build-style`.
 
+Where a stage ran (`StageRun.Host`) comes from its runner, if that implements `build.StageLocator`: once before the image is built, for what is known by then, and once when the container runs. A pod that fails to start is removed at once, so `Start` returns its place in a `build.StartError`. It is always recorded; `web.Handler.HideInfrastructure` removes it in `buildDetail`, which every page and API response with stages goes through.
+
 A build is drawn by `buildCard` and `stageBrowser` in `internal/web/assets/app.js`. Each creates its elements once and has an `update` that changes only what differs, so a selection, a scroll place or a focus survives every update. Do not replace a card or its log to show new data, and put anything that can appear while a build runs below its stages.
 
 ## Built-in operations information and future observers

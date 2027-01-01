@@ -421,3 +421,22 @@ func TestUnusedImageDaysSurvivesASaveAndHasALimit(t *testing.T) {
 		t.Fatalf("after a save: %d days, %v; want 7", cfg.Docker.UnusedImageRetention(), err)
 	}
 }
+
+func TestInfrastructureIsShownUnlessSwitchedOff(t *testing.T) {
+	workspace := t.TempDir()
+	cfg, err := Load(workspace, "", nil)
+	if err != nil || !cfg.InfrastructureShown() {
+		t.Fatalf("shown = %v, %v; want it by default", cfg.InfrastructureShown(), err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte("show_infrastructure: false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // As written by hand, and as saved.
+		if cfg, err = Load(workspace, "", nil); err != nil || cfg.InfrastructureShown() {
+			t.Fatalf("shown = %v, %v", cfg.InfrastructureShown(), err)
+		}
+		if err := Save(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -51,6 +51,11 @@ type Config struct {
 	CloneConcurrency int `yaml:"clone_concurrency,omitempty"`
 	// ActivityRetention is how long the events on the Activity page are kept.
 	ActivityRetention Period `yaml:"activity_retention,omitempty"`
+	// ShowInfrastructure says whether build pages and their API show on which
+	// machine, cluster and pod each stage ran; nil is yes. It is always recorded.
+	// It is for the people who run the installation, so it may move from the
+	// build page to a view of their own.
+	ShowInfrastructure *bool `yaml:"show_infrastructure,omitempty"`
 	// ExecutionBackend selects where stages run: "docker" (an engine on this
 	// machine, the default) or "kubernetes" (a pod per stage in a cluster).
 	ExecutionBackend string           `yaml:"execution_backend,omitempty"`
@@ -75,6 +80,11 @@ type Config struct {
 	// replacedBackend is the backend that local mode overrides, which Save
 	// writes back.
 	replacedBackend string
+}
+
+// InfrastructureShown reports whether build pages show where stages ran.
+func (c Config) InfrastructureShown() bool {
+	return c.ShowInfrastructure == nil || *c.ShowInfrastructure
 }
 
 // KubernetesConfig says which cluster and namespace run stage pods. Both are
@@ -392,28 +402,29 @@ func Save(cfg Config) error {
 		backend = cfg.replacedBackend
 	}
 	data, err := yaml.Marshal(struct {
-		Local             bool                  `yaml:"local,omitempty"`
-		ControlRepo       string                `yaml:"control_repo,omitempty"`
-		ControlRepoURL    string                `yaml:"control_repo_url,omitempty"`
-		BaseURL           string                `yaml:"base_url,omitempty"`
-		AuthTokenRef      string                `yaml:"auth_token_ref,omitempty"`
-		DatabaseURL       string                `yaml:"database_url,omitempty"`
-		ArtifactBackend   string                `yaml:"artifact_backend,omitempty"`
-		ArtifactRetention int                   `yaml:"artifact_retention_days,omitempty"`
-		PackageStore      string                `yaml:"package_store,omitempty"`
-		BuildConcurrency  int                   `yaml:"build_concurrency,omitempty"`
-		QueueSize         int                   `yaml:"queue_size,omitempty"`
-		CloneConcurrency  int                   `yaml:"clone_concurrency,omitempty"`
-		ActivityRetention Period                `yaml:"activity_retention,omitempty"`
-		ExecutionBackend  string                `yaml:"execution_backend,omitempty"`
-		Docker            DockerConfig          `yaml:"docker,omitempty"`
-		Kubernetes        KubernetesConfig      `yaml:"kubernetes,omitempty"`
-		CredentialAudit   CredentialAuditConfig `yaml:"credential_audit,omitempty"`
-		Reliability       ReliabilityConfig     `yaml:"reliability,omitempty"`
-		PackageStorage    PackageStorageConfig  `yaml:"package_storage,omitempty"`
-		IgnoreControlRepo []string              `yaml:"ignore_control_repo,omitempty"`
-		Maintenance       MaintenanceConfig     `yaml:"maintenance,omitempty"`
-		Operational       OperationalConfig     `yaml:"operational,omitempty"`
+		Local              bool                  `yaml:"local,omitempty"`
+		ControlRepo        string                `yaml:"control_repo,omitempty"`
+		ControlRepoURL     string                `yaml:"control_repo_url,omitempty"`
+		BaseURL            string                `yaml:"base_url,omitempty"`
+		AuthTokenRef       string                `yaml:"auth_token_ref,omitempty"`
+		DatabaseURL        string                `yaml:"database_url,omitempty"`
+		ArtifactBackend    string                `yaml:"artifact_backend,omitempty"`
+		ArtifactRetention  int                   `yaml:"artifact_retention_days,omitempty"`
+		PackageStore       string                `yaml:"package_store,omitempty"`
+		BuildConcurrency   int                   `yaml:"build_concurrency,omitempty"`
+		QueueSize          int                   `yaml:"queue_size,omitempty"`
+		CloneConcurrency   int                   `yaml:"clone_concurrency,omitempty"`
+		ActivityRetention  Period                `yaml:"activity_retention,omitempty"`
+		ShowInfrastructure *bool                 `yaml:"show_infrastructure,omitempty"`
+		ExecutionBackend   string                `yaml:"execution_backend,omitempty"`
+		Docker             DockerConfig          `yaml:"docker,omitempty"`
+		Kubernetes         KubernetesConfig      `yaml:"kubernetes,omitempty"`
+		CredentialAudit    CredentialAuditConfig `yaml:"credential_audit,omitempty"`
+		Reliability        ReliabilityConfig     `yaml:"reliability,omitempty"`
+		PackageStorage     PackageStorageConfig  `yaml:"package_storage,omitempty"`
+		IgnoreControlRepo  []string              `yaml:"ignore_control_repo,omitempty"`
+		Maintenance        MaintenanceConfig     `yaml:"maintenance,omitempty"`
+		Operational        OperationalConfig     `yaml:"operational,omitempty"`
 	}{
 		Local:       cfg.SavedLocal,
 		ControlRepo: cfg.ControlRepo, ControlRepoURL: cfg.SavedControlRepoURL, BaseURL: cfg.BaseURL,
@@ -421,8 +432,8 @@ func Save(cfg Config) error {
 		DatabaseURL:  cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,
 		ArtifactRetention: cfg.ArtifactRetention, BuildConcurrency: cfg.BuildConcurrency,
 		PackageStore: cfg.PackageStore, QueueSize: cfg.QueueSize, CloneConcurrency: cfg.CloneConcurrency,
-		ActivityRetention: cfg.ActivityRetention,
-		ExecutionBackend:  backend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
+		ActivityRetention: cfg.ActivityRetention, ShowInfrastructure: cfg.ShowInfrastructure,
+		ExecutionBackend: backend, Docker: cfg.Docker, Kubernetes: cfg.Kubernetes,
 		CredentialAudit: cfg.CredentialAudit,
 		Reliability:     cfg.Reliability, PackageStorage: cfg.PackageStorage,
 		IgnoreControlRepo: cfg.IgnoreControlRepo, Maintenance: cfg.Maintenance,

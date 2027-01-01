@@ -357,6 +357,24 @@ func TestAPlannedStageTakesItsStartTimeWhenItRuns(t *testing.T) {
 	}
 }
 
+func TestAStageKeepsWhereItRan(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, want := range []*build.StageHost{nil, {Cluster: "prod"}, {Machine: "node-7", Cluster: "prod", Namespace: "ci", Pod: "pod-1"}} {
+		if err := store.SaveStage(ctx, build.StageRun{RunID: "run", Name: "build", Status: "running", Position: 1, Host: want}); err != nil {
+			t.Fatal(err)
+		}
+		stages, err := store.Stages(ctx, "run")
+		if err != nil || len(stages) != 1 || (stages[0].Host == nil) != (want == nil) || want != nil && *stages[0].Host != *want {
+			t.Fatalf("stages = %+v, %v; want host %+v", stages, err, want)
+		}
+	}
+}
+
 func TestAStageThatNeedsNothingDiffersFromOneWhoseNeedsAreUnknown(t *testing.T) {
 	ctx := context.Background()
 	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))

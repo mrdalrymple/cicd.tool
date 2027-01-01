@@ -232,20 +232,28 @@ func (s *Store) SaveStage(ctx context.Context, stage build.StageRun) error {
 		}
 		needs = string(encoded)
 	}
+	host := ""
+	if stage.Host != nil {
+		encoded, err := json.Marshal(stage.Host)
+		if err != nil {
+			return fmt.Errorf("encode where stage %q ran: %w", stage.Name, err)
+		}
+		host = string(encoded)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin saving stage %q for run %q: %w", stage.Name, stage.RunID, err)
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO stage_runs
-		(run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,logs_json,kept_from,needs_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+		(run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,logs_json,kept_from,needs_json,host_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(run_id,name) DO UPDATE SET status=excluded.status,started_at=excluded.started_at,finished_at=excluded.finished_at,
 		error=excluded.error,output_hash=excluded.output_hash,phases_json=excluded.phases_json,
-		logs_json=excluded.logs_json,kept_from=excluded.kept_from`,
+		logs_json=excluded.logs_json,kept_from=excluded.kept_from,host_json=excluded.host_json`,
 		stage.RunID, stage.Name, stage.Status, storedTime(stage.StartedAt),
 		storedTime(stage.FinishedAt), stage.Error, stage.OutputHash, string(phases),
-		stage.Position, string(logs), stage.KeptFrom, needs)
+		stage.Position, string(logs), stage.KeptFrom, needs, host)
 	if err != nil {
 		return fmt.Errorf("save stage %q for run %q: %w", stage.Name, stage.RunID, err)
 	}
@@ -505,7 +513,7 @@ func (s *Store) runStatuses(ctx context.Context, repositoryID string, limit int)
 }
 
 func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,kept_from,needs_json
+	rows, err := s.db.QueryContext(ctx, `SELECT run_id,name,status,started_at,finished_at,error,output_hash,phases_json,position,kept_from,needs_json,host_json
 		FROM stage_runs WHERE run_id=? ORDER BY position,started_at,name`, runID)
 	if err != nil {
 		return nil, fmt.Errorf("list stages for run %q: %w", runID, err)
@@ -514,9 +522,9 @@ func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, err
 	var result []build.StageRun
 	for rows.Next() {
 		var stage build.StageRun
-		var phases, needs string
+		var phases, needs, host string
 		if err := rows.Scan(&stage.RunID, &stage.Name, &stage.Status, readTime(&stage.StartedAt), readTime(&stage.FinishedAt),
-			&stage.Error, &stage.OutputHash, &phases, &stage.Position, &stage.KeptFrom, &needs); err != nil {
+			&stage.Error, &stage.OutputHash, &phases, &stage.Position, &stage.KeptFrom, &needs, &host); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(phases), &stage.Phases); err != nil {
@@ -525,6 +533,11 @@ func (s *Store) Stages(ctx context.Context, runID string) ([]build.StageRun, err
 		if needs != "" {
 			if err := json.Unmarshal([]byte(needs), &stage.Needs); err != nil {
 				return nil, fmt.Errorf("decode what stage %q needs: %w", stage.Name, err)
+			}
+		}
+		if host != "" {
+			if err := json.Unmarshal([]byte(host), &stage.Host); err != nil {
+				return nil, fmt.Errorf("decode where stage %q ran: %w", stage.Name, err)
 			}
 		}
 		result = append(result, stage)

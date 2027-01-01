@@ -30,6 +30,8 @@ type fakeCluster struct {
 	polls    int
 	canI     map[string]string
 	noTar    bool
+	// noCluster is a kubeconfig that cannot be read.
+	noCluster bool
 	// tarPadding follows every archive the pod sends, as GNU tar pads its output.
 	tarPadding int
 	execHook   func(script string) (string, error)
@@ -70,6 +72,11 @@ func (f *fakeCluster) run(_ context.Context, in io.Reader, stdout, stderr io.Wri
 			f.t.Fatalf("manifest is not JSON: %v", err)
 		}
 		f.manifests = append(f.manifests, manifest)
+	case "config":
+		if f.noCluster {
+			return errors.New("exit status 1")
+		}
+		io.WriteString(stdout, "prod-east")
 	case "get":
 		f.polls++
 		io.WriteString(stdout, f.podState(f.polls))

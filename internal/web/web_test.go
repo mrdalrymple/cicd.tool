@@ -95,6 +95,7 @@ func (testStore) Stages(context.Context, string) ([]build.StageRun, error) {
 	return []build.StageRun{{
 		RunID: "run-1", Name: "build", Status: "succeeded",
 		Phases: []build.StagePhaseRun{{Name: "container_setup", Status: "succeeded", Detail: "Image reused."}},
+		Host:   &build.StageHost{Machine: "node-7", Cluster: "prod-east", Pod: "pod-1"},
 	}}, nil
 }
 
@@ -745,6 +746,20 @@ func TestCommitBuildsLinkToTheCommitSource(t *testing.T) {
 	want := `"commit_url":"https://github.com/acme/tool/commit/` + sha + `"`
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
 		t.Fatalf("builds = %d %s; want %s", response.Code, response.Body.String(), want)
+	}
+}
+
+func TestWhereStagesRanIsShownUnlessHidden(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		for _, path := range []string{"/api/runs/run-1", "/api/repositories/repo-1/commits/" + strings.Repeat("a", 40) + "/builds"} {
+			response := httptest.NewRecorder()
+			Handler{Store: testStore{}, HideInfrastructure: hidden}.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, `"Name":"build"`) ||
+				strings.Contains(body, `"machine":"node-7"`) == hidden || strings.Contains(body, `"Host"`) == hidden {
+				t.Errorf("hidden %v: %s = %d %s", hidden, path, response.Code, body)
+			}
+		}
 	}
 }
 

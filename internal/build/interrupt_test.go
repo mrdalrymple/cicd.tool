@@ -135,8 +135,10 @@ func TestARetryKeepsTheFinishedStagesOfAnInterruptedBuild(t *testing.T) {
 	f := newInterruptFixture(t)
 	recorder := &recordedSummaries{enabled: true}
 	f.service.Summary = recorder
+	f.docker.machine = "first-box"
 	first := f.interrupt(t, "installer", -1)
 	f.wantRan(t, "build", "installer")
+	f.docker.machine = "second-box"
 	second := f.interrupt(t, "installer", -1)
 	f.wantRan(t, "installer")
 	// The retry must not need the runs before it, which cleanup may remove.
@@ -150,6 +152,9 @@ func TestARetryKeepsTheFinishedStagesOfAnInterruptedBuild(t *testing.T) {
 	if kept.KeptFrom != first.ID || kept.Status != "succeeded" || kept.OutputHash != f.store.history[first.ID]["build"].OutputHash ||
 		kept.Position != 1 || built.KeptFrom != "" || built.Position != 2 {
 		t.Fatalf("kept = %+v built = %+v, want build kept from %s", kept, built, first.ID)
+	}
+	if kept.Host == nil || kept.Host.Machine != "first-box" || built.Host == nil || built.Host.Machine != "second-box" {
+		t.Errorf("kept ran on %+v and built on %+v, want each where it really ran", kept.Host, built.Host)
 	}
 	if third.ReusedRun != "" || len(f.published(third.ID)) != 1 || second.ID == third.ID {
 		t.Fatalf("run = %+v, want a build that published", third)

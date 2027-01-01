@@ -202,8 +202,9 @@ func TestAStoppedServerLeavesTheStageAndTheNextOneContinuesTheRun(t *testing.T) 
 	for _, command := range []string{"build", "installer"} {
 		t.Run(command, func(t *testing.T) {
 			f := newContinueFixture(t)
+			f.docker.machine = "node-1"
 			first := f.leave(t, command)
-			recorded := f.store.runs[first.ID]
+			recorded, host := f.store.runs[first.ID], f.store.history[first.ID][command].Host
 			if recorded.Status != "running" || f.store.history[first.ID][command].Status != "running" || len(f.store.detached) != 1 || len(f.summary.runs) != 0 {
 				t.Fatalf("run %+v, records %+v, summaries %v; want everything left as it was", recorded, f.store.detached, f.summary.runs)
 			}
@@ -221,6 +222,9 @@ func TestAStoppedServerLeavesTheStageAndTheNextOneContinuesTheRun(t *testing.T) 
 			}
 			f.wantRan(t, "build", "installer")
 			stage := f.store.history[first.ID][command]
+			if host == nil || host.Container == "" || stage.Host == nil || *stage.Host != *host {
+				t.Errorf("ran on %+v, want still %+v", stage.Host, host)
+			}
 			log := stage.Logs["stage_run"]
 			if strings.Count(log, "$ "+command) != 1 || strings.Count(log, "output of "+command) != 1 || strings.Contains(log, "partial") ||
 				stage.Logs["container_setup"] == "" || !strings.Contains(stage.Phases[2].Detail, "picked it up") {

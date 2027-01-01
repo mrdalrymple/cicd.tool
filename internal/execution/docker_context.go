@@ -243,6 +243,65 @@ func (d dockerPlatform) Start(ctx context.Context, image, source, inbox string) 
 	return containerID, nil
 }
 
+var _ build.StageLocator = dockerPlatform{}
+
+// Locate implements build.StageLocator.
+func (d dockerPlatform) Locate(ctx context.Context, container string) (build.StageHost, error) {
+	targetOS, err := dockerPlatformOS(d.platform)
+	if err != nil {
+		return build.StageHost{}, err
+	}
+	engine, err := d.cli.contextForPlatform(ctx, targetOS)
+	if err != nil {
+		return build.StageHost{}, err
+	}
+	// As short as `docker ps` shows it.
+	host := build.StageHost{DockerContext: engine.name, Container: container[:min(len(container), 12)]}
+	host.Machine, err = d.cli.machineOf(ctx, engine)
+	return host, err
+}
+
+// dockerDesktopMachine is what Docker Desktop calls the virtual machine of its
+// Linux engine, on every computer.
+const dockerDesktopMachine = "docker-desktop"
+
+// machineOf returns the host name of the machine an engine runs on. The engine
+// says it, because this program may be in a container with a name of its own.
+func (d *DockerCLI) machineOf(ctx context.Context, engine dockerEngineContext) (string, error) {
+	d.machinesMu.Lock()
+	known := d.machines[engine.name]
+	d.machinesMu.Unlock()
+	if known != "" {
+		return known, nil
+	}
+	output, err := d.runInContext(ctx, engine.name, "info", "--format", "{{.Name}}")
+	if err != nil {
+		return "", fmt.Errorf("read the Docker engine's host name: %w", err)
+	}
+	machine := strings.TrimSpace(string(output))
+	if machine == dockerDesktopMachine {
+		hostname := d.hostname
+		if hostname == nil {
+			hostname = os.Hostname
+		}
+		if machine, err = hostname(); err != nil {
+			return "", fmt.Errorf("read this machine's host name: %w", err)
+		}
+	}
+	// Some Docker versions print why the engine did not answer and still exit
+	// with success.
+	if machine == "" || strings.ContainsAny(machine, " \r\n") {
+		return "", fmt.Errorf("Docker context %q did not say its host name: %q", engine.name, machine)
+	}
+	d.machinesMu.Lock()
+	defer d.machinesMu.Unlock()
+	if d.machines == nil {
+		d.machines = make(map[string]string)
+	}
+	d.machines[engine.name] = machine
+	return machine, nil
+}
+
 // pullMissing pulls an image pinned by digest unless the engine has it. Left to
 // "docker run", the pull's progress would be mixed with the container ID.
 func (d dockerPlatform) pullMissing(ctx context.Context, image string) error {

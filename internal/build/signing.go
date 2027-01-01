@@ -161,6 +161,9 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 		if err := docker.CheckBuildReadiness(ctx); err != nil {
 			return about, fmt.Errorf("Docker engine for platform %q is unavailable: %w", stage.Platform, err)
 		}
+		if err := s.locateBeforeStart(ctx, docker, stageRun); err != nil {
+			return about, err
+		}
 		image, detail, err := s.ensureSignerImage(ctx, docker, resolved, stageRun)
 		about += detail
 		if err != nil {
@@ -172,7 +175,7 @@ func (s *Service) executeSignStage(ctx context.Context, root string, repo Reposi
 		if err := os.MkdirAll(inbox, 0o700); err != nil {
 			return about, err
 		}
-		containerID, err = docker.Start(ctx, image, files, inbox)
+		containerID, err = s.startStage(ctx, docker, stageRun, image, files, inbox)
 		if err != nil {
 			return about, fmt.Errorf("start signer container: %w", err)
 		}

@@ -74,6 +74,8 @@ type Handler struct {
 	BasePath string
 	// Local labels the pages as those of a server in local mode.
 	Local bool
+	// HideInfrastructure leaves out on which machine, cluster and pod stages ran.
+	HideInfrastructure bool
 	// ShowStatus adds the Status tab, when the status page is served.
 	ShowStatus bool
 	// Links is optional; without it links have the default format.

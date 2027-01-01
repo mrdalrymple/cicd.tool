@@ -608,12 +608,13 @@ func serveMux(
 	pages := func() web.Handler {
 		handler := web.Handler{
 			Store: store, Queue: queue, QueueLimit: queueLimit(cfg), AuthToken: authToken,
-			BasePath:        options.basePath,
-			Local:           cfg.Local,
-			Git:             repositoryGit,
-			ShowStatus:      options.components["status"] && options.statusSurface != web.StatusAPI,
-			Cache:           web.NewResponseCache(time.Second),
-			ShowReliability: showReliability,
+			BasePath:           options.basePath,
+			Local:              cfg.Local,
+			Git:                repositoryGit,
+			ShowStatus:         options.components["status"] && options.statusSurface != web.StatusAPI,
+			Cache:              web.NewResponseCache(time.Second),
+			ShowReliability:    showReliability,
+			HideInfrastructure: !cfg.InfrastructureShown(),
 		}
 		// A nil pointer in the interface would not compare equal to nil.
 		if controlRepository != nil {

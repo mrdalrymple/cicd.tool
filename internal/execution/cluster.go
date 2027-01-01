@@ -40,7 +40,10 @@ func (c *Cluster) ForPlatform(platform string) build.Docker {
 	return clusterPlatform{ImageBuilder: docker, StageRunner: c.Pods.ForPlatform(platform), docker: docker}
 }
 
-var _ build.WorkspacePlacer = clusterPlatform{}
+var (
+	_ build.WorkspacePlacer = clusterPlatform{}
+	_ build.StageLocator    = clusterPlatform{}
+)
 
 // WithWorkspace returns this platform with stages' files at another directory of
 // their pod. Images are still built as before.
@@ -97,6 +100,14 @@ func (p clusterPlatform) ExecEnv(ctx context.Context, pod, command string, env m
 // The build.StageContinuer methods pass on to the pod runner. They are written
 // out because embedding build.StageRunner does not carry them over.
 var _ build.StageContinuer = clusterPlatform{}
+
+// Locate says where the stage runs, not where its image is built.
+func (p clusterPlatform) Locate(ctx context.Context, pod string) (build.StageHost, error) {
+	if locator, ok := p.StageRunner.(build.StageLocator); ok {
+		return locator.Locate(ctx, pod)
+	}
+	return build.StageHost{}, nil
+}
 
 var errNotContinued = errors.New("this execution backend cannot continue stages")
 

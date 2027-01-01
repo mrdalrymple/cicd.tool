@@ -50,7 +50,10 @@ article h3,.stage-detail h4{overflow-wrap:anywhere}
 .follow-live{margin-left:auto;padding:.35rem .6rem;color:#fff;background:#2463a6;border:1px solid #2463a6;border-radius:.25rem;cursor:pointer}
 /* One size for every step and state, so that output never moves the page. */
 .step-panel{display:flex;flex-direction:column;height:clamp(16rem,55vh,40rem);border:1px solid #ddd;border-radius:.25rem}
-.step-info{flex:none;box-sizing:border-box;min-height:4.25rem;max-height:40%;overflow:auto;padding:.5rem}
+/* One height whatever it says, so that the log stays in place; an error is shown
+   whole if it fits. */
+.step-info{flex:none;box-sizing:border-box;height:5.5rem;max-height:40%;overflow:auto;padding:.5rem}
+.step-info:has(.stage-phase-error){height:auto;min-height:5.5rem}
 .step-info p{margin:0 0 .25rem;overflow-wrap:anywhere;white-space:pre-wrap}
 .step-log{flex:1;min-height:0;overflow:auto;margin:0;padding:.5rem;background:#f6f8fa;border-top:1px solid #ddd;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
 .step-log:empty::before{content:attr(data-note);color:#555;font-family:system-ui,sans-serif}

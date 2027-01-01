@@ -221,6 +221,9 @@ type StageRun struct {
 	// the planned stage and not changed after that; nil means it is unknown, as
 	// for stages that an earlier version recorded.
 	Needs []string
+	// Host says where the stage ran; nil when that is unknown, as for a stage that
+	// has not started. A kept stage has that of the run it ran in.
+	Host *StageHost `json:",omitempty"`
 	// KeptFrom names the run this stage ran in, when this run kept the stage's
 	// outputs instead of running it again: because it continued an interrupted
 	// build of the same inputs, or promotes a build. Empty for a stage that ran.
@@ -1533,13 +1536,16 @@ func (s *Service) setUpStage(ctx context.Context, root, checkout string, repo Re
 		if err := stageDocker.CheckBuildReadiness(ctx); err != nil {
 			return "", fmt.Errorf("Docker engine for platform %q is unavailable: %w", stage.Platform, err)
 		}
+		if err := s.locateBeforeStart(ctx, stageDocker, stageRun); err != nil {
+			return "", err
+		}
 		var detail string
 		var err error
 		image, detail, err = s.ensureImage(ctx, stageDocker, repo, run.Commit, stage, contextDir, dockerfile, stageRun)
 		if err != nil {
 			return detail, err
 		}
-		containerID, err = stageDocker.Start(ctx, image, source, inbox)
+		containerID, err = s.startStage(ctx, stageDocker, stageRun, image, source, inbox)
 		if err != nil {
 			return detail, fmt.Errorf("start stage container: %w", err)
 		}

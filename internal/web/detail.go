@@ -83,6 +83,12 @@ func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL s
 	}
 	if len(stages) > 0 {
 		detail.Stages = stages
+		if h.HideInfrastructure {
+			detail.Stages = slices.Clone(stages)
+			for i := range detail.Stages {
+				detail.Stages[i].Host = nil
+			}
+		}
 	}
 	detail.LinkError = h.linkError()
 	if h.ReleaseTags != nil && repositoryURL != "" && run.Status == "succeeded" && run.Promotion == "" && run.Version != "" {
