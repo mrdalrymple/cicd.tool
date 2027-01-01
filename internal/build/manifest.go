@@ -108,6 +108,26 @@ func NewManifest(repository, commit, buildVersion string, dependencies map[strin
 	return manifest
 }
 
+// RecoverInputs works out the inputs of a run that was recorded without them,
+// from what else was recorded of it. It returns nil unless they have exactly the
+// run's identity, as when the run signed something or was a promotion.
+func RecoverInputs(run Run, packages []RunPackage) *Manifest {
+	dependencies := make(map[string]packagestore.Entry)
+	for _, used := range packages {
+		if used.Role == PackageConsumed {
+			dependencies[used.Alias] = packagestore.Entry{Manifest: packagestore.Manifest{Package: used.Package, Digest: used.Digest}}
+		}
+	}
+	manifest := NewManifest(run.Repository, run.Commit, run.Version, dependencies)
+	if run.RebuildReason != "" {
+		manifest.Rebuild = run.ID
+	}
+	if fingerprint, err := manifest.Fingerprint(); err != nil || fingerprint != run.EffectiveIdentity {
+		return nil
+	}
+	return &manifest
+}
+
 // Fingerprint is the SHA-256 of the manifest's canonical JSON form, as
 // "sha256:<hex>". Equal manifests always give equal fingerprints.
 func (m Manifest) Fingerprint() (string, error) {

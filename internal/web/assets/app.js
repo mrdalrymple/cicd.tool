@@ -562,6 +562,42 @@ function releaseHint(build) {
   return hint;
 }
 
+// The effective identity of a build, and everything it was calculated from.
+function identitySection(run) {
+  const section = element('section', 'identity');
+  section.append(element('h4', '', 'Effective identity'), element('code', '', run.EffectiveIdentity));
+  const inputs = run.Inputs;
+  if (!inputs) {
+    section.append(element('p', 'metadata', 'What it was calculated from was not recorded for this build.'));
+    return section;
+  }
+  section.append(element('p', 'metadata', 'The SHA-256 of these inputs. A build with the same ones is reused instead of built again.'));
+  const list = element('dl');
+  const add = (name, ...value) => {
+    const content = element('dd');
+    content.append(...value);
+    list.append(element('dt', '', name), content);
+  };
+  add('Repository', inputs.repository + '\nThe ID of this build\'s repository.');
+  add('Commit', inputs.commit);
+  if (inputs.build_version) add('Build version', inputs.build_version);
+  if (inputs.promotion) {
+    add('Promoted build', inputs.promotion.build);
+    add('Promoted to profile', inputs.promotion.profile);
+  }
+  for (const item of inputs.packages || []) add('Package ' + item.alias, item.package + '\n' + item.digest);
+  if (!inputs.packages) add('Packages', 'None');
+  for (const item of inputs.signing || []) {
+    add('Signing ' + item.id, [['Profile', item.profile], ['Certificate', item.certificate], ['Fingerprint', item.fingerprint],
+      ['Signer', item.signer], ['Platform', item.platform], ['Directory', item.directory], ['Command', item.command],
+      ['Adds', (item.adds || []).join(', ')]].filter(([, value]) => value).map(([name, value]) => name + ': ' + value).join('\n'));
+  }
+  if (inputs.rebuild) add('Rebuild', inputs.rebuild + '\nThis run\'s own ID, which makes a requested rebuild different from every other build.');
+  add('Format version', String(inputs.version));
+  section.append(list, element('p', 'metadata', 'The commit covers everything in the repository, such as the pipeline and its Dockerfiles. ' +
+    'Not part of the identity: the control repo\'s revision, credentials, and the version labels that packages were asked for by.'));
+  return section;
+}
 // One line saying how a build is doing. Why it failed is told below its stages.
 function resultText(run, stages) {
   if (run.Status === 'running') {
@@ -660,13 +696,13 @@ function buildCard(id, linkToPage) {
     redraw(inbox, build.inbox, () => [packageSection('Package inbox', build.inbox, true, 'No packages consumed.')]);
     redraw(outbox, [build.outbox, isRunning], () => [packageSection('Package outbox', build.outbox, false,
       isRunning ? 'Nothing published yet.' : 'No packages published.')]);
-    redraw(links, [build.release_tags, run.Commit, build.release_tag_error, build.link_error, build.commit_message_error, run.EffectiveIdentity], () => {
+    redraw(links, [build.release_tags, run.Commit, build.release_tag_error, build.link_error, build.commit_message_error, run.EffectiveIdentity, run.Inputs], () => {
       const parts = [];
       if (build.release_tags) parts.push(releaseHint(build));
       if (build.release_tag_error) parts.push(element('p', 'build-error', 'Release tags are unavailable: ' + build.release_tag_error));
       if (build.link_error) parts.push(element('p', 'build-error', 'Commit links are unavailable: ' + build.link_error));
       if (build.commit_message_error) parts.push(element('p', 'build-error', 'The commit message is unavailable: ' + build.commit_message_error));
-      if (run.EffectiveIdentity) parts.push(element('p', 'identity', 'Effective identity: ' + run.EffectiveIdentity));
+      if (run.EffectiveIdentity) parts.push(identitySection(run));
       return parts;
     });
   };

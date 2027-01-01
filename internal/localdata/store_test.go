@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,7 +38,9 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 		t.Fatalf("loaded repository=%#v err=%v", loaded, err)
 	}
 	run := build.Run{ID: "run-1", Repository: repo.ID, Commit: "abc123", Status: "succeeded", Trigger: "manual", StartedAt: time.Now(),
-		EffectiveIdentity: "sha256:1", Version: "1.4.12.7"}
+		EffectiveIdentity: "sha256:1", Version: "1.4.12.7",
+		Inputs: &build.Manifest{Version: 2, Commit: "abc123", Packages: []build.ManifestDependency{{Alias: "lib", Package: "acme/lib", Digest: "sha256:2"}},
+			Signing: []build.ManifestSigning{{ID: "release", Signer: "sha256:3", Adds: []string{"*.sig"}}}}}
 	if err := store.SaveRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +70,7 @@ func TestStorePersistsRepositoryRunStagesAndWebhookDeduplication(t *testing.T) {
 	}
 	runs, err := store.Runs(ctx, run.ID)
 	if err != nil || len(runs) != 1 || runs[0].Status != "succeeded" ||
-		runs[0].EffectiveIdentity != run.EffectiveIdentity || runs[0].Version != run.Version {
+		!reflect.DeepEqual(runs[0].Inputs, run.Inputs) || runs[0].EffectiveIdentity != run.EffectiveIdentity || runs[0].Version != run.Version {
 		t.Fatalf("runs=%#v err=%v", runs, err)
 	}
 	stages, err := store.Stages(ctx, run.ID)

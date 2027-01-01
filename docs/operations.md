@@ -712,7 +712,7 @@ Every package the build publishes takes its version, so leave `version` out of `
 
 ### Reused builds and repeated failures
 
-A build of inputs that already built successfully is not built again. When a trigger's effective identity (the commit, its version and the digests of the packages it consumes) matches an earlier succeeded build, the new run reuses that build's packages: it runs no stages and finishes at once, and if the commit is now the default branch's head it moves the version labels to the earlier packages. The build page and `cicd runs` show which run was reused. A build whose packages are no longer in the package store is not reused; the commit builds again. A changed dependency makes a new identity, so the commit builds again.
+A build of inputs that already built successfully is not built again. When a trigger's effective identity (the commit, its version and the digests of the packages it consumes) matches an earlier succeeded build, the new run reuses that build's packages: it runs no stages and finishes at once, and if the commit is now the default branch's head it moves the version labels to the earlier packages. The build page and `cicd runs` show which run was reused. A build whose packages are no longer in the package store is not reused; the commit builds again. A changed dependency makes a new identity, so the commit builds again. The bottom of the build page lists everything that went into the identity.
 
 Every failed or interrupted build records what kind of end it had:
 

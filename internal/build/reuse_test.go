@@ -235,6 +235,23 @@ func TestRebuildBuildsAgainWithAMarkedIdentity(t *testing.T) {
 	if len(f.docker.runs) != 3 {
 		t.Fatalf("stage runs %v, want every rebuild to build", f.docker.runs)
 	}
+	for _, run := range []Run{first, second, third} {
+		if run.Inputs == nil || fingerprintOf(t, *run.Inputs) != run.EffectiveIdentity {
+			t.Errorf("inputs %+v do not have the identity of run %s", run.Inputs, run.ID)
+		}
+		packages, err := f.store.RunPackages(context.Background(), run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovered := RecoverInputs(run, packages)
+		if recovered == nil || fingerprintOf(t, *recovered) != run.EffectiveIdentity {
+			t.Errorf("inputs of run %s were not recovered: %+v", run.ID, recovered)
+		}
+		run.Commit = "another"
+		if RecoverInputs(run, nil) != nil {
+			t.Error("inputs with another identity were given as the run's")
+		}
+	}
 	for _, run := range []Run{second, third} {
 		if run.ReusedRun != "" || run.RebuildReason != "base image patched" || run.BaseIdentity != first.EffectiveIdentity {
 			t.Fatalf("rebuild = %+v, want a build with the reason and the first run's base identity", run)

@@ -212,6 +212,8 @@ func OpenStore(ctx context.Context, databasePath string) (*Store, error) {
 		`ALTER TABLE runs ADD COLUMN promoted_run TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE activity ADD COLUMN previous_sha TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN tag TEXT NOT NULL DEFAULT ''`,
+		// What the effective identity is the fingerprint of, as JSON.
+		`ALTER TABLE runs ADD COLUMN inputs_json TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN rebuild_reason TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN promotion TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE build_queue ADD COLUMN promoted_run TEXT NOT NULL DEFAULT ''`,
@@ -402,19 +404,27 @@ func (s *Store) SaveRun(ctx context.Context, run build.Run) error {
 		}
 		failureKind, failureJSON = run.Failure.Kind, string(encoded)
 	}
+	inputs := ""
+	if run.Inputs != nil {
+		encoded, err := json.Marshal(run.Inputs)
+		if err != nil {
+			return fmt.Errorf("encode the inputs of run %q: %w", run.ID, err)
+		}
+		inputs = string(encoded)
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO runs
 		(`+runColumns+`,failure_kind)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,
 		finished_at=excluded.finished_at,error=excluded.error,attempts=excluded.attempts,
 		effective_identity=excluded.effective_identity,build_version=excluded.build_version,
 		reused_run=excluded.reused_run,base_identity=excluded.base_identity,
 		rebuild_reason=excluded.rebuild_reason,failure_kind=excluded.failure_kind,
 		failure_json=excluded.failure_json,passed_on_retry=excluded.passed_on_retry,
-		promotion=excluded.promotion,promoted_run=excluded.promoted_run,tag=excluded.tag`,
+		promotion=excluded.promotion,promoted_run=excluded.promoted_run,tag=excluded.tag,inputs_json=excluded.inputs_json`,
 		run.ID, run.Repository, run.Commit, run.Status, run.Trigger,
 		run.StartedAt.UTC().Format(time.RFC3339Nano), timeText(run.FinishedAt), run.Error,
 		run.Attempts, run.EffectiveIdentity, run.Version, run.ReusedRun, run.BaseIdentity, run.RebuildReason,
-		failureJSON, run.PassedOnRetry, run.Promotion, run.PromotedRun, run.Tag, failureKind)
+		failureJSON, run.PassedOnRetry, run.Promotion, run.PromotedRun, run.Tag, inputs, failureKind)
 	if err != nil {
 		return fmt.Errorf("save run %q: %w", run.ID, err)
 	}
@@ -618,7 +628,7 @@ func (s *Store) MarkPassedOnRetry(ctx context.Context, identity, runID string, c
 }
 
 // runColumns are the columns of a run, in the order scanRuns reads them.
-const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason,failure_json,passed_on_retry,promotion,promoted_run,tag`
+const runColumns = `id,repository_id,commit_sha,status,trigger_source,started_at,finished_at,error,attempts,effective_identity,build_version,reused_run,base_identity,rebuild_reason,failure_json,passed_on_retry,promotion,promoted_run,tag,inputs_json`
 
 // scanRuns reads and closes rows selected with runColumns.
 func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
@@ -626,17 +636,23 @@ func scanRuns(rows *sql.Rows, what string) ([]build.Run, error) {
 	var result []build.Run
 	for rows.Next() {
 		var run build.Run
-		var started, finished, failure string
+		var started, finished, failure, inputs string
 		if err := rows.Scan(&run.ID, &run.Repository, &run.Commit, &run.Status, &run.Trigger,
 			&started, &finished, &run.Error, &run.Attempts, &run.EffectiveIdentity, &run.Version, &run.ReusedRun,
 			&run.BaseIdentity, &run.RebuildReason, &failure, &run.PassedOnRetry,
-			&run.Promotion, &run.PromotedRun, &run.Tag); err != nil {
+			&run.Promotion, &run.PromotedRun, &run.Tag, &inputs); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		if failure != "" {
 			run.Failure = &build.Failure{}
 			if err := json.Unmarshal([]byte(failure), run.Failure); err != nil {
 				return nil, fmt.Errorf("read the failure of run %q: %w", run.ID, err)
+			}
+		}
+		if inputs != "" {
+			run.Inputs = &build.Manifest{}
+			if err := json.Unmarshal([]byte(inputs), run.Inputs); err != nil {
+				return nil, fmt.Errorf("read the inputs of run %q: %w", run.ID, err)
 			}
 		}
 		var err error

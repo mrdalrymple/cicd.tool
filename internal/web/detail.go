@@ -93,6 +93,9 @@ func (h Handler) buildDetail(ctx context.Context, run build.Run, repositoryURL s
 	if err != nil {
 		return buildDetail{}, err
 	}
+	if run.Inputs == nil && run.EffectiveIdentity != "" {
+		detail.Run.Inputs = build.RecoverInputs(run, records)
+	}
 	for _, record := range records {
 		use := packageUse{
 			Name: record.Package, Alias: record.Alias, Selector: record.Selector, Digest: record.Digest,

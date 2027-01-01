@@ -49,6 +49,11 @@ article h3,.stage-detail h4{overflow-wrap:anywhere}
 .step-log:empty::before{content:attr(data-note);color:#555;font-family:system-ui,sans-serif}
 .build-card details pre{max-height:24rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem}
 .build-card .identity{overflow-wrap:anywhere}
+.identity h4{margin:.25rem 0}
+.identity p{margin:.25rem 0}
+.identity dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.25rem 1rem;margin:.5rem 0;font-size:.85rem}
+.identity dt{color:#555}
+.identity dd{margin:0;white-space:pre-wrap}
 .packages,.build-links:not(:empty){border-top:1px solid #ddd;margin-top:1rem;padding-top:.75rem}
 .packages h4,.packages>section>p{margin:.25rem 0}
 /* Many packages scroll in place, so that they do not push the stages away. */

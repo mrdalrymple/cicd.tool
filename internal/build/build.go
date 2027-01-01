@@ -184,6 +184,9 @@ type Run struct {
 	// is what deduplication matches. It equals EffectiveIdentity except on a
 	// rebuild.
 	BaseIdentity string
+	// Inputs is what EffectiveIdentity is the fingerprint of. It is nil when
+	// the run has no identity, or comes from a version that did not keep it.
+	Inputs *Manifest `json:",omitempty"`
 	// RebuildReason says why someone asked for this build although the same
 	// inputs had built; empty for an ordinary build.
 	RebuildReason string
@@ -613,7 +616,7 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		if prepareErr != nil {
 			return Run{}, errors.Join(prepareErr, prepared.remove())
 		}
-		run.BaseIdentity, run.EffectiveIdentity, prepareErr = identities(repo, run, prepared)
+		prepareErr = identify(repo, &run, prepared)
 	} else if prepareErr == nil {
 		// Resolve once, so every stage of the run sees the same packages.
 		prepared.dependencies, prepareErr = s.resolveDependencies(ctx, prepared.spec)
@@ -624,7 +627,7 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 			if err := s.resolveSigning(ctx, repo, &prepared); err != nil {
 				return Run{}, errors.Join(err, prepared.remove())
 			}
-			run.BaseIdentity, run.EffectiveIdentity, prepareErr = identities(repo, run, prepared)
+			prepareErr = identify(repo, &run, prepared)
 		}
 	}
 	if prepareErr == nil && run.RebuildReason == "" {
@@ -733,21 +736,24 @@ func (s *Service) repeatFailure(ctx context.Context, prepared preparedRun, run R
 	return run, errors.Join(err, recordErr, saveErr, prepared.remove())
 }
 
-// identities fingerprints a run's inputs: the base identity, and the effective
-// identity, which a rebuild marks with its own run ID.
-func identities(repo Repository, run Run, prepared preparedRun) (base, effective string, err error) {
+// identify sets a run's inputs and their fingerprints: the base identity, and
+// the effective identity, which a rebuild marks with its own run ID.
+func identify(repo Repository, run *Run, prepared preparedRun) (err error) {
 	manifest := NewManifest(repo.ID, run.Commit, run.Version, prepared.dependencies)
 	manifest.Signing = manifestSigning(prepared.signing)
 	if from := prepared.promotion; from != nil {
 		// Builds recorded before identities existed have only their ID.
 		manifest.Promotion = &ManifestPromotion{Build: cmp.Or(from.original.EffectiveIdentity, "run:"+from.original.ID), Profile: from.profile}
 	}
-	if base, err = manifest.Fingerprint(); err != nil || run.RebuildReason == "" {
-		return base, base, err
+	if run.BaseIdentity, err = manifest.Fingerprint(); err != nil {
+		return err
 	}
-	manifest.Rebuild = run.ID
-	effective, err = manifest.Fingerprint()
-	return base, effective, err
+	if run.RebuildReason != "" {
+		manifest.Rebuild = run.ID
+	}
+	run.Inputs = &manifest
+	run.EffectiveIdentity, err = manifest.Fingerprint()
+	return err
 }
 
 // RegisteredURL returns the URL a repository is registered under, which may

@@ -223,11 +223,11 @@ func (s *Service) pickUp(ctx context.Context, repo Repository, record DetachedSt
 		return run, prepared, nil, gone("its signing stages can no longer be prepared: %v", err)
 	}
 	if len(prepared.signing) > 0 {
-		identity, _, err := identities(repo, run, prepared)
-		if err != nil {
+		now := run
+		if err := identify(repo, &now, prepared); err != nil {
 			return run, prepared, nil, err
 		}
-		if identity != run.BaseIdentity {
+		if now.BaseIdentity != run.BaseIdentity {
 			return run, prepared, nil, gone("what its signing stages sign with has changed since it started")
 		}
 	}

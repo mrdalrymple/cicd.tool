@@ -208,11 +208,11 @@ func TestCertificateAndSignerAreBuildInputs(t *testing.T) {
 	print := func(change func(*signing.Resolved)) string {
 		resolved := config.resolved
 		change(&resolved)
-		_, effective, err := identities(Repository{ID: "r"}, Run{}, preparedRun{signing: map[string]signing.Resolved{"release": resolved}})
-		if err != nil {
+		var run Run
+		if err := identify(Repository{ID: "r"}, &run, preparedRun{signing: map[string]signing.Resolved{"release": resolved}}); err != nil {
 			t.Fatal(err)
 		}
-		return effective
+		return run.EffectiveIdentity
 	}
 	base := print(func(*signing.Resolved) {})
 	for name, change := range map[string]func(*signing.Resolved){
