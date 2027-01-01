@@ -294,3 +294,15 @@ func TestLoadReadsVersioningFile(t *testing.T) {
 		}
 	}
 }
+
+func TestStageNeedsNamesEachUpstreamStageOnce(t *testing.T) {
+	for want, stage := range map[string]Stage{
+		"":    {Inbox: map[string]string{"lib": "dependency.lib"}},
+		"a b": {Inbox: map[string]string{"x": "b", "y": "a", "z": "b", "lib": "dependency.lib"}},
+		"app": {Sign: &Sign{From: "app"}},
+	} {
+		if got := stage.Needs(); got == nil || strings.Join(got, " ") != want {
+			t.Errorf("needs %q, want %q", got, want)
+		}
+	}
+}

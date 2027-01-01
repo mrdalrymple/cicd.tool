@@ -953,6 +953,10 @@ func (s *memoryStore) SaveStage(ctx context.Context, stage StageRun) error {
 	if s.history[stage.RunID] == nil {
 		s.history[stage.RunID] = make(map[string]StageRun)
 	}
+	// Like the database, keep what the stage was planned with.
+	if planned, found := s.history[stage.RunID][stage.Name]; found {
+		stage.Needs = planned.Needs
+	}
 	// The caller goes on changing its phases.
 	stage.Phases, stage.Logs = slices.Clone(stage.Phases), maps.Clone(stage.Logs)
 	s.stages[stage.Name] = stage

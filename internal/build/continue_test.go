@@ -460,6 +460,10 @@ func TestThePodIsRemovedOnlyAfterTheResultIsRecorded(t *testing.T) {
 	if want := []string{"build succeeded", "installer pending", "build succeeded", "installer succeeded"}; !slices.Equal(statuses, want) {
 		t.Fatalf("at removal: %v, want %v", statuses, want)
 	}
+	first, second := f.store.stages["build"].Needs, f.store.stages["installer"].Needs
+	if first == nil || len(first) != 0 || !slices.Equal(second, []string{"build"}) {
+		t.Fatalf("the stages need %#v and %#v, want none and the build stage", first, second)
+	}
 }
 
 func TestAContinuedRunUsesThePackagesItStartedWith(t *testing.T) {

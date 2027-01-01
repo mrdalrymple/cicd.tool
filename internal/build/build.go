@@ -217,6 +217,10 @@ type StageRun struct {
 	Phases     []StagePhaseRun
 	// Position is the stage's 1-based place in the run's execution order.
 	Position int
+	// Needs names the stages whose outputs this stage takes. It is recorded with
+	// the planned stage and not changed after that; nil means it is unknown, as
+	// for stages that an earlier version recorded.
+	Needs []string
 	// KeptFrom names the run this stage ran in, when this run kept the stage's
 	// outputs instead of running it again: because it continued an interrupted
 	// build of the same inputs, or promotes a build. Empty for a stage that ran.
@@ -1179,7 +1183,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 	for position := planned; position < len(order); position++ {
 		if err := s.Store.SaveStage(record, StageRun{
 			RunID: run.ID, Name: order[position], Status: "pending",
-			Phases: newStagePhases("pending"), Position: position + 1,
+			Phases: newStagePhases("pending"), Position: position + 1, Needs: spec.Stages[order[position]].Needs(),
 		}); err != nil {
 			return fmt.Errorf("record planned stage %q: %w", order[position], err)
 		}

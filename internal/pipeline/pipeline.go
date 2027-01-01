@@ -79,6 +79,22 @@ type Stage struct {
 	Sign *Sign
 }
 
+// Needs returns the names of the stages whose outputs this stage takes, sorted.
+// It is empty, not nil, for a stage that waits for no other.
+func (s Stage) Needs() []string {
+	needs := []string{}
+	if s.Sign != nil {
+		needs = append(needs, s.Sign.From)
+	}
+	for _, source := range s.Inbox {
+		if !strings.HasPrefix(source, "dependency.") {
+			needs = append(needs, source)
+		}
+	}
+	slices.Sort(needs)
+	return slices.Compact(needs)
+}
+
 // Sign is what a signing stage signs. It passes on every output of From.
 type Sign struct {
 	// Certificate is an ID that the control repo gives a meaning.

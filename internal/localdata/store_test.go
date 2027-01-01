@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -334,7 +335,7 @@ func TestAPlannedStageTakesItsStartTimeWhenItRuns(t *testing.T) {
 	}
 	defer store.Close()
 	started := time.Unix(1, 0).UTC()
-	stage := build.StageRun{RunID: "run", Name: "build", Status: "pending", Position: 1}
+	stage := build.StageRun{RunID: "run", Name: "build", Status: "pending", Position: 1, Needs: []string{"fetch", "lint"}}
 	for _, want := range []build.StageRun{
 		stage,
 		{RunID: "run", Name: "build", Status: "running", StartedAt: started, Position: 1},
@@ -350,6 +351,27 @@ func TestAPlannedStageTakesItsStartTimeWhenItRuns(t *testing.T) {
 		if got := stages[0]; got.Status != want.Status || !got.StartedAt.Equal(want.StartedAt) || !got.FinishedAt.Equal(want.FinishedAt) {
 			t.Errorf("stage = %+v, want %+v", got, want)
 		}
+		if !slices.Equal(stages[0].Needs, stage.Needs) {
+			t.Errorf("a %s stage needs %q, want %q as it was planned", want.Status, stages[0].Needs, stage.Needs)
+		}
+	}
+}
+
+func TestAStageThatNeedsNothingDiffersFromOneWhoseNeedsAreUnknown(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenStore(ctx, filepath.Join(t.TempDir(), DatabaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for position, needs := range [][]string{nil, {}} {
+		if err := store.SaveStage(ctx, build.StageRun{RunID: "run", Name: strconv.Itoa(position), Status: "pending", Position: position + 1, Needs: needs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stages, err := store.Stages(ctx, "run")
+	if err != nil || len(stages) != 2 || stages[0].Needs != nil || stages[1].Needs == nil {
+		t.Fatalf("stages = %+v, %v, want unknown needs, then none", stages, err)
 	}
 }
 
