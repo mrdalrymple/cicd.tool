@@ -35,6 +35,9 @@ type Git struct {
 	// Activity is told of clones and fetches; nil is not.
 	Activity *activity.Log
 
+	// env is the environment of Git commands; nil is that of this process.
+	env []string
+
 	messagesMu sync.Mutex
 	messages   map[string]string // first lines of commit messages, by commit
 }
@@ -582,8 +585,8 @@ func (g *Git) run(ctx context.Context, env []string, args ...string) ([]byte, er
 		executable = "git"
 	}
 	command := exec.CommandContext(ctx, executable, args...)
-	if env != nil {
-		command.Env = env
+	if command.Env = env; env == nil {
+		command.Env = g.env
 	}
 	// Helpers that Git started may outlive it and keep the output open.
 	command.WaitDelay = 5 * time.Second

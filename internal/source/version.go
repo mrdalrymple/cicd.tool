@@ -28,7 +28,12 @@ func (g *Git) BuildVersion(ctx context.Context, repositoryURL, commit string) (v
 	}
 	unlock := lockMirror(mirror)
 	defer unlock()
+	return g.historyVersion(ctx, mirror, commit, product.PipelineFile)
+}
 
+// historyVersion works out a commit's version from the history in a Git
+// directory, in which pipelineFile is the pipeline.
+func (g *Git) historyVersion(ctx context.Context, mirror, commit, pipelineFile string) (version.Build, error) {
 	output, err := g.command(ctx, "--git-dir", mirror, "rev-list", "--first-parent", commit)
 	if err != nil {
 		return version.Build{}, fmt.Errorf("list the history of %s: %w: %s", commit, err, strings.TrimSpace(string(output)))
@@ -40,15 +45,15 @@ func (g *Git) BuildVersion(ctx context.Context, repositoryURL, commit string) (v
 		return version.Build{}, err
 	}
 	resolved, err := version.Resolve(commits, func(commit string) (version.Number, bool, error) {
-		pipelineFile, ok, err := objects.file(commit, product.PipelineFile)
+		content, ok, err := objects.file(commit, pipelineFile)
 		if err != nil || !ok {
 			return version.Number{}, false, err
 		}
-		file, ok := version.FileFromPipeline(pipelineFile)
+		file, ok := version.FileFromPipeline(content)
 		if !ok {
 			return version.Number{}, false, nil
 		}
-		content, ok, err := objects.file(commit, file)
+		content, ok, err = objects.file(commit, file)
 		if err != nil || !ok {
 			return version.Number{}, false, err
 		}
@@ -72,6 +77,7 @@ func (g *Git) openObjects(ctx context.Context, mirror string) (*objectReader, er
 		executable = "git"
 	}
 	command := exec.CommandContext(ctx, executable, "--git-dir", mirror, "cat-file", "--batch")
+	command.Env = g.env
 	input, err := command.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("start reading repository files: %w", err)
