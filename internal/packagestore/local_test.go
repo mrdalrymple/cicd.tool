@@ -245,3 +245,47 @@ func TestNamesCannotEscapeTheStore(t *testing.T) {
 		}
 	}
 }
+
+func TestDeletingVersionsAndPackages(t *testing.T) {
+	store := Local{Root: t.TempDir()}
+	publish := func(content string) Entry {
+		t.Helper()
+		source := t.TempDir()
+		if err := os.WriteFile(filepath.Join(source, "file"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		entry, err := store.Publish(t.Context(), Publication{Package: "acme/tool", Repository: "https://example.com/acme/tool",
+			Commit: strings.Repeat("a", 40), RunID: "run", Source: source, Local: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	old, kept := publish("old"), publish("new")
+	for label, entry := range map[string]Entry{"1": old, "2": kept} {
+		if err := store.SetLabel(t.Context(), "acme/tool", label, entry.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.DeleteEntry(t.Context(), "acme/tool", old.Name); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Load(t.Context(), "acme/tool")
+	if err != nil || len(loaded.Entries) != 1 || loaded.Entries[0].Name != kept.Name || len(loaded.Labels) != 1 || loaded.Labels[0].Name != "2" {
+		t.Fatalf("after deleting a version: %+v, %v", loaded, err)
+	}
+	for _, name := range []string{"..", "labels", old.Name} {
+		if err := store.DeleteEntry(t.Context(), "acme/tool", name); err == nil {
+			t.Errorf("deleting %q succeeded", name)
+		}
+	}
+	if err := store.Delete(t.Context(), "acme/tool"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(t.Context(), "acme/tool"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after deleting the package: %v", err)
+	}
+	if err := store.Delete(t.Context(), "acme/tool"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleting it again: %v", err)
+	}
+}

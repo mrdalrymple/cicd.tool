@@ -3,6 +3,7 @@ package build
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,11 @@ func (e *PipelineValidationError) Unwrap() error {
 	return e.Err
 }
 
+// committed is where the files of a checked-out commit are, as errors say it.
+const committed = "in this commit"
+
+// LoadPipeline reads the pipeline of a checked-out commit and checks it against
+// the commit's files.
 func LoadPipeline(checkout string) (*pipeline.Pipeline, []string, error) {
 	path := filepath.Join(checkout, product.RepoDir, "pipeline.yaml")
 	file, err := os.Open(path)
@@ -35,13 +41,16 @@ func LoadPipeline(checkout string) (*pipeline.Pipeline, []string, error) {
 		}
 		return nil, nil, fmt.Errorf("open "+product.PipelineFile+": %w", err)
 	}
-	spec, order, loadErr := pipeline.Load(file)
-	closeErr := file.Close()
-	if loadErr != nil {
-		return nil, nil, &PipelineValidationError{Err: fmt.Errorf(product.PipelineFile+": %w", loadErr)}
-	}
-	if closeErr != nil {
-		return nil, nil, fmt.Errorf("close "+product.PipelineFile+": %w", closeErr)
+	defer file.Close()
+	return loadPipeline(file, product.PipelineFile, checkout, committed)
+}
+
+// loadPipeline reads a pipeline, whose file errors call name, and checks it
+// against the files in a checkout. where says in errors what those are.
+func loadPipeline(file io.Reader, name, checkout, where string) (*pipeline.Pipeline, []string, error) {
+	spec, order, err := pipeline.Load(file)
+	if err != nil {
+		return nil, nil, &PipelineValidationError{Err: fmt.Errorf("%s: %w", name, err)}
 	}
 
 	for name, stage := range spec.Stages {
@@ -52,7 +61,7 @@ func LoadPipeline(checkout string) (*pipeline.Pipeline, []string, error) {
 		if info, err := os.Stat(dockerfile); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, nil, &PipelineValidationError{
-					Err: fmt.Errorf("stage %q Dockerfile %q does not exist in this commit", name, stage.Dockerfile),
+					Err: fmt.Errorf("stage %q Dockerfile %q does not exist %s", name, stage.Dockerfile, where),
 				}
 			}
 			return nil, nil, fmt.Errorf("inspect stage %q Dockerfile %q: %w", name, stage.Dockerfile, err)
@@ -66,7 +75,7 @@ func LoadPipeline(checkout string) (*pipeline.Pipeline, []string, error) {
 		if info, err := os.Stat(contextDir); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil, nil, &PipelineValidationError{
-					Err: fmt.Errorf("stage %q container context %q does not exist in this commit", name, stage.Context),
+					Err: fmt.Errorf("stage %q container context %q does not exist %s", name, stage.Context, where),
 				}
 			}
 			return nil, nil, fmt.Errorf("inspect stage %q container context %q: %w", name, stage.Context, err)
@@ -76,7 +85,7 @@ func LoadPipeline(checkout string) (*pipeline.Pipeline, []string, error) {
 			}
 		}
 	}
-	if _, err := checkVersioning(checkout, spec); err != nil {
+	if _, err := checkVersioning(checkout, spec, where); err != nil {
 		return nil, nil, err
 	}
 	return spec, order, nil
@@ -88,7 +97,7 @@ var buildVersionExpressions = []string{"${{ build.version }}", "${{ build.versio
 // versionFile finds the commit's version file: the one versioning.file names,
 // which must exist, or else the default one, if it exists. found is false when
 // neither applies, and the build then has no version.
-func versionFile(checkout string, spec *pipeline.Pipeline) (path string, found bool, err error) {
+func versionFile(checkout string, spec *pipeline.Pipeline, where string) (path string, found bool, err error) {
 	path, explicit := spec.VersionFile, spec.VersionFile != ""
 	if !explicit {
 		path = version.DefaultFile
@@ -96,7 +105,7 @@ func versionFile(checkout string, spec *pipeline.Pipeline) (path string, found b
 	info, statErr := os.Stat(filepath.Join(checkout, filepath.FromSlash(path)))
 	switch {
 	case errors.Is(statErr, os.ErrNotExist) && explicit:
-		return path, false, &PipelineValidationError{Err: fmt.Errorf("versioning.file %q does not exist in this commit", path)}
+		return path, false, &PipelineValidationError{Err: fmt.Errorf("versioning.file %q does not exist %s", path, where)}
 	case errors.Is(statErr, os.ErrNotExist):
 		return path, false, nil
 	case statErr != nil:
@@ -110,8 +119,8 @@ func versionFile(checkout string, spec *pipeline.Pipeline) (path string, found b
 // checkVersioning rejects a version file that does not parse, a step that uses
 // the build version when there is none, and a package that sets its own version
 // beside a version file, where two sources of the version would drift apart.
-func checkVersioning(checkout string, spec *pipeline.Pipeline) (found bool, err error) {
-	path, found, err := versionFile(checkout, spec)
+func checkVersioning(checkout string, spec *pipeline.Pipeline, where string) (found bool, err error) {
+	path, found, err := versionFile(checkout, spec, where)
 	if err != nil {
 		return false, err
 	}
@@ -121,8 +130,8 @@ func checkVersioning(checkout string, spec *pipeline.Pipeline) (found bool, err 
 				for _, expression := range buildVersionExpressions {
 					if strings.Contains(step, expression) {
 						return false, &PipelineValidationError{Err: fmt.Errorf(
-							"stage %q uses %s, but this commit has no version file; add %s holding a version such as 1.0.0, or name another file under versioning.file",
-							name, expression, version.DefaultFile)}
+							"stage %q uses %s, but there is no version file %s; add %s holding a version such as 1.0.0, or name another file under versioning.file",
+							name, expression, where, version.DefaultFile)}
 					}
 				}
 			}

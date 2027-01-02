@@ -95,6 +95,9 @@ type Build struct {
 	// the commit that changes it has height 0.
 	Height int
 	Commit string
+	// Local says that the build is of the files in a folder that are based on
+	// Commit, which may have changed since.
+	Local bool
 }
 
 // String is the numeric form, such as "1.4.12.7", for tools that accept only
@@ -104,13 +107,18 @@ func (b Build) String() string {
 	return fmt.Sprintf("%s.%d", b.Number, b.Height)
 }
 
-// Full is the unique form, such as "1.4.12.7+3f2a1bc04d9e".
+// Full is the unique form, such as "1.4.12.7+3f2a1bc04d9e". That of a local
+// build, which ends in ".local", is not unique.
 func (b Build) Full() string {
 	commit := b.Commit
 	if len(commit) > commitDigits {
 		commit = commit[:commitDigits]
 	}
-	return b.String() + "+" + commit
+	full := b.String() + "+" + commit
+	if b.Local {
+		full += ".local"
+	}
+	return full
 }
 
 // FileFromPipeline returns the version file a pipeline names under

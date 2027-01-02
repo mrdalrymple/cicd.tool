@@ -78,6 +78,10 @@ type Manifest struct {
 	// PromotedFrom is what a promoted package came from; empty for the package
 	// of an ordinary build.
 	PromotedFrom []Origin `json:"promoted_from,omitempty"`
+	// Local says that the package comes from a build of a folder on someone's
+	// machine, and Uncommitted that its files were not those of Commit.
+	Local       bool `json:"local,omitempty"`
+	Uncommitted bool `json:"uncommitted,omitempty"`
 }
 
 // Entry is one published package and where it is stored.
@@ -124,6 +128,8 @@ type Publication struct {
 	// Origin is what a promotion promoted; nil for an ordinary build. Its time
 	// is set when it is stored.
 	Origin *Origin
+	// Local and Uncommitted are those of the manifest.
+	Local, Uncommitted bool
 }
 
 // Local is a package store in a local or mounted directory.
@@ -292,6 +298,7 @@ func (l Local) Publish(ctx context.Context, publication Publication) (Entry, err
 		Package: publication.Package, Digest: digest, Commit: strings.ToLower(publication.Commit),
 		Repository: RepositoryIdentity(publication.Repository), RunID: publication.RunID,
 		PublishedAt: now().UTC(), Files: files, Profile: profile, LabelSet: publication.LabelSet,
+		Local: publication.Local, Uncommitted: publication.Uncommitted,
 	}
 	if publication.Origin != nil {
 		origin := *publication.Origin
@@ -637,4 +644,60 @@ func replaceFile(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(temporary.Name(), path)
+}
+
+// DeleteEntry removes one published version and the labels that point to it. Only
+// a store that one user has for local builds may lose versions this way.
+func (l Local) DeleteEntry(ctx context.Context, name, entry string) error {
+	stored, err := l.Entry(ctx, name, entry)
+	if err != nil {
+		return err
+	}
+	directory, err := l.packageDir(name)
+	if err != nil {
+		return err
+	}
+	labels, err := readLabels(directory, name)
+	if err != nil {
+		return err
+	}
+	for _, label := range labels {
+		if label.Entry != stored.Name {
+			continue
+		}
+		if err := os.Remove(filepath.Join(labelDir(directory, label.Set), label.Name)); err != nil {
+			return fmt.Errorf("remove label %s@%s: %w", name, label.Name, err)
+		}
+	}
+	// Renamed first, so that readers never see part of a version.
+	doomed, err := os.MkdirTemp(directory, tempPrefix)
+	if err != nil {
+		return fmt.Errorf("remove %s of package %q: %w", entry, name, err)
+	}
+	moveErr := os.Rename(filepath.Join(directory, entry), filepath.Join(doomed, entry))
+	if err := errors.Join(moveErr, os.RemoveAll(doomed)); err != nil {
+		return fmt.Errorf("remove %s of package %q: %w", entry, name, err)
+	}
+	return nil
+}
+
+// Delete removes a package with all its versions, labels and its owner. Like
+// DeleteEntry it is only for a store of local builds.
+func (l Local) Delete(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	directory, err := l.packageDir(name)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(directory, ownerFile)); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	if err := os.RemoveAll(directory); err != nil {
+		return fmt.Errorf("remove package %q: %w", name, err)
+	}
+	// Fails, as it should, while the namespace has other packages.
+	_ = os.Remove(filepath.Dir(directory))
+	return nil
 }

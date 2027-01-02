@@ -3,8 +3,6 @@ package build
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -585,12 +583,12 @@ func (s *Service) TriggerRequest(ctx context.Context, request TriggerRequest) (R
 		trigger = "manual"
 	}
 	started := s.now()
-	idBytes := make([]byte, 16)
-	if _, err := rand.Read(idBytes); err != nil {
-		return Run{}, fmt.Errorf("generate run ID: %w", err)
+	id, err := NewRunID()
+	if err != nil {
+		return Run{}, err
 	}
 	run := Run{
-		ID:         hex.EncodeToString(idBytes),
+		ID:         id,
 		Repository: repo.ID,
 		Commit:     request.Commit,
 		Status:     "running",
@@ -975,6 +973,10 @@ type preparedRun struct {
 	// whether it comes back when this process stops.
 	eventID string
 	returns bool
+	// skipped says why a stage does not run. Only a local build leaves any out.
+	skipped map[string]string
+	// local is set for a build of a folder.
+	local *localSource
 }
 
 func (p preparedRun) remove() error {
@@ -994,7 +996,7 @@ func (s *Service) prepare(ctx context.Context, repo Repository, run Run) (prepar
 	if strings.TrimSpace(s.Workspace) == "" {
 		return prepared, fmt.Errorf("build workspace is not configured")
 	}
-	root, err := os.MkdirTemp(s.Workspace, "run-"+safeName(run.ID)+"-")
+	root, err := os.MkdirTemp(s.Workspace, runDirectory(run.ID))
 	if err != nil {
 		return prepared, fmt.Errorf("create run workspace: %w", err)
 	}
@@ -1007,7 +1009,7 @@ func (s *Service) prepare(ctx context.Context, repo Repository, run Run) (prepar
 	if err != nil {
 		return prepared, err
 	}
-	_, found, err := versionFile(prepared.checkout, prepared.spec)
+	_, found, err := versionFile(prepared.checkout, prepared.spec, committed)
 	if err != nil || !found {
 		return prepared, err
 	}
@@ -1222,6 +1224,12 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		if position < first {
 			continue
 		}
+		if reason, skip := prepared.skipped[name]; skip {
+			if err := s.skipStage(record, run.ID, name, position, reason); err != nil {
+				return err
+			}
+			continue
+		}
 		stage := spec.Stages[name]
 		var stageRun StageRun
 		var from *pickedUp
@@ -1266,20 +1274,10 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		s.releaseDetached(&stageRun, stage.Platform, containerID)
 		if stageErr != nil {
 			for offset, skippedName := range order[position+1:] {
-				skipped := StageRun{
-					RunID:      run.ID,
-					Name:       skippedName,
-					Status:     "skipped",
-					StartedAt:  s.now(),
-					FinishedAt: s.now(),
-					Error:      "run stopped after an earlier stage " + stageRun.Status,
-					Phases:     newStagePhases("skipped"),
-					Position:   position + offset + 2,
+				reason := cmp.Or(prepared.skipped[skippedName], "run stopped after an earlier stage "+stageRun.Status)
+				if err := s.skipStage(record, run.ID, skippedName, position+1+offset, reason); err != nil {
+					return fmt.Errorf("stage %q failed: %v; %w", name, stageErr, err)
 				}
-				if err := s.Store.SaveStage(record, skipped); err != nil {
-					return fmt.Errorf("stage %q failed: %v; record skipped stage %q: %w", name, stageErr, skippedName, err)
-				}
-				s.progress().StageSkipped(skippedName, skipped.Error)
 			}
 			return fmt.Errorf("stage %q: %w", name, locateFailure(stageErr, &stageRun))
 		}
@@ -1287,6 +1285,18 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 	if err := s.publishPackages(ctx, root, repo, *run, packageVersions(spec.Packages, run.Version), outputs, prepared); err != nil {
 		return fmt.Errorf("artifact stashing: %w", err)
 	}
+	return nil
+}
+
+// skipStage records a stage that does not run, by its place in the order.
+func (s *Service) skipStage(ctx context.Context, runID, name string, position int, reason string) error {
+	if err := s.Store.SaveStage(ctx, StageRun{
+		RunID: runID, Name: name, Status: "skipped", StartedAt: s.now(), FinishedAt: s.now(),
+		Error: reason, Phases: newStagePhases("skipped"), Position: position + 1,
+	}); err != nil {
+		return fmt.Errorf("record skipped stage %q: %w", name, err)
+	}
+	s.progress().StageSkipped(name, reason)
 	return nil
 }
 
@@ -1345,15 +1355,22 @@ func (s *Service) publishPackages(ctx context.Context, root string, repo Reposit
 			origin := from.origins[name]
 			publication.LabelSet, publication.Origin = from.profile, &origin
 		}
+		if prepared.local != nil {
+			publication.Local, publication.Uncommitted = true, prepared.local.uncommitted
+		}
 		entry, err := s.Packages.Publish(ctx, publication)
 		if err != nil {
 			return fmt.Errorf("publish package %q: %w", name, err)
 		}
 		entries[name] = entry
 	}
-	setLabel, err := s.versionLabels(ctx, repo, run, packages)
-	if err != nil {
-		return err
+	// A version points to the newest local build, whichever branch it is on.
+	setLabel := s.Packages.SetLabel
+	if prepared.local == nil {
+		var err error
+		if setLabel, err = s.versionLabels(ctx, repo, run, packages); err != nil {
+			return err
+		}
 	}
 	for _, name := range names {
 		entry := entries[name]

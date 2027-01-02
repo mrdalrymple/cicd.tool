@@ -999,6 +999,9 @@ func (s *memoryStore) CloseInterrupted(_ context.Context, repositoryID, commit s
 	return closed, nil
 }
 func (s *memoryStore) Runs(_ context.Context, id string) ([]Run, error) {
+	if id == "" {
+		return slices.Collect(maps.Values(s.runs)), nil
+	}
 	if run, found := s.runs[id]; found {
 		return []Run{run}, nil
 	}
@@ -1120,7 +1123,7 @@ func TestLoadPipelineChecksVersioning(t *testing.T) {
 		},
 		"a step that uses the version without a version file": {
 			files: map[string]string{product.PipelineFile: stage + "    steps: [\"make VERSION=${{ build.version }}\"]\n"},
-			want:  "has no version file",
+			want:  "there is no version file in this commit",
 		},
 	} {
 		_, _, err := LoadPipeline(checkout(t, test.files))
