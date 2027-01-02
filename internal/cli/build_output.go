@@ -129,11 +129,11 @@ type buildOutput struct {
 	early bytes.Buffer
 	quiet bool
 	// held is the output of the current step or image build that --quiet left out.
-	held     []string
-	dropped  bool
-	platform map[string]string
-	stages   int
-	stage    int
+	held    []string
+	dropped bool
+	planned map[string]build.LocalStage
+	stages  int
+	stage   int
 	// What is known about the running phase.
 	phase  string
 	filled bool // something is on the phase's first line already
@@ -144,7 +144,7 @@ type buildOutput struct {
 const maxHeldLines = 500
 
 func newBuildOutput(out io.Writer, quiet, color bool) *buildOutput {
-	o := &buildOutput{quiet: quiet, screen: sheet{out: out, color: color}, platform: map[string]string{}}
+	o := &buildOutput{quiet: quiet, screen: sheet{out: out, color: color}, planned: map[string]build.LocalStage{}}
 	o.log.out = &o.early
 	return o
 }
@@ -216,11 +216,11 @@ func (o *buildOutput) Notice(text string) {
 	o.line(2, text, yellow)
 }
 
-// Plan says which stages there are.
+// Plan says which stages there are, and which of them will not run.
 func (o *buildOutput) Plan(stages []build.LocalStage) {
 	o.stages = len(stages)
 	for _, stage := range stages {
-		o.platform[stage.Name] = stage.Platform
+		o.planned[stage.Name] = stage
 	}
 }
 
@@ -229,7 +229,7 @@ func (o *buildOutput) heading(stage string) {
 	o.blank()
 	o.line(0, fmt.Sprintf("[%d/%d] ", o.stage, o.stages), dim)
 	o.both(func(s *sheet) { s.add(stage, bold) })
-	if platform := o.platform[stage]; platform != "" {
+	if platform := o.planned[stage].Platform; platform != "" {
 		o.at(detailColumn, platform, dim)
 	}
 }
@@ -244,6 +244,11 @@ func (o *buildOutput) StageSkipped(stage, reason string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.heading(stage)
+	if o.planned[stage].Skipped == "" {
+		// It could have run, so it is not one that this machine has to skip.
+		o.reason("not run: ", strings.TrimPrefix(reason, "run stopped after "))
+		return
+	}
 	o.reason("skipped: ", reason)
 }
 

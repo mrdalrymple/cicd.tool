@@ -25,15 +25,17 @@ type stepDocker struct {
 	source string
 	images map[string]bool
 	ran    []string
+	// buildErr is what building an image fails with.
+	buildErr error
 }
 
 func (d *stepDocker) ImageExists(_ context.Context, image string) (bool, error) {
 	return d.images[image], nil
 }
 func (d *stepDocker) Build(_ context.Context, _, _, image string, _, _ map[string]string, live io.Writer) (string, error) {
-	d.images[image] = true
 	_, _ = io.WriteString(live, "STEP 1/1: FROM scratch\n")
-	return "STEP 1/1: FROM scratch\n", nil
+	d.images[image] = d.buildErr == nil
+	return "STEP 1/1: FROM scratch\n", d.buildErr
 }
 func (d *stepDocker) Tag(context.Context, string, string) error { return nil }
 func (d *stepDocker) Push(context.Context, string, *build.RegistryLogin) (string, error) {
@@ -250,8 +252,8 @@ packages:
 	if err == nil || err.Error() != "stage test failed in step 2 with exit status 3: fail 2 3" {
 		t.Fatalf("error = %v\n%s", err, text)
 	}
-	wantText(t, "the output", text, "(2) fail 2 3", "              it broke", "✗ failed after", "after", "run stopped after an earlier stage failed",
-		"not made: the build did not finish", "Failed", "1 stage ran, 1 skipped")
+	wantText(t, "the output", text, "(2) fail 2 3", "              it broke", "✗ failed after", "after", "not run: an earlier stage failed",
+		"not made: the build did not finish", "Failed", "1 stage ran, 1 not run")
 	if strings.Contains(text, "value") {
 		t.Errorf("--quiet shows the output of a step that passed:\n%s", text)
 	}
@@ -264,6 +266,19 @@ packages:
 	wantText(t, "the log", string(log), "value ***", "it broke", "exit status 3")
 	if strings.Contains(string(log)+text, "hunter2") {
 		t.Error("a credential was shown")
+	}
+}
+
+func TestBuildSaysOnceWhyAnImageIsNotThere(t *testing.T) {
+	t.Parallel()
+	p := newFolderProject(t, filepath.Join(t.TempDir(), "data"), libraryPipeline)
+	p.docker.buildErr = errors.New("docker build: STEP 1/1: FROM scratch")
+	text, err := p.build(t, "-q")
+	if err == nil || strings.Contains(err.Error(), "STEP") || !strings.Contains(err.Error(), "image of stage compile") {
+		t.Errorf("error = %v", err)
+	}
+	if strings.Count(text, "STEP 1/1") != 1 {
+		t.Errorf("the output of the image build is not there once:\n%s", text)
 	}
 }
 

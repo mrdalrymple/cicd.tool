@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"app/internal/artifact"
@@ -319,7 +320,8 @@ func runBuild(args []string, workspaceArg string, in io.Reader, out io.Writer, l
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Closing the terminal stops a build as well, or its container would go on.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	// A second Ctrl+C ends the command at once.
 	defer context.AfterFunc(ctx, stop)()
@@ -423,8 +425,9 @@ func buildFolder(ctx context.Context, options buildOptions, workspace string, in
 	if local.Version != nil {
 		show.Line(0, "Version   "+local.Version.Full(), plain)
 	}
+	err = local.Plan(ctx)
 	show.Plan(local.Stages)
-	if err := local.Plan(ctx); err != nil {
+	if err != nil {
 		return explainPlan(err, show, local)
 	}
 	if options.ask {
@@ -492,8 +495,17 @@ func buildFolder(ctx context.Context, options buildOptions, workspace string, in
 		count[stage.Status]++
 	}
 	summary := fmt.Sprintf(" in %s   %s ran", tookText(time.Since(started)), counted(count["succeeded"]+count["failed"]+count[build.StatusInterrupted], "stage"))
-	if count["skipped"] > 0 {
-		summary += fmt.Sprintf(", %d skipped", count["skipped"])
+	skipped := 0
+	for _, stage := range local.Stages {
+		if stage.Skipped != "" {
+			skipped++
+		}
+	}
+	if skipped > 0 {
+		summary += fmt.Sprintf(", %d skipped", skipped)
+	}
+	if notRun := count["skipped"] - skipped; notRun > 0 {
+		summary += fmt.Sprintf(", %d not run", notRun)
 	}
 	switch {
 	case buildErr == nil:
@@ -582,6 +594,10 @@ func explainFailure(run build.Run, err error) error {
 	}
 	if failure.Kind == build.FailureInterrupted {
 		return errBuildStopped
+	}
+	var image *build.ImageBuildError
+	if errors.As(err, &image) {
+		return fmt.Errorf("the image of stage %s could not be built; Docker's output is above", failure.Stage)
 	}
 	if failure.Step == 0 {
 		return err

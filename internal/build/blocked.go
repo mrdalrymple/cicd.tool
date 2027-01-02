@@ -52,6 +52,13 @@ func (e *MissingPackagesError) Error() string {
 }
 func (e *MissingPackagesError) Unwrap() error { return ErrDependencyUnavailable }
 
+// ImageBuildError is a stage image that could not be built. Its text has the
+// whole output of the build.
+type ImageBuildError struct{ Err error }
+
+func (e *ImageBuildError) Error() string { return "build container image: " + e.Err.Error() }
+func (e *ImageBuildError) Unwrap() error { return e.Err }
+
 // ClassifyBlocked returns the kind and subject of the error that blocked a build.
 func ClassifyBlocked(err error) (kind, subject string) {
 	var platform *PlatformUnsupportedError

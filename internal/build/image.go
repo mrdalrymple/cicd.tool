@@ -69,7 +69,7 @@ func (s *Service) ensureImage(ctx context.Context, docker ImageBuilder, repo Rep
 			imageRevisionLabel:   commit,
 		}, args, stageRun)
 		if err != nil {
-			return "", "Image not found; building " + image + ".", fmt.Errorf("build container image: %w", err)
+			return "", "Image not found; building " + image + ".", &ImageBuildError{Err: err}
 		}
 		detail = "Image not found; built " + image + "."
 	}
