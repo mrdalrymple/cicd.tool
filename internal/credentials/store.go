@@ -308,6 +308,20 @@ func (s *Store) Delete(ref string) error {
 	return s.writeDoc(doc)
 }
 
+// Remove deletes the store with all its values. Its key stays, because other
+// stores may use it.
+func (s *Store) Remove() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Remove(s.storePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove credential store: %w", err)
+	}
+	return nil
+}
+
+// Files are the store's own file and its key file, whether they exist or not.
+func (s *Store) Files() []string { return []string{s.storePath(), s.keyPath()} }
+
 // Refs lists the references that have a value. It reads no values and needs no key.
 func (s *Store) Refs() ([]string, error) {
 	s.mu.Lock()

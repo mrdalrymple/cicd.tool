@@ -118,6 +118,42 @@ func SaveLocal(workspace string) error {
 	return change(workspace, func(saved *Config) { saved.SavedLocal = true })
 }
 
+// LoadForFolders loads the workspace of builds without a control repo, and
+// creates it when there is none. It refuses any other workspace. Only the names
+// of Docker contexts are taken from the environment: what else is there is about
+// a server.
+func LoadForFolders(workspace string, lookup LookupEnv) (Config, error) {
+	isNew, err := NewWorkspace(workspace)
+	if err != nil {
+		return Config{}, err
+	}
+	if isNew {
+		if err := os.MkdirAll(workspace, 0o700); err != nil {
+			return Config{}, fmt.Errorf("create workspace %q: %w", workspace, err)
+		}
+		if err := change(workspace, func(saved *Config) { saved.SavedLocal, saved.FolderBuilds = true, true }); err != nil {
+			return Config{}, err
+		}
+	}
+	cfg, err := Load(workspace, "", func(key string) (string, bool) {
+		switch {
+		case key == product.EnvLocal:
+			return "true", true
+		case lookup != nil && (key == product.EnvDockerLinuxContext || key == product.EnvDockerWindowsContext):
+			return lookup(key)
+		}
+		return "", false
+	})
+	if err != nil {
+		return Config{}, err
+	}
+	if !cfg.FolderBuilds || cfg.ControlRepoConfigured() {
+		return Config{}, fmt.Errorf("%q is the workspace of a control repo, and a build without one would take over its package versions "+
+			"and clean up its history; name another folder with -w or %s, or leave both out to use your own", workspace, product.EnvBuildWorkspace)
+	}
+	return cfg, nil
+}
+
 // RememberControlRepo saves the control repo in use, its folder or otherwise
 // its URL, so that later commands find it. It leaves the file alone when that
 // names one already.

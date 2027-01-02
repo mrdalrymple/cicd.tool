@@ -137,3 +137,35 @@ func TestLocalSurvivesOtherSaves(t *testing.T) {
 		t.Fatalf("after saving: %+v, %v", cfg, err)
 	}
 }
+
+func TestLoadForFolders(t *testing.T) {
+	lookup := func(key string) (string, bool) {
+		value, ok := map[string]string{
+			product.EnvControlRepo: "control", product.EnvDatabaseURL: "postgres://x", product.EnvPackageStore: "elsewhere",
+			product.EnvExecutionBackend: ExecutionKubernetes, product.EnvLocal: "false", product.EnvDockerLinuxContext: "mine",
+		}[key]
+		return value, ok
+	}
+	workspace := filepath.Join(t.TempDir(), "new")
+	for range 2 { // new, then existing
+		cfg, err := LoadForFolders(workspace, lookup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.SavedLocal || !cfg.FolderBuilds || cfg.ControlRepo != "" || cfg.PackageStore != "" || cfg.Docker.Contexts["linux"] != "mine" {
+			t.Fatalf("config = %+v", cfg)
+		}
+	}
+	if err := change(workspace, func(saved *Config) { saved.ControlRepo = "control" }); err != nil {
+		t.Fatal(err)
+	}
+	server := t.TempDir()
+	if err := SaveLocal(server); err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range []string{workspace, server} {
+		if _, err := LoadForFolders(refused, lookup); err == nil || !strings.Contains(err.Error(), "workspace of a control repo") {
+			t.Errorf("%s: %v, want it refused", refused, err)
+		}
+	}
+}

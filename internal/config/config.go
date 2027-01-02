@@ -20,9 +20,12 @@ type Config struct {
 	// Local is local mode: run in this machine's Docker and write to nothing
 	// shared, whatever else is configured (see local.go). It is the effective
 	// value; SavedLocal is the one in config.yaml, which Save writes.
-	Local       bool   `yaml:"local,omitempty"`
-	SavedLocal  bool   `yaml:"-"`
-	ControlRepo string `yaml:"control_repo,omitempty"`
+	Local      bool `yaml:"local,omitempty"`
+	SavedLocal bool `yaml:"-"`
+	// FolderBuilds marks the workspace that builds without a control repo use.
+	// They only use one that has it, because they clean up after themselves.
+	FolderBuilds bool   `yaml:"folder_builds,omitempty"`
+	ControlRepo  string `yaml:"control_repo,omitempty"`
 	// ControlRepoURL is the control repo's remote, cloned to ControlRepoPath
 	// when there is no checkout there. It is the effective value: a flag or
 	// the environment overrides the one saved in config.yaml.
@@ -403,6 +406,7 @@ func Save(cfg Config) error {
 	}
 	data, err := yaml.Marshal(struct {
 		Local              bool                  `yaml:"local,omitempty"`
+		FolderBuilds       bool                  `yaml:"folder_builds,omitempty"`
 		ControlRepo        string                `yaml:"control_repo,omitempty"`
 		ControlRepoURL     string                `yaml:"control_repo_url,omitempty"`
 		BaseURL            string                `yaml:"base_url,omitempty"`
@@ -426,7 +430,7 @@ func Save(cfg Config) error {
 		Maintenance        MaintenanceConfig     `yaml:"maintenance,omitempty"`
 		Operational        OperationalConfig     `yaml:"operational,omitempty"`
 	}{
-		Local:       cfg.SavedLocal,
+		Local: cfg.SavedLocal, FolderBuilds: cfg.FolderBuilds,
 		ControlRepo: cfg.ControlRepo, ControlRepoURL: cfg.SavedControlRepoURL, BaseURL: cfg.BaseURL,
 		AuthTokenRef: cfg.AuthTokenRef,
 		DatabaseURL:  cfg.DatabaseURL, ArtifactBackend: cfg.ArtifactBackend,

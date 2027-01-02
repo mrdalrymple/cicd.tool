@@ -19,6 +19,9 @@ const (
 	PipelineFile = RepoDir + "/pipeline.yaml"
 	// ImagePrefix starts stage image names unless the control repo sets one.
 	ImagePrefix = Name
+	// FolderImagePrefix starts stage image names of builds without a control
+	// repo. It is another one, so that cleaning those up leaves others alone.
+	FolderImagePrefix = ImagePrefix + "-local"
 	// DockerService is the Windows service of the engine setup installs. It has
 	// its own name, pipe and data directory so it cannot collide with a "docker"
 	// service or Docker Desktop.
@@ -27,8 +30,10 @@ const (
 
 // Environment variables.
 const (
-	EnvWorkspace   = EnvPrefix + "WORKSPACE"
-	EnvControlRepo = EnvPrefix + "CONTROL_REPO"
+	EnvWorkspace = EnvPrefix + "WORKSPACE"
+	// EnvBuildWorkspace is the data folder of builds without a control repo.
+	EnvBuildWorkspace = EnvPrefix + "BUILD_WORKSPACE"
+	EnvControlRepo    = EnvPrefix + "CONTROL_REPO"
 	// EnvControlRepoURL is the control repo's remote, cloned when there is no
 	// checkout yet.
 	EnvControlRepoURL = EnvPrefix + "CONTROL_REPO_URL"
