@@ -54,7 +54,7 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 	case "validate":
 		return runValidate(args[1:], out)
 	case "run":
-		return runBuild(args[1:], workspace, in, out, lookup)
+		return runCommit(args[1:], workspace, in, out, lookup)
 	case "promote":
 		return runPromote(args[1:], workspace, out, lookup)
 	case "package":
@@ -103,16 +103,16 @@ func runValidate(args []string, out io.Writer) error {
 	return nil
 }
 
-// buildOptions is what the run command was asked to do.
-type buildOptions struct {
+// runOptions is what the run command was asked to do.
+type runOptions struct {
 	repositoryURL, ref          string
 	rebuild                     bool
 	rebuildReason               string
 	controlRepo, controlRepoURL string
 }
 
-func parseBuildOptions(args []string) (buildOptions, error) {
-	var options buildOptions
+func parseRunOptions(args []string) (runOptions, error) {
+	var options runOptions
 	var positional []string
 	for index := 0; index < len(args); index++ {
 		name, value, hasValue := strings.Cut(args[index], "=")
@@ -146,12 +146,12 @@ func parseBuildOptions(args []string) (buildOptions, error) {
 	return options, nil
 }
 
-func runBuild(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
+func runCommit(args []string, workspaceArg string, in io.Reader, out io.Writer, lookup config.LookupEnv) error {
 	if len(args) == 1 && isHelpArg(args[0]) {
-		printBuildUsage(out)
+		printRunUsage(out)
 		return nil
 	}
-	options, err := parseBuildOptions(args)
+	options, err := parseRunOptions(args)
 	if err != nil {
 		return err
 	}
@@ -808,7 +808,7 @@ Commands:
   serve        Start all services or the selected components; use '`+product.Name+` serve --help' for details`)
 }
 
-func printBuildUsage(out io.Writer) {
+func printRunUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
   `+product.Name+` -w <workspace> run <repository-url> <ref> [flags]
 
