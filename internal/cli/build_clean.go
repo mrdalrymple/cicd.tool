@@ -209,6 +209,11 @@ func cleanFolderBuilds(ctx context.Context, options buildOptions, workspace stri
 // caller has their locks.
 func (b *folderBuilds) clean(ctx context.Context, repositories, known []build.Repository, options buildOptions, in io.Reader, out io.Writer) error {
 	now := time.Now()
+	for _, repository := range repositories {
+		if err := b.service(repository, nil).CloseKilled(ctx, repository.ID); err != nil {
+			return err
+		}
+	}
 	// An image may be recorded as used at this very moment.
 	images, err := b.store.StageImagesUnusedSince(ctx, now.Add(time.Minute))
 	if err != nil {
@@ -306,7 +311,12 @@ func (b *folderBuilds) clean(ctx context.Context, repositories, known []build.Re
 	if err := b.indexPackages(ctx); err != nil {
 		return err
 	}
-	// The rest of the repositories stay known.
+	// The rest of the repositories stay known, also one that was first built while
+	// this waited for an answer.
+	known, err = b.store.Repositories(ctx)
+	if err != nil {
+		return err
+	}
 	var others []string
 	for _, repository := range known {
 		if !slices.ContainsFunc(repositories, func(gone build.Repository) bool { return gone.ID == repository.ID }) {
@@ -376,9 +386,6 @@ func (b *folderBuilds) vaults(repositories []build.Repository, all bool) ([]stri
 }
 
 func (b *folderBuilds) remove(ctx context.Context, plan doomed, cutoff time.Time, out io.Writer) error {
-	if err := b.service(plan.repository, nil).CloseKilled(ctx, plan.repository.ID); err != nil {
-		return err
-	}
 	for _, run := range plan.runs {
 		if err := b.store.DeleteRun(ctx, run.ID, b.artifacts()); err != nil {
 			return err

@@ -227,9 +227,13 @@ func TestALocalBuildEndsTheOneThatWasKilled(t *testing.T) {
 	dead := Run{ID: strings.Repeat("d", 32), Repository: f.repo.ID, Status: "running"}
 	other := Run{ID: strings.Repeat("e", 32), Repository: "git:2", Status: "running"}
 	f.store.runs = map[string]Run{dead.ID: dead, other.ID: other}
-	left := filepath.Join(f.service.Workspace, runDirectory(dead.ID)+"1")
-	if err := os.MkdirAll(left, 0o700); err != nil {
-		t.Fatal(err)
+	// Left by one that was killed before it had a run, too.
+	left := filepath.Join(f.service.Workspace, localDirectory(f.repo.ID)+"1")
+	others := filepath.Join(f.service.Workspace, localDirectory(other.Repository)+"1")
+	for _, folder := range []string{left, others} {
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := f.local(t, nil); err != nil {
 		t.Fatal(err)
@@ -242,5 +246,8 @@ func TestALocalBuildEndsTheOneThatWasKilled(t *testing.T) {
 	}
 	if _, err := os.Stat(left); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("its folder is still there: %v", err)
+	}
+	if _, err := os.Stat(others); err != nil {
+		t.Errorf("the folder of another repository's build is gone: %v", err)
 	}
 }

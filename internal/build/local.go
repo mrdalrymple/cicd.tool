@@ -103,9 +103,15 @@ func (s *Service) PrepareLocal(ctx context.Context, request LocalRequest) (_ *Lo
 	if err := s.CloseKilled(ctx, request.Repository.ID); err != nil {
 		return nil, err
 	}
+	// Known from here on, so that a cleanup finds what is left if this is killed.
+	repo := request.Repository
+	repo.UpdatedAt = s.now()
+	if err := s.Store.SaveRepository(ctx, repo); err != nil {
+		return nil, err
+	}
 	local := &LocalBuild{service: s, request: request}
 	local.prepared.local = &localSource{uncommitted: request.Uncommitted}
-	root, err := os.MkdirTemp(s.Workspace, runDirectory(request.RunID))
+	root, err := os.MkdirTemp(s.Workspace, localDirectory(request.Repository.ID))
 	if err != nil {
 		return nil, fmt.Errorf("create run workspace: %w", err)
 	}
@@ -141,9 +147,26 @@ func (s *Service) PrepareLocal(ctx context.Context, request LocalRequest) (_ *Lo
 
 func runDirectory(runID string) string { return "run-" + safeName(runID) + "-" }
 
-// CloseKilled ends the runs of a repository that are still marked as running.
+// localDirectory starts the name of the folder that a repository's local build
+// works in. There is one such build at a time.
+func localDirectory(repositoryID string) string { return "run-" + safeName(repositoryID) + "-" }
+
+// CloseKilled ends the runs of a repository that are still marked as running, and
+// removes what its local builds worked in, also those that had no run yet.
 // The caller makes sure that no build of it runs, so what ran them is gone.
 func (s *Service) CloseKilled(ctx context.Context, repositoryID string) error {
+	entries, err := os.ReadDir(s.Workspace)
+	if err != nil {
+		return fmt.Errorf("find what killed builds left: %w", err)
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), localDirectory(repositoryID)) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(s.Workspace, entry.Name())); err != nil {
+			return fmt.Errorf("remove what a killed build left: %w", err)
+		}
+	}
 	runs, err := s.Store.Runs(ctx, "")
 	if err != nil {
 		return err
@@ -151,15 +174,6 @@ func (s *Service) CloseKilled(ctx context.Context, repositoryID string) error {
 	for _, run := range runs {
 		if run.Repository != repositoryID || run.Status != "running" {
 			continue
-		}
-		left, err := filepath.Glob(filepath.Join(s.Workspace, runDirectory(run.ID)+"*"))
-		if err != nil {
-			return fmt.Errorf("find what run %s left: %w", run.ID, err)
-		}
-		for _, directory := range left {
-			if err := os.RemoveAll(directory); err != nil {
-				return fmt.Errorf("remove what run %s left: %w", run.ID, err)
-			}
 		}
 		if _, _, err := s.Store.CloseRun(ctx, run.ID, false, s.now()); err != nil {
 			return err
@@ -337,10 +351,6 @@ func (l *LocalBuild) Run(ctx context.Context) (Run, error) {
 		run.Version = l.Version.String()
 	}
 	repo := request.Repository
-	repo.UpdatedAt = run.StartedAt
-	if err := s.Store.SaveRepository(ctx, repo); err != nil {
-		return Run{}, err
-	}
 	// It has no identity, because nothing says what its files were. So it reuses no
 	// other build, and no other build reuses it.
 	if err := s.Store.SaveRun(ctx, run); err != nil {

@@ -90,8 +90,9 @@ func findFolder(ctx context.Context, path string) (*Folder, error) {
 	return f, nil
 }
 
-// identity says which repository this is. Clones of one repository are the same
-// one, however its address is spelled.
+// identity says which repository this is. Clones with the same remote are the
+// same one. Its HTTPS and SSH addresses are not: nothing says that they lead to
+// one repository.
 func (f *Folder) identity(ctx context.Context) (build.Repository, error) {
 	listed, err := f.output(ctx, f.Top, "remote")
 	if err != nil {

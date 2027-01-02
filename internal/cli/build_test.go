@@ -434,6 +434,32 @@ func realFolder(t *testing.T, path string) string {
 	return real
 }
 
+func TestBuildAfterTheRemoteChanged(t *testing.T) {
+	t.Parallel()
+	p := newFolderProject(t, filepath.Join(t.TempDir(), "data"), libraryPipeline)
+	if text, err := p.build(t); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	const remote = "https://example.com/acme/lib"
+	git(t, p.top, "remote", "add", "origin", remote)
+	ran := len(p.docker.ran)
+	_, err := p.build(t)
+	if err == nil {
+		t.Fatal("a package of another repository was replaced")
+	}
+	wantText(t, "the error", err.Error(), "acme/lib was made by", "project", p.workspace, "package transfer acme/lib", remote)
+	if len(p.docker.ran) != ran {
+		t.Error("steps ran before the package's owner was checked")
+	}
+	// The command that it names works.
+	if text, err := runLocal(t, nil, "-w", p.workspace, "package", "transfer", "acme/lib", remote); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if text, err := p.build(t); err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+}
+
 func TestBuildFindsThePipeline(t *testing.T) {
 	t.Parallel()
 	workspace := filepath.Join(t.TempDir(), "data")

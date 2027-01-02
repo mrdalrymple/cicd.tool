@@ -430,6 +430,9 @@ func buildFolder(ctx context.Context, options buildOptions, workspace string, in
 	if err != nil {
 		return explainPlan(err, show, local)
 	}
+	if err := builds.checkOwner(ctx, folder.Repository, local.Packages); err != nil {
+		return err
+	}
 	if options.ask {
 		if err := askForCredentials(ctx, personal, local.Stages, builds.cfg.Workspace, in, out, show); err != nil {
 			return err
@@ -537,6 +540,28 @@ func buildFolder(ctx context.Context, options buildOptions, workspace string, in
 		fmt.Fprintf(out, "Warning: old builds were not cleaned up: %v\n", err)
 	}
 	return buildErr
+}
+
+// checkOwner fails when another repository made a package that this build would
+// make. A repository is another one after its remote has changed.
+func (b *folderBuilds) checkOwner(ctx context.Context, repository build.Repository, made []build.LocalPackage) error {
+	for _, pkg := range made {
+		if pkg.NotMade != "" {
+			continue
+		}
+		stored, err := b.packages.Summarize(ctx, pkg.Name)
+		if errors.Is(err, packagestore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if stored.Owner != packagestore.RepositoryIdentity(repository.URL) {
+			return fmt.Errorf("package %s was made by %s. If that is this repository under an earlier address, take the package over, then build again:\n  %s -w \"%s\" package transfer %s \"%s\"",
+				pkg.Name, stored.Owner, product.Name, b.cfg.Workspace, pkg.Name, repository.URL)
+		}
+	}
+	return nil
 }
 
 func counted(count int, what string) string {
