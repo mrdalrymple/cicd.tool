@@ -274,7 +274,10 @@ func (s *Service) buildImage(ctx context.Context, docker ImageBuilder, contextDi
 	defer live.close()
 	stageRun.appendLog(phase, args.String())
 	_, _ = io.WriteString(live, args.String())
-	output, err := docker.Build(ctx, contextDir, dockerfile, image, labels, args.All(), live)
+	s.progress().ImageBuilding(image)
+	shown := outputLines(s.progress())
+	output, err := docker.Build(ctx, contextDir, dockerfile, image, labels, args.All(), io.MultiWriter(live, shown))
+	shown.close()
 	stageRun.appendLog(phase, output)
 	return err
 }

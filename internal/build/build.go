@@ -513,6 +513,9 @@ type Service struct {
 	ImageUses ImageUseRecorder
 	// LiveLogs is optional; without it output appears when its phase ends.
 	LiveLogs *LiveLogs
+	// Progress is optional. With it, a stage's steps are announced, and the log
+	// has each step's command before its output.
+	Progress Progress
 	Now      func() time.Time
 }
 
@@ -1237,6 +1240,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 				return fmt.Errorf("record stage %q start: %w", name, err)
 			}
 		}
+		s.progress().StageStarted(name)
 		var outputHash, stagePath, containerID string
 		var stageErr error
 		if stage.Sign != nil {
@@ -1258,6 +1262,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 		if err := s.Store.SaveStage(record, stageRun); err != nil {
 			return fmt.Errorf("record stage %q result: %w", name, err)
 		}
+		s.progress().StageFinished(stageRun)
 		s.releaseDetached(&stageRun, stage.Platform, containerID)
 		if stageErr != nil {
 			for offset, skippedName := range order[position+1:] {
@@ -1274,6 +1279,7 @@ func (s *Service) execute(ctx context.Context, repo Repository, prepared prepare
 				if err := s.Store.SaveStage(record, skipped); err != nil {
 					return fmt.Errorf("stage %q failed: %v; record skipped stage %q: %w", name, stageErr, skippedName, err)
 				}
+				s.progress().StageSkipped(skippedName, skipped.Error)
 			}
 			return fmt.Errorf("stage %q: %w", name, locateFailure(stageErr, &stageRun))
 		}
@@ -1574,6 +1580,9 @@ func (s *Service) setUpStage(ctx context.Context, root, checkout string, repo Re
 				if err := transferPackage(ctx, prepared, name, alias, inbox, stageRun); err != nil {
 					return "", err
 				}
+				entry := prepared.dependencies[name]
+				s.progress().InboxFilled(InboxItem{Alias: alias, Package: entry.Package,
+					Version: prepared.spec.Dependencies[name].Version, Digest: entry.Digest})
 				continue
 			}
 			upstream, exists := outputs[dependency]
@@ -1591,6 +1600,7 @@ func (s *Service) setUpStage(ctx context.Context, root, checkout string, repo Re
 				return "", fmt.Errorf("list inbox %q: %w", alias, err)
 			}
 			stageRun.appendLog("inbox_transfer", fmt.Sprintf("%s (from stage %s):\n%s", alias, dependency, listing))
+			s.progress().InboxFilled(InboxItem{Alias: alias, Stage: dependency})
 		}
 		return "Placed declared inbox artifacts in the read-only inbox.", nil
 	}); err != nil {
@@ -1621,21 +1631,37 @@ func (s *Service) runStageSteps(ctx context.Context, containerID string, stage p
 		}
 		live := s.LiveLogs.open(stageRun.RunID, stageRun.Name, "stage_run")
 		defer func() { live.end(stageRun.left(ctx)) }()
-		for _, command := range commands {
-			stageRun.appendLog("stage_run", "$ "+command)
-			_, _ = io.WriteString(live, "$ "+command+"\n")
+		announce := s.Progress != nil
+		var shown io.Writer = live
+		follower := &stepFollower{commands: commands, started: s.progress().StepStarted, output: s.progress().Output}
+		if announce {
+			shown = io.MultiWriter(live, follower)
+		} else {
+			for _, command := range commands {
+				stageRun.appendLog("stage_run", "$ "+command)
+				_, _ = io.WriteString(live, "$ "+command+"\n")
+			}
 		}
-		steps := maskTo(live, stageEnv)
+		steps := maskTo(shown, stageEnv)
 		var output string
 		var err error
 		if taken != nil {
 			output, err = s.followTaken(ctx, stage.Platform, containerID, steps)
 		} else {
-			output, err = s.runSteps(ctx, s.dockerForPlatform(stage.Platform), prepared, stageRun, stage.Platform, containerID, stageScript(stage.Platform, commands), stageEnv, steps)
+			output, err = s.runSteps(ctx, s.dockerForPlatform(stage.Platform), prepared, stageRun, stage.Platform, containerID, stageScript(stage.Platform, commands, announce), stageEnv, steps)
 		}
+		follower.close()
 		// Best effort: hide the injected values wherever the step output or an
 		// error could carry them. Transformed values are not caught.
 		output, step, status, stepFailed := stepResult(maskValues(output, stageEnv))
+		if announce {
+			output = logBySteps(output, commands)
+			if !stepFailed {
+				// Windows scripts do not say which step failed, but the last one
+				// that was announced is the one that ended the script.
+				step, status, stepFailed = follower.failed(err)
+			}
+		}
 		stageRun.appendLog("stage_run", output)
 		if err != nil {
 			masked := maskedError{message: "execute container: " + maskValues(err.Error(), stageEnv), err: err}
@@ -1702,11 +1728,12 @@ func (s *Service) stashOutputs(ctx context.Context, stageDocker Docker, containe
 		if err != nil {
 			return "", fmt.Errorf("store stage outputs: %w", err)
 		}
-		listing, err := listFiles(outputRoot)
+		files, err := filesUnder(outputRoot)
 		if err != nil {
 			return "", fmt.Errorf("list stage outputs: %w", err)
 		}
-		stageRun.appendLog("output_stashing", listing)
+		stageRun.appendLog("output_stashing", describeFiles(files))
+		s.progress().OutboxKept(files)
 		if !stageRun.detached {
 			if err := stageDocker.Remove(ctx, containerID); err != nil {
 				return "", fmt.Errorf("remove stage container: %w", err)
@@ -1815,6 +1842,7 @@ func (s *Service) runStagePhase(ctx context.Context, stage *StageRun, name strin
 	if err := s.Store.SaveStage(ctx, *stage); err != nil {
 		return fmt.Errorf("record %s phase start: %w", name, err)
 	}
+	s.progress().PhaseStarted(name)
 	detail, phaseErr := execute()
 	if stage.left(ctx) {
 		return ErrLeftRunning
@@ -1829,6 +1857,7 @@ func (s *Service) runStagePhase(ctx context.Context, stage *StageRun, name strin
 	if err := s.Store.SaveStage(context.WithoutCancel(ctx), *stage); err != nil {
 		return errors.Join(phaseErr, fmt.Errorf("record %s phase result: %w", name, err))
 	}
+	s.progress().PhaseFinished(*phase)
 	if phaseErr != nil {
 		return fmt.Errorf("%s: %w", strings.ReplaceAll(name, "_", " "), phaseErr)
 	}

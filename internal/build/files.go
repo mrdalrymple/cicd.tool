@@ -95,9 +95,9 @@ func copyPath(source, destination string) error {
 	return closeErr
 }
 
-// listFiles describes the files under root, one "path (size)" line each.
-func listFiles(root string) (string, error) {
-	var listing strings.Builder
+// filesUnder returns the files under root, in order of their paths.
+func filesUnder(root string) ([]OutputFile, error) {
+	var files []OutputFile
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -110,16 +110,30 @@ func listFiles(root string) (string, error) {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(&listing, "  %s (%d bytes)\n", filepath.ToSlash(rel), info.Size())
+		files = append(files, OutputFile{Path: filepath.ToSlash(rel), Size: info.Size()})
 		return nil
 	})
+	return files, err
+}
+
+// listFiles describes the files under root, one "path (size)" line each.
+func listFiles(root string) (string, error) {
+	files, err := filesUnder(root)
 	if err != nil {
 		return "", err
 	}
-	if listing.Len() == 0 {
-		return "  (no files)", nil
+	return describeFiles(files), nil
+}
+
+func describeFiles(files []OutputFile) string {
+	if len(files) == 0 {
+		return "  (no files)"
 	}
-	return listing.String(), nil
+	var listing strings.Builder
+	for _, file := range files {
+		fmt.Fprintf(&listing, "  %s (%d bytes)\n", file.Path, file.Size)
+	}
+	return listing.String()
 }
 
 // hashImageInput identifies an image by the Dockerfile's contents and the

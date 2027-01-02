@@ -13,7 +13,7 @@ func TestStageScriptReportsTheFailedStep(t *testing.T) {
 		t.Skip("no sh to run the script")
 	}
 	run := func(commands ...string) (string, error) {
-		output, err := exec.Command(sh, "-ec", stageScript("linux/amd64", commands)).CombinedOutput()
+		output, err := exec.Command(sh, "-ec", stageScript("linux/amd64", commands, false)).CombinedOutput()
 		return string(output), err
 	}
 	output, err := run("echo one", "echo two; exit 3", "echo three")

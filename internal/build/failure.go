@@ -208,16 +208,35 @@ const stepVariable = "__" + product.EnvPrefix + "STEP"
 // removes. The script runs under `sh -e`, so the first failing step ends it. A
 // step that sets its own EXIT trap replaces the marker, and its failure is then
 // not located. Windows stages run the steps as they are.
-func stageScript(platform string, commands []string) string {
+//
+// With announce, the script also prints a marker before each step, which a
+// stepFollower reads. On Linux it then has one output stream, because lines that
+// arrive on two can arrive in another order.
+func stageScript(platform string, commands []string, announce bool) string {
 	if strings.HasPrefix(platform, "windows/") {
-		return strings.Join(commands, "\n")
+		if !announce {
+			return strings.Join(commands, "\n")
+		}
+		var script strings.Builder
+		for index, command := range commands {
+			script.WriteString(announceStep(platform, index+1) + "\n" + command + "\n")
+		}
+		return script.String()
 	}
 	var script strings.Builder
 	status := stepVariable + "_STATUS"
-	fmt.Fprintf(&script, "trap '%s=$?; if [ \"$%s\" -ne 0 ]; then printf \"\\n%s %%s %%s\\n\" \"${%s:-0}\" \"$%s\"; fi' EXIT\n",
+	fmt.Fprintf(&script, "trap '%s=$?; if [ \"$%s\" -ne 0 ]; then printf \"\\n%s %%s %%s\\n\" \"${%s:-0}\" \"$%s\"; fi' EXIT",
 		status, status, stepMarker, stepVariable, status)
+	if announce {
+		script.WriteString("; exec 2>&1")
+	}
+	script.WriteByte('\n')
 	for index, command := range commands {
-		fmt.Fprintf(&script, "%s=%d\n%s\n", stepVariable, index+1, command)
+		fmt.Fprintf(&script, "%s=%d", stepVariable, index+1)
+		if announce {
+			script.WriteString("; " + announceStep(platform, index+1))
+		}
+		fmt.Fprintf(&script, "\n%s\n", command)
 	}
 	return script.String()
 }
