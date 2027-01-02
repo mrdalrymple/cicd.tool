@@ -5,6 +5,7 @@ Running, serving, and administering the CI/CD tool. For the shortest path to a f
 ## Contents
 
 - [Develop locally on Windows](#develop-locally-on-windows)
+- [Build a folder](#build-a-folder)
 - [Local mode](#local-mode)
 - [Control repo](#control-repo)
 - [Who owns which setting](#who-owns-which-setting)
@@ -54,6 +55,39 @@ kubernetes:
 Then set the registry login in that workspace, if the control repo names one: `.\dev.ps1 -Kubernetes secret set internal/registry-push/username`, and the same for `password`. This needs the control repo's checkout: if `.dev\control` is not there yet, run `.\dev.ps1 -Kubernetes serve` first, which asks for a remote to clone. Do not edit it by hand: the app manages it, and reports a dirty or divergent checkout rather than overwriting it.
 
 Outside the dev wrappers, set `CICD_WORKSPACE` to omit the workspace argument and `CICD_CONTROL_REPO` to select the control repo. Explicit command-line values take precedence.
+
+## Build a folder
+
+`cicd build [folder]` builds the Git repository that you are in, or that the folder is in, with this machine's Docker. It needs no control repo, server or workspace. Use `cicd run` instead to build a commit of a repository that a control repo lists.
+
+```text
+cicd build                          # the repository you are in
+cicd build ../service --stage test  # one stage, and the stages it needs
+cicd build -f ci/nightly.yaml       # another pipeline file
+cicd build -o out                   # also copy the packages and outputs to a folder
+cicd build --ask                    # type in the credentials that stages need
+cicd build -q                       # show steps' output only when a stage fails
+cicd build list                     # recent builds of this repository
+cicd build clean                    # remove them
+```
+
+**What is built.** Your files as they are, with uncommitted changes and new files, but without those that Git ignores. The stages get a copy, so your folder does not change. The repository needs at least one commit. Nested repositories and submodules are left out. On Windows, files keep the line endings that they have in your folder.
+
+**The pipeline** is `.cicd/pipeline.yaml` in the folder or its nearest parent, up to the top of the repository. Paths in it count from the top of the repository, also with `-f`.
+
+**What is skipped.** Some stages cannot run here: signing stages, because certificates are defined in a control repo; stages for a platform that no Docker engine on this machine has; and stages with a missing credential. They and the stages that need them are skipped with the reason, and a package that needs one is not made. The build still succeeds if everything else did. It fails if no stage can run.
+
+**Packages** stay on this machine, where other repositories can use them: build the library first, then the application. A package that was never built here stops the build before any stage runs. The version is that of the commit that your files are based on, or `<version>.0` if you changed the version file, and the full version ends in `.local`. Each build moves the version to what it made, so `1.4.2.7` is always your latest build of it.
+
+**Credentials.** A stage that asks for `team/npm-token` gets it from `CICD_CRED_TEAM_NPM_TOKEN`, or for a login from that name with `_USERNAME` and `_PASSWORD` after it. Otherwise it gets the value that `--ask` saved. `--ask` asks for everything the stages need before they start, and Enter keeps a saved value. Values are encrypted and belong to one repository. They are not saved in a folder from which Git could commit them; the error then says what to add to `.gitignore`. A stage always receives a credential under its default variable name (`NPM_TOKEN` here). If your control repo sets another name with `env`, `build` does not know it.
+
+**Where things are kept.** In one folder for all your repositories: `%LOCALAPPDATA%\cicd` on Windows, `~/Library/Application Support/cicd` on macOS, and `$XDG_DATA_HOME/cicd` or `~/.local/share/cicd` on Linux. `-w` or `CICD_BUILD_WORKSPACE` names another one. `CICD_WORKSPACE` is not used, and the workspace of a control repo is refused. Each build's log is `artifacts/<run>/build.log`, and its path is the last thing the build prints. Docker contexts can be set in `config.yaml` there, as in [Docker contexts](#docker-contexts).
+
+**Cleanup.** The newest 10 builds of each repository are kept. After a build, older ones are removed with their logs and outputs, as are packages that no version points to and no kept build used, and stage images that no build used for 30 days (`docker.unused_image_days`). With a version file, each commit has a version of its own, which keeps its package until `build clean`. `cicd build clean` removes everything of this repository after asking, except saved credentials, which need `--credentials` (or `--creds`). `--all` does it for all repositories, and `--yes` does not ask.
+
+**Stopping.** Ctrl+C, or closing the terminal, stops the build and removes its container. If the command is killed, its container goes on until its step ends; remove it with `docker rm -f`. The next build cleans up the rest.
+
+`-o` takes a new or empty folder, or one that an earlier build filled, in which it replaces `packages` and `stages`. It puts a `.gitignore` there, so the results are neither committed nor part of the next build. A build that fails leaves the folder as it was.
 
 ## Local mode
 

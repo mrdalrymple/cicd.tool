@@ -247,7 +247,7 @@ func (b *folderBuilds) clean(ctx context.Context, repositories, known []build.Re
 		if len(plans) == 0 {
 			fmt.Fprintf(out, "This removes from %s:\n", b.cfg.Workspace)
 		}
-		fmt.Fprintf(out, "  %s\n    %s with their logs and outputs\n", repository.FullName, counted(len(plan.runs), "build"))
+		fmt.Fprintf(out, "  %s\n    %s, with logs and outputs\n", repository.FullName, counted(len(plan.runs), "build"))
 		for _, pkg := range plan.packages {
 			var users []string
 			for _, entry := range pkg.Entries {

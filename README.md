@@ -16,7 +16,18 @@ Download the executable for your platform from the project's GitHub releases, or
 .\build.ps1
 ```
 
-If Docker is not set up yet, or you want to build Linux and Windows stages together, see [Docker setup](#docker-setup) first. Choose a folder for local data (the workspace) and set `CICD_WORKSPACE` to it once, so later commands can omit it. Then, with the executable (`.\.dev\bin\cicd.exe` after building; called `cicd` below), start the server with your **control repo**, the Git repository that lists what to build:
+If Docker is not set up yet, or you want to build Linux and Windows stages together, see [Docker setup](#docker-setup) first.
+
+**Build the repository you are in.** With the executable (`.\.dev\bin\cicd.exe` after building; called `cicd` below), this needs no server, control repo or other setup:
+
+```text
+cd C:\src\my-app
+cicd build
+```
+
+It runs the stages of `.cicd/pipeline.yaml` in your Docker, on your files as they are, uncommitted changes included, and shows each stage's inbox, steps and outbox. `cicd build -o out` also copies the results to a folder. See [Build a folder](docs/operations.md#build-a-folder).
+
+**Run a server** for all your repositories. Choose a folder for local data (the workspace) and set `CICD_WORKSPACE` to it once, so later commands can omit it. Then start the server with your **control repo**, the Git repository that lists what to build:
 
 ```text
 $env:CICD_WORKSPACE = "C:\cicd-data"
