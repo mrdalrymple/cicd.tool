@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"app/internal/packagestore"
 	"app/internal/pipeline"
 	"app/internal/version"
 )
@@ -101,7 +100,7 @@ func (s *Service) PrepareLocal(ctx context.Context, request LocalRequest) (_ *Lo
 	if !validCommit(request.Commit) {
 		return nil, fmt.Errorf("commit must be a full 40- or 64-character hexadecimal SHA")
 	}
-	if err := s.closeKilled(ctx, request.Repository.ID); err != nil {
+	if err := s.CloseKilled(ctx, request.Repository.ID); err != nil {
 		return nil, err
 	}
 	local := &LocalBuild{service: s, request: request}
@@ -142,9 +141,9 @@ func (s *Service) PrepareLocal(ctx context.Context, request LocalRequest) (_ *Lo
 
 func runDirectory(runID string) string { return "run-" + safeName(runID) + "-" }
 
-// closeKilled ends the runs of a repository that are still marked as running.
-// The caller's build is the only one, so what ran them is gone.
-func (s *Service) closeKilled(ctx context.Context, repositoryID string) error {
+// CloseKilled ends the runs of a repository that are still marked as running.
+// The caller makes sure that no build of it runs, so what ran them is gone.
+func (s *Service) CloseKilled(ctx context.Context, repositoryID string) error {
 	runs, err := s.Store.Runs(ctx, "")
 	if err != nil {
 		return err
@@ -364,16 +363,14 @@ func (l *LocalBuild) Run(ctx context.Context) (Run, error) {
 	return run, err
 }
 
+// StageOutput is the folder that holds the outputs of a stage that ran.
+func (l *LocalBuild) StageOutput(ctx context.Context, stage StageRun) (path string, kept bool, err error) {
+	return l.service.Artifacts.Stored(ctx, stageOutputKey(stage.RunID, stage.Name), stage.OutputHash)
+}
+
 // Close removes the copy of the files.
 func (l *LocalBuild) Close() error {
 	err := l.prepared.remove()
 	l.prepared.root = ""
 	return err
 }
-
-// LocalOutput is where the outputs of one stage of a run are kept.
-func (s *Service) LocalOutput(ctx context.Context, stage StageRun) (path string, kept bool, err error) {
-	return s.Artifacts.Stored(ctx, stageOutputKey(stage.RunID, stage.Name), stage.OutputHash)
-}
-
-var _ PackageStore = packagestore.Local{}

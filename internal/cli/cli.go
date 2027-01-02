@@ -53,6 +53,8 @@ func Run(args []string, in io.Reader, out io.Writer, lookup config.LookupEnv) er
 	switch args[0] {
 	case "validate":
 		return runValidate(args[1:], out)
+	case "build":
+		return runBuild(args[1:], workspace, in, out, lookup)
 	case "run":
 		return runCommit(args[1:], workspace, in, out, lookup)
 	case "promote":
@@ -770,6 +772,8 @@ func printUsage(out io.Writer) {
 	fmt.Fprintln(out, `Usage:
   `+product.Name+` version
   `+product.Name+` validate <pipeline.yaml>
+  `+product.Name+` build [folder] [flags]
+  `+product.Name+` build <list|clean> [folder]
   `+product.Name+` -w <workspace> setup docker [flags]
   `+product.Name+` [-w <workspace>] status [category]
   `+product.Name+` -w <workspace> run <repository-url> <ref> [flags]
@@ -781,8 +785,9 @@ func printUsage(out io.Writer) {
   `+product.Name+` -w <workspace> reliability clear [--before DATE] [--repository URL]
   `+product.Name+` -w <workspace> serve [components...] [flags]
 
-Every command that uses a workspace takes it as -w/--workspace <path>, or from
-`+product.EnvWorkspace+` when the option is omitted.
+'build' needs no setup, server or control repo. Every other command that uses a
+workspace takes it as -w/--workspace <path>, or from `+product.EnvWorkspace+` when the
+option is omitted.
 
 --local (or `+product.EnvLocal+`=true) is local mode: whatever the control repo says,
 stages run in this machine's Docker and nothing is written to shared systems. A
@@ -795,6 +800,8 @@ the control repo, under repositories in `+controlrepo.RegistryPath+`.
 Commands:
   version      Print the program's version and the commit it was built from
   validate     Validate pipeline stage dependencies and print one possible order
+  build        Build the repository you are in, with your uncommitted changes, in this
+               machine's Docker; '`+product.Name+` build --help' lists its flags
   setup        One-time machine setup; '`+product.Name+` setup' lists the topics
   status       Read-only report of what was detected and whether it is ready; '`+product.Name+` status --help' lists the categories
   run          Build a branch, tag, HEAD, or commit of a repository that the control

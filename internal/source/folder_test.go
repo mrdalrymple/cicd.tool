@@ -195,6 +195,14 @@ func TestInsideAndIgnored(t *testing.T) {
 			t.Errorf("%s is inside as %q (%v)", path, name, err)
 		}
 	}
+	top2, names, err := Unignored(t.Context(), top, filepath.Join(top, "data", "key"), filepath.Join(top, "other", "key"))
+	if err != nil || top2 != folder.Top || !slices.Equal(names, []string{"other/key"}) {
+		t.Errorf("unignored = %q in %q, %v", names, top2, err)
+	}
+	outside := t.TempDir()
+	if top, names, err := Unignored(t.Context(), outside, filepath.Join(outside, "key")); err != nil || top != "" || names != nil {
+		t.Errorf("unignored outside a repository = %q in %q, %v", names, top, err)
+	}
 	for name, want := range map[string]bool{"data/key": true, "other/key": false} {
 		if ignored, err := folder.Ignored(t.Context(), name); err != nil || ignored != want {
 			t.Errorf("%s ignored = %v, %v; want %v", name, ignored, err, want)

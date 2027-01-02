@@ -35,7 +35,8 @@ func PersonalVariable(name string) (string, error) {
 func savedRef(name, field string) string { return name + "/" + field }
 
 // Find says what a credential is, and whether any of it comes from the
-// environment. The error is ErrNotSet when there is no such credential.
+// environment. The error is ErrNotSet when there is no such credential, or only
+// half of a login.
 func (p Personal) Find(name string) (kind Type, fromEnvironment bool, err error) {
 	variable, err := PersonalVariable(name)
 	if err != nil {
@@ -64,7 +65,7 @@ func (p Personal) Find(name string) (kind Type, fromEnvironment bool, err error)
 	}
 	for _, field := range []string{FieldUsername, FieldPassword} {
 		if !inEnvironment(field) && !isSaved(field) {
-			return "", false, fmt.Errorf("credential %s has no %s, only the other half of its login: %w", name, field, ErrNotSet)
+			return "", fromEnvironment, fmt.Errorf("credential %s has no %s, only the other half of its login: %w", name, field, ErrNotSet)
 		}
 	}
 	return TypeBasic, fromEnvironment, nil

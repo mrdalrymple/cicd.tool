@@ -48,8 +48,27 @@ var _ build.WorkingTree = (*Folder)(nil)
 var repositoryVariables = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR",
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"}
 
-// OpenFolder finds the repository that a folder is in.
+var errNoRepository = errors.New("not in a Git repository")
+
+// OpenFolder opens the repository that a folder is in.
 func OpenFolder(ctx context.Context, path string) (*Folder, error) {
+	f, err := findFolder(ctx, path)
+	if errors.Is(err, errNoRepository) {
+		return nil, fmt.Errorf("%w; run 'git init' at the top of the project and commit its files", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	commit, err := f.output(ctx, f.Top, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if f.Commit = strings.TrimSpace(commit); err != nil || f.Commit == "" {
+		return nil, fmt.Errorf("the repository %q has no commit yet; commit its files first", f.Top)
+	}
+	f.Repository, err = f.identity(ctx)
+	return f, err
+}
+
+// findFolder finds the top of the repository that a folder is in.
+func findFolder(ctx context.Context, path string) (*Folder, error) {
 	if info, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("open folder %q: %w", path, err)
 	} else if !info.IsDir() {
@@ -63,17 +82,12 @@ func OpenFolder(ctx context.Context, path string) (*Folder, error) {
 	top, err := f.output(ctx, path, "rev-parse", "--show-toplevel")
 	if err != nil {
 		if strings.Contains(err.Error(), "not a git repository") {
-			return nil, fmt.Errorf("%q is not in a Git repository; run 'git init' at the top of the project and commit its files", path)
+			return nil, fmt.Errorf("%q is %w", path, errNoRepository)
 		}
 		return nil, fmt.Errorf("find the repository of %q: %w", path, err)
 	}
 	f.Top = filepath.Clean(filepath.FromSlash(strings.TrimRight(top, "\r\n")))
-	commit, err := f.output(ctx, f.Top, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-	if f.Commit = strings.TrimSpace(commit); err != nil || f.Commit == "" {
-		return nil, fmt.Errorf("the repository %q has no commit yet; commit its files first", f.Top)
-	}
-	f.Repository, err = f.identity(ctx)
-	return f, err
+	return f, nil
 }
 
 // identity says which repository this is. Clones of one repository are the same
@@ -198,6 +212,34 @@ func realPath(path string) (string, error) {
 		rest = filepath.Join(filepath.Base(current), rest)
 		current = parent
 	}
+}
+
+// Unignored finds the repository that a folder is in, if any, and returns which
+// of the files in that folder Git would offer to add. The names are paths from
+// the top of the repository.
+func Unignored(ctx context.Context, folder string, files ...string) (top string, names []string, err error) {
+	f, err := findFolder(ctx, folder)
+	if errors.Is(err, errNoRepository) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	for _, file := range files {
+		name, inside, err := f.Inside(file)
+		if err != nil {
+			return "", nil, err
+		}
+		if !inside {
+			continue
+		}
+		if ignored, err := f.Ignored(ctx, name); err != nil {
+			return "", nil, err
+		} else if !ignored {
+			names = append(names, name)
+		}
+	}
+	return f.Top, names, nil
 }
 
 // Ignored reports whether Git ignores a path in the repository.

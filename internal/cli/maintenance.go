@@ -173,14 +173,27 @@ func (m maintenance) stageImages(ctx context.Context, now time.Time) (string, er
 	if err != nil {
 		return "", err
 	}
+	removed, waiting, unavailable, err := removeStageImages(ctx, m.store, m.images, unused, cutoff)
+	done := fmt.Sprintf("removed %d stage images unused for more than %d days.", removed, days)
+	if waiting > 0 {
+		done += fmt.Sprintf(" Left %d for later, because their Docker engine is not available here: %v", waiting, unavailable)
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s %w", done, err)
+	}
+	return done, nil
+}
+
+// removeStageImages removes those of the images that no build has used since
+// cutoff. It leaves the images of an engine that is not running, and says how
+// many those are and why.
+func removeStageImages(ctx context.Context, store *localdata.Store, docker stageImageEngine, images []localdata.StageImage, cutoff time.Time) (removed, waiting int, unavailable, err error) {
 	engines := map[string]error{}
-	removed, waiting := 0, 0
-	var unavailable error
 	var failures []error
-	for _, image := range unused {
+	for _, image := range images {
 		engineErr, checked := engines[image.Platform]
 		if !checked {
-			engineErr = m.images.EngineRunning(ctx, image.Platform)
+			engineErr = docker.EngineRunning(ctx, image.Platform)
 			engines[image.Platform] = engineErr
 		}
 		if engineErr != nil {
@@ -188,7 +201,7 @@ func (m maintenance) stageImages(ctx context.Context, now time.Time) (string, er
 			unavailable = engineErr
 			continue
 		}
-		forgotten, err := m.store.ForgetStageImage(ctx, image.Reference, cutoff)
+		forgotten, err := store.ForgetStageImage(ctx, image.Reference, cutoff)
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -196,24 +209,17 @@ func (m maintenance) stageImages(ctx context.Context, now time.Time) (string, er
 		if !forgotten {
 			continue // a build has just used it
 		}
-		done, err := m.images.RemoveImage(ctx, image.Platform, image.Reference)
+		done, err := docker.RemoveImage(ctx, image.Platform, image.Reference)
 		if err != nil {
 			// Put the record back, so the next cleanup tries again.
-			failures = append(failures, err, m.store.RecordImageUse(ctx, image.Reference, image.Platform, image.LastUsed))
+			failures = append(failures, err, store.RecordImageUse(ctx, image.Reference, image.Platform, image.LastUsed))
 			continue
 		}
 		if done {
 			removed++
 		}
 	}
-	done := fmt.Sprintf("removed %d stage images unused for more than %d days.", removed, days)
-	if waiting > 0 {
-		done += fmt.Sprintf(" Left %d for later, because their Docker engine is not available here: %v", waiting, unavailable)
-	}
-	if err := errors.Join(failures...); err != nil {
-		return "", fmt.Errorf("%s %w", done, err)
-	}
-	return done, nil
+	return removed, waiting, unavailable, errors.Join(failures...)
 }
 
 // runMaintenanceService cleans up at once and then at each interval, until
